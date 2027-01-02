@@ -564,7 +564,7 @@ test('preserves decimal employer matches and explains every migrated setup revie
   await pretaxMatch.blur();
   await page.locator('input[name="w4_effective_on"]').fill('2026-09-01');
   await page.getByLabel('Reason for this W-4 change').fill('Current signed W-4 verified during migration review');
-  await page.getByRole('button', { name: 'Update Employee' }).click();
+  await page.getByRole('button', { name: 'Save employee' }).click();
 
   await expect.poll(() => submittedEmployee?.employer_retirement_match_rate).toBe(0.0475);
   expect(submittedEmployee?.employer_roth_match_rate).toBe(0.035);
@@ -734,7 +734,7 @@ test('blocks an out-of-range imported employer match before employee submission'
   });
 
   await page.goto(seededEmployeeEditPath);
-  await page.getByRole('button', { name: 'Update Employee' }).click();
+  await page.getByRole('button', { name: 'Save employee' }).click();
 
   await expect(page.getByText('Employer pre-tax match must be between 0% and 100%')).toBeVisible();
   expect(submitted).toBe(false);
@@ -762,7 +762,7 @@ test('does not validate hidden employer-match fields for a contractor', async ({
 
   await page.goto(seededEmployeeEditPath);
   await expect(page.getByLabel('Employer Pre-Tax Match (%)')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Update Contractor' }).click();
+  await page.getByRole('button', { name: 'Save contractor' }).click();
 
   await expect.poll(() => submittedEmployee).toBeTruthy();
   await expect(page).toHaveURL(/\/employees\/?$/);
@@ -785,7 +785,7 @@ test('uses today without an invented minimum when terminating a migrated employe
 
   await page.goto(seededEmployeeEditPath);
   const today = await browserToday(page);
-  const terminationTrigger = page.getByRole('button', { name: 'Terminate Employee' });
+  const terminationTrigger = page.getByRole('button', { name: 'Terminate employee' });
   await terminationTrigger.click();
   const dialog = page.getByRole('dialog', { name: /Terminate Migrated/ });
   const dateInputs = dialog.locator('input[type="date"]');
@@ -820,7 +820,7 @@ test('keeps the page inert until the final overlapping dialog closes', async ({ 
   await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, { data: employee }));
 
   await page.goto(seededEmployeeEditPath);
-  const terminationTrigger = page.getByRole('button', { name: 'Terminate Employee' });
+  const terminationTrigger = page.getByRole('button', { name: 'Terminate employee' });
   await terminationTrigger.click();
   const terminationDialog = page.locator('[role="dialog"]').filter({ hasText: 'Terminate Migrated' });
   await expect(terminationDialog).toBeVisible();
@@ -853,7 +853,7 @@ test('returns focus to a lower dialog when its child dialog closes', async ({ pa
   await page.route('**/api/v1/admin/employees/900*', (route) => fulfillJson(route, { data: employee }));
 
   await page.goto(seededEmployeeEditPath);
-  await page.getByRole('button', { name: 'Terminate Employee' }).click();
+  await page.getByRole('button', { name: 'Terminate employee' }).click();
   const terminationDialog = page.getByRole('dialog', { name: /Terminate Migrated/ });
   await expect(terminationDialog).toBeVisible();
   await page.evaluate(() => {

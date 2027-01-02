@@ -13,6 +13,8 @@ export interface WorkspaceTab {
   end?: boolean;
   /** Additional path prefixes that should also mark this tab active (e.g. grouped Settings sub-pages). */
   matchPaths?: string[];
+  /** The page says this tab is the current one, when the address leaves it out. */
+  current?: boolean;
 }
 
 interface WorkspaceTabsProps {
@@ -34,8 +36,8 @@ export function WorkspaceTabs({ label, tabs }: WorkspaceTabsProps): ReactElement
   return (
     <nav ref={navRef} aria-label={label} data-scroll-row className="min-w-0 max-w-full overflow-x-auto border-b border-neutral-200 bg-white px-4 sm:px-6 lg:px-8">
       <div className="flex min-w-max gap-2">
-        {tabs.map(({ id, label: tabLabel, mobileLabel, href, icon: Icon, count, end, matchPaths }): ReactElement => {
-          const matchesExtra = Boolean(matchPaths?.some((prefix) => location.pathname === prefix || location.pathname.startsWith(`${prefix}/`)));
+        {tabs.map(({ id, label: tabLabel, mobileLabel, href, icon: Icon, count, end, matchPaths, current }): ReactElement => {
+          const matchesExtra = Boolean(current) || Boolean(matchPaths?.some((prefix) => location.pathname === prefix || location.pathname.startsWith(`${prefix}/`)));
           return (
           <NavLink
             key={id}

@@ -1223,7 +1223,7 @@ export function CheckSettingsPage() {
                       className="w-56 bg-white"
                     >
                       <option value="payroll">Payroll check</option>
-                      <option value="fit">Income tax (FIT) check</option>
+                      <option value="fit">Income tax check</option>
                       <option value="grt">Gross receipts tax (GRT) check</option>
                       <option value="vendor">Vendor check</option>
                     </Select>
@@ -1241,7 +1241,7 @@ export function CheckSettingsPage() {
                 {preparingAlignment ? (
                   <><div className="w-4 h-4 mr-2 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600" /> Preparing...</>
                 ) : (
-                  <><Eye className="w-4 h-4 mr-2" /> Preview test page</>
+                  <><Eye className="w-4 h-4 mr-2" /> Preview alignment page</>
                 )}
               </Button>
               <p className="text-xs text-gray-500">
@@ -1380,7 +1380,7 @@ export function CheckSettingsPage() {
                 id="bank-name"
                 value={bankName}
                 onChange={(e) => setBankName(e.target.value)}
-                placeholder="e.g., Bank of Guam"
+                placeholder="Bank of Guam"
                 className="max-w-xs"
               />
             </div>
@@ -1390,7 +1390,7 @@ export function CheckSettingsPage() {
                 id="bank-address"
                 value={bankAddress}
                 onChange={(e) => setBankAddress(e.target.value)}
-                placeholder="e.g., 111 W Marine Corps Dr, Tamuning, GU 96913"
+                placeholder="Street, city, state, ZIP"
                 className="max-w-md"
               />
             </div>
@@ -1402,10 +1402,10 @@ export function CheckSettingsPage() {
                 id="memo-template"
                 value={memoTemplate}
                 onChange={(e) => setMemoTemplate(e.target.value)}
-                placeholder="Leave blank for “Payroll” and the pay period dates"
+                placeholder="Payroll and the dates"
                 className="max-w-lg"
               />
-              <p className="pt-1 text-xs text-gray-600" id="memo-details-help">Add a detail that Payroll fills in on each check:</p>
+              <p className="pt-1 text-xs text-gray-600" id="memo-details-help">Leave it blank to print “Payroll” and the pay period dates. Or add a detail that gets filled in on each check:</p>
               <div role="group" aria-labelledby="memo-details-help" className="flex flex-wrap gap-2">
                 {MEMO_DETAILS.map((detail) => (
                   <Button key={detail.code} type="button" variant="outline" size="sm" onClick={() => setMemoTemplate((memo) => `${memo.trimEnd()}${memo.trim() ? ' ' : ''}${detail.code}`)}>
@@ -1417,7 +1417,7 @@ export function CheckSettingsPage() {
 
             <div className="flex items-center justify-between gap-4 border-t pt-4">
               <div>
-                <Label className="text-sm font-medium text-gray-900">Make the income tax (FIT) deposit check automatically</Label>
+                <Label className="text-sm font-medium text-gray-900">Make the income tax check automatically</Label>
                 <p className="text-xs text-gray-500 mt-0.5">
                   When this is on, committing a payroll also makes a check to &quot;Treasurer of Guam&quot;
                   for all the income tax taken out of that payroll. Send it with Guam DRT Form 500.
@@ -1426,7 +1426,7 @@ export function CheckSettingsPage() {
               <button
                 type="button"
                 role="switch"
-                aria-label="Auto-create FIT tax deposit check"
+                aria-label="Make the income tax check automatically"
                 aria-checked={autoCreateFitCheck}
                 onClick={() => setAutoCreateFitCheck(!autoCreateFitCheck)}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
@@ -1467,13 +1467,13 @@ export function CheckSettingsPage() {
           </div>
           <CardContent className="p-4 space-y-4">
             {suggestedNumber && <div className="space-y-2 text-sm leading-6">
-              <p>Suggested from the previous provider’s highest numeric check: {suggestedNumber}. Current saved next number: {settings?.next_check_number}. Confirm the number on the client’s actual check stock, edit if needed, then select Update Next Number.</p>
+              <p>Suggested from the previous provider’s highest numeric check: {suggestedNumber}. Current saved next number: {settings?.next_check_number}. Confirm the number on the client’s actual check stock, edit if needed, then select Update next number.</p>
               <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/companies/${scopeCompanyId}/prior-provider-history`}>Back to prior-provider history</Link>
             </div>}
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
-                <Label htmlFor="next-check-number">Next Check Number</Label>
-                {/* Kept exactly as typed; Update Next Number says what is wrong with it. */}
+                <Label htmlFor="next-check-number">Next check number</Label>
+                {/* Kept exactly as typed; Update next number says what is wrong with it. */}
                 <Input
                   id="next-check-number"
                   type="text"
@@ -1495,7 +1495,7 @@ export function CheckSettingsPage() {
                 onClick={handleUpdateNextCheckNumber}
                 disabled={nextCheckNumberSaving}
               >
-                {nextCheckNumberSaving ? 'Updating…' : 'Update Next Number'}
+                {nextCheckNumberSaving ? 'Updating…' : 'Update next number'}
               </Button>
             </div>
             {nextCheckNumberFeedback && (
@@ -1510,7 +1510,7 @@ export function CheckSettingsPage() {
             <div className="text-sm leading-6 text-gray-600 space-y-1">
               <p>This is the next blank check number the app will use, not the last check number used.</p>
               <p>You can move it forward, or set it back down if it was moved too far by mistake. It must stay higher than every check number this client has already issued, used, voided, or retired.</p>
-              <p>Current next number: <span className="font-mono font-medium text-gray-900">{settings?.next_check_number}</span></p>
+              {String(settings?.next_check_number ?? '') !== nextCheckNumber.trim() && <p>Saved now: <span className="font-mono font-medium text-gray-900">{settings?.next_check_number}</span></p>}
               <NextNumberSource source={settings?.next_check_number_source} />
             </div>
           </CardContent>
@@ -1524,13 +1524,13 @@ export function CheckSettingsPage() {
           <CardContent className="p-4">
             <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
               <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. If there&apos;s no printer for your paper yet, <strong>Print checks</strong> can set one up with standard alignment.</li>
-              <li>Run and commit a payroll — check numbers are automatically assigned.</li>
+              <li>Run and commit a payroll. Each check gets its number then.</li>
               <li>Open the pay run and go to its <PayRunChecksTab />.</li>
               <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and choose <strong>Get checks ready</strong> to save the PDF.</li>
               <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
-              <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the pay run&apos;s <PayRunChecksTab />.</li>
+              <li>After each check is handed over, choose <strong>Record issued</strong> for it on the pay run&apos;s <PayRunChecksTab />.</li>
               <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Get more checks ready</strong>, select the checks you need, then choose <strong>Get checks ready</strong> to save the new PDF.</li>
-              <li>If a check is damaged, use <strong>Reissue</strong> to preserve the old record and assign a new number.</li>
+              <li>If a check is lost or damaged, choose <strong>Lost check</strong> on it. The old number is kept on record and a new one is used.</li>
               <li>If a check must be cancelled, use <strong>Void</strong> with a written reason.</li>
             </ol>
           </CardContent>

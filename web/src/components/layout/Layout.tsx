@@ -26,6 +26,7 @@ import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext
 import { supportToken } from '@/support/grant';
 import { practicePass } from '@/support/practice';
 import { useRouteScroll } from './useRouteScroll';
+import { hasCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import type { TaxPracticeContext } from '@/services/tax-practice';
 
 // A support view or practice tab keeps its bar above this layout.
@@ -88,7 +89,8 @@ interface LayoutProps {
 
 export function Layout({ children, taxContext, taxLetterDetail }: LayoutProps = {}) {
   useActivityHeartbeat();
-  const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId, canSwitchCompany, companies } = useCompany();
+  const companyContext = useCompany();
+  const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId, canSwitchCompany, companies } = companyContext;
   const { user, isAdmin, isClientViewer, hasCapability } = useAuth();
   const isClient = user?.role === 'client';
   const taxOnly = user?.role === 'tax_only';
@@ -135,6 +137,11 @@ export function Layout({ children, taxContext, taxLetterDetail }: LayoutProps = 
   const organizationCompanies = organizationClients(companies ?? [], activeOrganizationId);
   const canSwitchFromHeader = (isAdmin && !isClient) || (canSwitchCompany && organizationCompanies.length > 1);
   const activeClientLabel = activeCompany ? clientLabels(organizationCompanies).clientLabel(activeCompany) : null;
+  // Bank details and check numbers are typed here, so the header keeps saying whose they are.
+  const clientCapability = routeEntry?.phoneClientCapability;
+  const headerNamesClient = Boolean(clientCapability && !taxPage && activeCompany && activeClientLabel
+    && hasCompanyCapability({ user, isLoading: false }, companyContext, clientCapability)
+    && canWriteCompany(activeCompany, clientCapability));
   const practicePortal = activeCompany?.practice_portal === true;
   const readOnlyWorkspace = !practicePortal && !canWriteCompany(activeCompany);
   const outlet = useOutlet();
@@ -321,6 +328,14 @@ export function Layout({ children, taxContext, taxLetterDetail }: LayoutProps = 
               </span>
               {canSwitchFromHeader && <ChevronDown className="h-4 w-4 shrink-0 text-neutral-600" aria-hidden="true" />}
             </button>
+          ) : headerNamesClient ? (
+            <div data-testid="phone-header-scope" className="min-w-0 flex-1 px-2">
+              <p className="truncate text-xs font-bold uppercase tracking-wide text-amber-800">{routeLabel}</p>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <p className="truncate text-[15px] font-bold text-neutral-950">{activeClientLabel}</p>
+                {activeCompany?.demo && <DemoBadge />}
+              </div>
+            </div>
           ) : (
             <div data-testid="phone-header-scope" className="min-w-0 flex-1 px-2">
               {/* All clients is its own page name too; say it once. */}

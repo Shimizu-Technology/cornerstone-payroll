@@ -31,7 +31,7 @@ async function enterPaperW4(page: Page, { staff }: { staff: boolean }) {
 }
 
 async function save(page: Page, calls: Calls) {
-  await page.getByRole('button', { name: 'Update Employee' }).click();
+  await page.getByRole('button', { name: 'Save employee' }).click();
   await expect.poll(() => calls.updates.length).toBe(1);
 }
 

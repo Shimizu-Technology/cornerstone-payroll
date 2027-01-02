@@ -63,7 +63,7 @@ class CheckNumberConflict
     when "month" then "#{Date::MONTHNAMES[check.tax_month]} #{check.tax_year}" if check.tax_month && check.tax_year
     when "quarter" then "Q#{check.tax_quarter} #{check.tax_year}" if check.tax_quarter && check.tax_year
     when "year" then check.tax_year&.to_s
-    when "pay_period" then "pay run PPE #{check.pay_period.end_date.strftime('%m/%d/%Y')}" if check.pay_period
+    when "pay_period" then "payroll ending #{short_date(check.pay_period.end_date)}" if check.pay_period
     end
   end
 
@@ -83,7 +83,7 @@ class CheckNumberConflict
   end
 
   def self.paycheck_label(item)
-    "paycheck for #{item.employee&.full_name || 'an employee'} in pay run PPE #{item.pay_period.end_date.strftime('%m/%d/%Y')}"
+    "paycheck for #{item.employee&.full_name || 'an employee'} in the payroll ending #{short_date(item.pay_period.end_date)}"
   end
 
   def self.retired(company, number)

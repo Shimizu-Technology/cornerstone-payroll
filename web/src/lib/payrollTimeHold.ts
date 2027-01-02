@@ -17,5 +17,5 @@ export function payrollTimeRecovery({ code, disposition_allowed }: TimeCheck): s
   const reason = code === 'payroll_time_not_authorized'
     ? 'Payroll time is no longer authorized to pay this payroll. Restore the authorization first.'
     : 'The Payroll time applied to this run is out of date.';
-  return `${reason} Choose More payroll actions → Roll Back Approval. In Hours, refresh the preview and select Apply Payroll time. Recalculate payroll, then review and approve it again.`;
+  return `${reason} Choose More payroll actions → Roll back approval. In Hours, refresh the preview and select Apply Payroll time. Recalculate payroll, then review and approve it again.`;
 }

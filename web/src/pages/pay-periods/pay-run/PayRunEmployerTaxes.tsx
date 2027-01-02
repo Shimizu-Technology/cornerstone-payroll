@@ -100,7 +100,7 @@ export function PayRunEmployerTaxes({
                   overridden to <span className="font-mono font-semibold">{formatCurrency(fitDivergence.deposited)}</span>{' '}
                   — actual amount going to Treasurer of Guam differs from the total above by{' '}
                   <span className="font-mono font-semibold">{fitDivergence.delta > 0 ? '+' : ''}{formatCurrency(fitDivergence.delta)}</span>.
-                  See the Non-Employee Checks section for edit history.
+                  See Other checks for this payday, on Paychecks, for edit history.
                 </p>
               )}
             </div>

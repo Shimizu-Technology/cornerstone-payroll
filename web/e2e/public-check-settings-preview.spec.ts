@@ -77,7 +77,7 @@ test('check settings previews draft test checks and alignment PDFs before option
   await page.getByRole('button', { name: 'Close PDF preview' }).click();
   await expect(page.getByRole('heading', { name: 'Test check preview' })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Preview test page' }).click();
+  await page.getByRole('button', { name: 'Preview alignment page' }).click();
   await expect(page.getByRole('heading', { name: 'Alignment test preview' })).toBeVisible();
   expect(downloads).toBe(1);
   const alignmentDownload = page.waitForEvent('download');

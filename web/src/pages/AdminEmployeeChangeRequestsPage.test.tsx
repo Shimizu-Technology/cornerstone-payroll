@@ -2,12 +2,14 @@
 
 import { MemoryRouter } from 'react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { EmployeeChangeRequest } from '@/services/api';
 import { AdminEmployeeChangeRequestsPage } from './AdminEmployeeChangeRequestsPage';
 
 const apiMocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), approve: vi.fn(), reject: vi.fn() }));
 
+const filesMocks = vi.hoisted(() => ({ list: vi.fn() }));
+vi.mock('@/services/payrollSubmissions', () => ({ adminPayrollSubmissionsApi: filesMocks }));
 vi.mock('@/services/api', () => ({
   adminEmployeeChangeRequestsApi: apiMocks,
 }));
@@ -24,6 +26,7 @@ const request = (id: number, employeeName: string, reviewNotes: string, status: 
   created_at: '2026-09-27T10:00:00Z',
 });
 
+beforeEach(() => { filesMocks.list.mockResolvedValue({ data: [] }); });
 afterEach(cleanup);
 
 it('keeps the newest selected request when detail responses finish out of order', async () => {
@@ -137,7 +140,7 @@ it('labels address requests and prevents review when the server says it is the r
   expect(screen.getByRole('button', { name: /Example Worker.*Address change/ })).toBeTruthy();
   const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' });
   expect(approve.disabled).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Reject' }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Decline' }).disabled).toBe(true);
   fireEvent.click(approve);
   expect(apiMocks.approve).not.toHaveBeenCalled();
 });
@@ -159,7 +162,7 @@ it.each([
   await waitFor(() => expect(apiMocks.approve).toHaveBeenCalledWith(address.id, '', undefined));
 });
 
-it('shows Rejecting… on Reject and Approving… on Approve while each request is in flight', async () => {
+it('shows Declining… on Decline and Approving… on Approve while each request is in flight', async () => {
   vi.clearAllMocks();
   const pending = request(9, 'Maya Cruz', '');
   let resolveReject!: () => void;
@@ -172,15 +175,15 @@ it('shows Rejecting… on Reject and Approving… on Approve while each request 
   render(<MemoryRouter><AdminEmployeeChangeRequestsPage /></MemoryRouter>);
   await screen.findByText('Request #9');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
-  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Rejecting…' }).disabled).toBe(true));
+  fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Declining…' }).disabled).toBe(true));
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(true);
   await act(async () => { resolveReject(); });
-  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Reject' }).disabled).toBe(false));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Decline' }).disabled).toBe(false));
 
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approving…' }).disabled).toBe(true));
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Reject' }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Decline' }).disabled).toBe(true);
   await act(async () => { resolveApprove(); });
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(false));
 });

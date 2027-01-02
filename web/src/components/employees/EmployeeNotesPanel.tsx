@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useFeedback } from '@/components/ui/action-feedback';
 import { AlertTriangle, ChevronDown, ChevronRight, EyeOff, RefreshCw, StickyNote } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { useFirmName } from '@/hooks/useFirmName';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -50,6 +51,7 @@ export function EmployeeNotesPanel({
   className,
   onCountChange,
 }: EmployeeNotesPanelProps): ReactElement {
+  const firm = useFirmName();
   const noteInputId = useId();
   const helperTextId = useId();
   const scope = `${companyId}:${employeeId}`;
@@ -296,7 +298,7 @@ export function EmployeeNotesPanel({
               <Badge variant="default">Staff only</Badge>
             </div>
             <CardDescription className="mt-1">
-              Append-only payroll context for Cornerstone staff. Not visible to clients or employees.
+              Only {firm} staff see these. Clients and employees don’t.
             </CardDescription>
           </div>
         </div>
@@ -357,7 +359,7 @@ export function EmployeeNotesPanel({
               <p className="text-xs leading-5 text-neutral-500">
                 Notes cannot be edited once saved. To correct a note, add a new one.
               </p>
-              <Button type="submit" disabled={submitting} className="min-h-11 w-full sm:w-auto">
+              <Button type="submit" variant={draftBody.trim() ? 'primary' : 'outline'} disabled={submitting} className="min-h-11 w-full sm:w-auto">
                 {submitting ? 'Saving note…' : 'Add note'}
               </Button>
             </div>

@@ -39,7 +39,7 @@ it('offers the files only while they wait and the run can still change', () => {
   cleanup();
   show(run, false);
   expect(screen.queryByRole('button', { name: 'Use the client’s files' })).toBeNull();
-  expect(screen.getByRole('link', { name: 'Open Pay Period Files' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open pay period files' })).toBeTruthy();
 });
 
 it('says why when the files cannot be opened', async () => {

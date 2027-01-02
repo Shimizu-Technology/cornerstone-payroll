@@ -73,7 +73,7 @@ it('keeps restore failures visible and permits retry before entering hours', asy
 });
 it.each(['committed'] as const)('hides expected-entry actions for %s runs', status => {
   render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={{ ...period, status }} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
-  expect(screen.queryByRole('region', { name: 'Expected entries' })).toBeNull();
+  expect(screen.queryByRole('region', { name: /Expected hours and pay|still missing/ })).toBeNull();
 });
 
 it('offers amount-free resolutions and undo on approved runs while pay entry requires unapproval', async () => {
@@ -106,7 +106,7 @@ it('offers amount-free resolutions and undo on approved runs while pay entry req
 
 it('does not prompt for unapproval when approved fields are filled and no entries are outstanding', () => {
   render(<ExpectedEntriesPanel onUnapprove={vi.fn()} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} disabled={false} payPeriod={{ ...period, status: 'approved', expected_entries: { fields: [{ ...period.expected_entries!.fields[0], status: 'filled', value: '16' }], missing_regulars: [], outstanding: [] } }} />);
-  expect(screen.getByText('All expected entries are resolved.')).toBeTruthy();
+  expect(screen.getByText('Nothing is missing.')).toBeTruthy();
   expect(screen.queryByText('To enter pay, unapprove first.')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Unapprove to enter pay' })).toBeNull();
 });
@@ -202,10 +202,10 @@ it('says who is missing from the files at the top, and adds usual pay only where
   const enter = vi.fn();
   render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={imported} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={saved} onEnterPay={enter} />);
   const headline = screen.getByTestId('people-in-run');
-  expect(headline.textContent).toContain('23 of 25 people are in this payroll.');
+  expect(headline.textContent).toContain('23 of 25 people have pay in this payroll.');
   expect(headline.textContent).toContain('Not in the files: Grace Steady (salaried), Mia Variable (salaried).');
   // Said before the click: it recalculates the run and keeps what's entered.
-  expect(screen.getByText('Add their usual pay recalculates this payroll. Everyone’s entered hours and rates stay as they are.')).toBeTruthy();
+  expect(screen.getByText('“Add their usual pay” works this payroll out again. Hours and rates already entered stay as they are.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Add their usual pay: Mia Variable' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Enter pay: Mia Variable' }));
   expect(enter).toHaveBeenCalledWith(22);
@@ -236,7 +236,7 @@ it('says so when a second tab or click already added them', async () => {
 
 it('does not explain the recalculation on an approved payroll, where the button is not offered', () => {
   render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={{ ...imported, status: 'approved' }} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
-  expect(screen.queryByText('Add their usual pay recalculates this payroll. Everyone’s entered hours and rates stay as they are.')).toBeNull();
+  expect(screen.queryByText('“Add their usual pay” works this payroll out again. Hours and rates already entered stay as they are.')).toBeNull();
 });
 
 it('says why usual pay is not offered, and names who is owed an entry or has no hours or pay', () => {
@@ -245,12 +245,12 @@ it('says why usual pay is not offered, and names who is owed an entry or has no 
     missing_regulars: [{ employee_id: 21, label: 'Grace Steady', resolved: false, salaried: true, usual_pay: false, pay_note: 'Started Dec 25. Enter the amount for the days worked.' }] } } as PayPeriod;
   render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={partial} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
   const headline = screen.getByTestId('people-in-run').textContent;
-  expect(headline).toContain('21 of 25 people are in this payroll.');
+  expect(headline).toContain('21 of 25 people have pay in this payroll.');
   expect(headline).toContain('Still to enter: Morgan Owner · Pay this period.');
-  expect(headline).toContain('In the run with no hours or pay: Pat Idle.');
+  expect(headline).toContain('Added, with no hours or pay: Pat Idle.');
   expect(screen.getByText('Started Dec 25. Enter the amount for the days worked.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Add their usual pay: Grace Steady' })).toBeNull();
-  expect(screen.queryByText('Add their usual pay recalculates this payroll. Everyone’s entered hours and rates stay as they are.')).toBeNull();
+  expect(screen.queryByText('“Add their usual pay” works this payroll out again. Hours and rates already entered stay as they are.')).toBeNull();
   expect(screen.getByRole('button', { name: 'Enter pay: Grace Steady' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Not paid this time: Grace Steady' })).toBeTruthy();
 });
@@ -280,8 +280,8 @@ it('says the payroll is waiting for the client, and takes None only with a reaso
   const entries = period.expected_entries!;
   const data = { ...period, expected_entries: { ...entries, fields: [{ ...entries.fields[0], required: false, waiting_label: "Waiting for Avery Sample's hours" }], missing_regulars: [], outstanding: ["Waiting for Avery Sample's hours"] } } as PayPeriod;
   render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={data} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
-  expect(screen.getByText("Resolve these entries before approval: Waiting for Avery Sample's hours")).toBeTruthy();
-  expect(screen.getByText("Manual hours · Waiting for Avery Sample's hours (optional)")).toBeTruthy();
+  expect(screen.getByText('Settle this before you approve.')).toBeTruthy();
+  expect(screen.getByText('Manual hours · Still to come from the client')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'None this period' }));
   expect(screen.getByRole('alert').textContent).toContain('Write why there’s none');
   expect(mocks.post).not.toHaveBeenCalled();

@@ -62,7 +62,7 @@ describe('PayrollItemDetail payment labels', () => {
     expect(screen.getByText('Issued')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Employee workspace' })).toBeTruthy();
     expect(screen.getByText('Payment context')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Save|Void|Reissue|Record Issued/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Save|Void|Reissue|Record issued/ })).toBeNull();
   });
 
   it.each(['calculated', 'approved', 'committed'] as const)('shows earned zero-net %s rows as statement only', async (status) => {

@@ -144,7 +144,7 @@ describe('PayRunSourceFreshness', () => {
   it('keeps the list of time changes but offers no plan to an admin when one is unavailable', async () => {
     apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { ...staleBeforeCommit, disposition_allowed: false } });
     renderPanel();
-    expect((await screen.findByRole('alert')).textContent).toMatch(/More payroll actions → Roll Back Approval.*Apply Payroll time.*recalculate/i);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/More payroll actions → Roll back approval.*Apply Payroll time.*recalculate/i);
     expect(screen.getByRole('list', { name: 'Time changes' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/late-correction plan|one later payroll|Why this plan/i);
   });

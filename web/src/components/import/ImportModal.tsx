@@ -32,6 +32,7 @@ import { paidLeaveStates } from '@/lib/paidLeavePreview';
 import { cn, formatCurrency, formatGuamDateTime } from '@/lib/utils';
 import { acceptMapForDescriptor, carryRowOutcomes, defaultDisposition, fileSha256, importSourceFiles, noticeTitle, pickersForDescriptor, sameSourceFiles } from '@/lib/importSources';
 import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeStatusTransitionDialog';
+import { TipsAlreadyPaidQuestion } from '@/components/import/TipsAlreadyPaidQuestion';
 import { RaiseAnswer } from '@/components/payroll-submissions/RaiseAnswer';
 import { ImportSourcePanel } from './ImportSourcePanel';
 import { ImportSourceChecklist } from './ImportSourceChecklist';
@@ -1460,19 +1461,11 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             {legacyWorkbook && (
               <fieldset data-attention="tip-treatment" tabIndex={-1} className={cn('rounded-lg border p-3 text-sm', tipChoiceMissing ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-neutral-200 bg-white text-neutral-900')}>
                 <legend className="sr-only">Tips in this older change workbook</legend>
-                <p className="font-semibold">Were the tips in this older change workbook already paid out daily?</p>
-                <p className="mt-0.5 text-neutral-700">This workbook doesn’t say per person, so one choice covers everyone in it. {previewData?.preview.tip_treatment_confirmed_source === 'client_setting'
+                <p className="text-neutral-700">This workbook doesn’t say per person, so one choice covers everyone in it. {previewData?.preview.tip_treatment_confirmed_source === 'client_setting'
                   ? 'The answer below comes from this client’s setup. Change it here if this payroll was different.'
                   : tipChoiceMissing ? 'Choose before applying.' : ''}</p>
-                <div className="mt-2 flex flex-col gap-1 sm:flex-row sm:gap-6">
-                  <label className="flex min-h-11 items-center gap-2">
-                    <input type="radio" name="review-tips-paid" className="h-4 w-4 shrink-0" checked={reviewTipsPaid === true} disabled={savingTips || loading} onChange={() => void saveTipTreatment(true)} />
-                    Yes, already paid daily — offset them from the checks
-                  </label>
-                  <label className="flex min-h-11 items-center gap-2">
-                    <input type="radio" name="review-tips-paid" className="h-4 w-4 shrink-0" checked={reviewTipsPaid === false} disabled={savingTips || loading} onChange={() => void saveTipTreatment(false)} />
-                    No, not paid yet — pay them in the checks
-                  </label>
+                <div className="mt-2">
+                  <TipsAlreadyPaidQuestion name="review-tips-paid" value={reviewTipsPaid} disabled={savingTips || loading} onChange={(paid) => void saveTipTreatment(paid)} />
                 </div>
                 {savingTips && <p role="status" className="mt-1 text-neutral-700">Saving…</p>}
               </fieldset>
