@@ -369,6 +369,7 @@ module Timekeeping
       current_digest = manifest.dig("manifest", "manifest_digest")
       @pay_period.invalidate_calculation!(reason: RECALCULATE_REASON) if changed && @pay_period.calculated?
       evidence = PayrollSourceFreshness.new(@pay_period.reload).evidence(lock: true)
+      verify_old_clock_unchanged!(employees, evidence)
       # Approval refuses Payroll time whose application evidence no longer
       # matches the current time or the authorization it recorded, so a repeat
       # must record a fresh application when anything outside the hours (a
@@ -424,10 +425,31 @@ module Timekeeping
     def verify_old_clock_final!(manifest, employees, excluded_ids)
       old_clock = manifest["old_clock_hours"]
       return unless old_clock && old_clock["status"] != "final"
-      return if employees.all? { |row| excluded_ids.include?(row["employee_id"]) || old_clock_week(row).nil? }
+      on_final_run = (@pay_period.payroll_items.pluck(:employee_id).to_set if self.class.final_run?(@pay_period))
+      return if employees.all? do |row|
+        id = row["employee_id"]
+        excluded_ids.include?(id) || (on_final_run && !on_final_run.include?(id)) || old_clock_week(row).nil?
+      end
 
       raise Error.new("old_clock_hours_not_final", old_clock["message"], status: :conflict,
         details: old_clock.slice("reason", "from", "to"))
+    end
+
+    # Linking old hours to a past paycheck locks that paycheck, not the company,
+    # so it can land between the preview above and the evidence this run is
+    # sealed with. The overtime written here would then rest on the older hours.
+    def verify_old_clock_unchanged!(employees, evidence)
+      sealed = evidence.entries.select { |entry| entry["kind"] == "old_clock_hours" }.to_h { |entry| [ entry["employee_id"], entry["fingerprint"] ] }
+      return if sealed.empty?
+
+      changed = employees.any? do |row|
+        facts = old_clock_week(row)&.dig("old_clock", "evidence")
+        facts && sealed.key?(row["employee_id"]) && sealed[row["employee_id"]] != PayrollSourceFreshness.old_clock_fingerprint(facts)
+      end
+      return unless changed
+
+      raise Error.new("stale_manifest", "The old clock's hours changed since you reviewed them. Refresh the preview and review it again.",
+        status: :conflict)
     end
 
     def old_clock_week(row)

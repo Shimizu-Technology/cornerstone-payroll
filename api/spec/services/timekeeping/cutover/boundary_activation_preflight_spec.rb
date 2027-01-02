@@ -1032,6 +1032,20 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
         end
       end
 
+      it "never rehearses as a worker whose Payroll sign-in is locked" do
+        waiting_pin!
+        TenantScope.with_company(live_company.id) do
+          subject = TimekeepingClockSubject.find_by!(company_id: live_company.id, subject_kind: "employee", employee_id: live_employee.id)
+          TimekeepingKioskWorkerCredential.create!(company: live_company, employee: live_employee, clock_subject: subject, worker_code: "LOCKED1",
+            pin_verifier: Timekeeping::KioskPinVerifier.hash_pin("24682468"), status: "active", configured_by_user: live_admin,
+            configured_at: december_clock, locked_until: PayrollBusinessClock.zone.local(2027, 1, 2, 9))
+        end
+
+        result = build_preflight(live_company, now: december_clock, rehearsal_clock_at: simulated_boundary_iso).rehearse_boundary!
+        expect(result.evidence_packet.dig("rehearsal_proof", "scenarios", "phone_and_kiosk_boundary_acceptance"))
+          .to include("passed" => false, "code" => "no_active_kiosk_workers_for_device_site")
+      end
+
       {
         "the lookup key isn't set" => ->(_row) { ENV.delete(Timekeeping::KioskLegacyPins::ENV_NAME) },
         "the PIN runs out before the first Payroll day" => ->(row) { row.update_columns(expires_at: PayrollBusinessClock.zone.local(2026, 12, 31, 23)) },
@@ -1040,6 +1054,9 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
         "a Payroll worker already has the same PIN" => lambda { |row|
           AuditLog.create!(company_id: row.company_id, action: Timekeeping::KioskLegacyPins::CONFLICT_ACTION, actor_type: "system_job",
             actor_name: "Time clock", metadata: { "legacy_pin_id" => row.id })
+        },
+        "the tablet asks for a worker code, which an old PIN doesn't have" => lambda { |row|
+          TimekeepingKioskSetting.find_or_initialize_by(company_id: row.company_id).update!(identification_mode: "worker_code_and_pin")
         },
         "the old login was matched to someone else" => ->(row) { TimeTrackingEmployeeMapping.where(company_id: row.company_id).delete_all }
       }.each do |reason, change|

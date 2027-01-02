@@ -29,7 +29,7 @@
 # compares. A mismatch fails the example. Set WORKWEEK_REGULAR_RATE_PARITY_REPORT=1
 # to print what was compared at the end of the run.
 module WorkweekRegularRateParity
-  FILES = %r{spec/(?:requests/timekeeping_native_hours_(?:preview|policy_outcomes)_spec|services/timekeeping/native_pay_(?:apply|apply_multi_rate|contractor_and_denied)_spec)\.rb\z}
+  FILES = %r{spec/(?:requests/timekeeping_native_hours_(?:preview|policy_outcomes)_spec|services/timekeeping/native_pay_(?:apply|apply_multi_rate|contractor_and_denied|old_clock_week)_spec)\.rb\z}
   WRR = Timekeeping::WorkweekRegularRate
 
   TALLY = Hash.new(0)

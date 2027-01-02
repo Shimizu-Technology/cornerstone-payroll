@@ -204,9 +204,10 @@ module Timekeeping
             snapshot_rate(original.earning_snapshot, original.payroll_item)
           end
         end
-        batch_entry_ids = allocations.to_set { |row| row.source_time_entry_id.to_s }
+        paid_entries = allocations.to_set { |row| [ row.time_tracking_source_id, row.source_time_entry_id.to_s ] }
         manual_payments.each do |row|
-          duplicate!(row.employee_id) if batch_entry_ids.include?(row.source_time_entry_id.to_s)
+          # A hand-recorded payment always covers the whole entry.
+          duplicate!(row.employee_id) unless paid_entries.add?([ row.time_tracking_source_id, row.source_time_entry_id.to_s ])
           count_line!(row.employee_id, row.payroll_item, row.original_work_date, row.total_hours) { snapshot_rate({}, row.payroll_item) }
         end
       end
@@ -214,7 +215,7 @@ module Timekeeping
       # Old-clock lines dated on Payroll's own days of the week (a shift that
       # ran past midnight, say) would be counted by neither side.
       def check_native_days_untouched
-        paid_lines(TimeTrackingEntryAllocation, @span.native_dates).each do |row|
+        [ TimeTrackingEntryAllocation, TimeTrackingManualAllocation.not_voided ].flat_map { |lines| paid_lines(lines, @span.native_dates) }.each do |row|
           next if row.total_hours.zero?
 
           problem!(row.employee_id, "legacy_hours_on_native_days", "The old payroll also paid them for " \
@@ -274,7 +275,7 @@ module Timekeeping
         @corrections ||= TimeTrackingCorrectionDisposition.joins(:original_allocation)
           .where(company_id: @company_id, time_tracking_entry_allocations: { original_work_date: @span.prior_dates })
           .includes(original_allocation: :payroll_item, corrective_payroll_item: :pay_period).order(:id)
-          .reject { |row| row.corrective_payroll_item.pay_period.voided? }
+          .reject { |row| (run = row.corrective_payroll_item.pay_period).voided? || run.parallel_run? || run.status == "retired_history" }
       end
 
       def manual_payments
@@ -371,29 +372,46 @@ module Timekeeping
         @mappings[[ import.time_tracking_source_id, source_user_id.to_s ]]
       end
 
-      # An hourly paycheck on the old payroll, or one correcting it, whose
-      # hours aren't all dated (typed by hand, or changed after the import)
-      # may hold time in the span that no line shows.
+      # An hourly paycheck whose hours aren't all dated (typed by hand, or
+      # changed after the import) may hold time in the span that no line shows.
+      # Looks at every payroll covering any of those days (an extra payroll for
+      # missed hours too), every one that paid a dated line in them, and every
+      # paycheck correcting one of theirs.
       def check_paychecks_add_up
-        period_ids = @imports.map(&:pay_period_id).uniq
-        items = PayrollItem.where(company_id: @company_id, employment_type: "hourly", payroll_reversed_at: nil, pay_period_id: period_ids).to_a
-        fixes = PayrollItem.joins(:pay_period)
-          .where(company_id: @company_id, employment_type: "hourly", payroll_reversed_at: nil, pay_periods: { status: "committed", parallel_run: false })
-          .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
-          .where(correction_for_payroll_item_id: PayrollItem.where(pay_period_id: period_ids).select(:id)).to_a
-        item_ids = (items + fixes).map(&:id).uniq
-        dated = Hash.new(ZERO)
-        TimeTrackingEntryAllocation.where(payroll_item_id: item_ids).group(:payroll_item_id).sum(:total_hours).each { |id, hours| dated[id] += hours }
-        TimeTrackingManualAllocation.not_voided.where(payroll_item_id: item_ids).group(:payroll_item_id)
-          .sum(Arel.sql("regular_hours + overtime_hours")).each { |id, hours| dated[id] += hours }
-        TimeTrackingCorrectionDisposition.where(corrective_payroll_item_id: item_ids).group(:corrective_payroll_item_id).sum(:total_hours)
-          .each { |id, hours| dated[id] += hours }
-        (items + fixes).uniq(&:id).each do |item|
-          next if (item.hours_worked.to_d + item.overtime_hours.to_d).round(2) == dated[item.id].to_d.round(2)
+        period_ids = (standing_periods.where("pay_periods.start_date <= ? AND pay_periods.end_date >= ?", @span.prior_ends_on, @span.starts_on)
+          .pluck(:id) + (allocations + manual_payments).map(&:pay_period_id) + corrections.map { |row| row.corrective_payroll_item.pay_period_id }).uniq
+        hourly = PayrollItem.joins(:pay_period).includes(:pay_period).merge(standing_periods)
+          .where(company_id: @company_id, employment_type: "hourly", payroll_reversed_at: nil)
+        on_those = hourly.where(pay_period_id: period_ids)
+        items = on_those.or(hourly.where(correction_for_payroll_item_id: PayrollItem.where(company_id: @company_id, pay_period_id: period_ids).select(:id))).to_a
+        dated = dated_hours_by_item(items.map(&:id))
+        items.each do |item|
+          paid = (item.hours_worked.to_d + item.overtime_hours.to_d).round(2)
+          if !item.pay_period.committed?
+            next if paid.zero?
 
-          problem!(item.employee_id, "legacy_hours_not_dated", "Their old paycheck for #{@span.label} has hours that were typed in or " \
-            "changed by hand, so Payroll can't tell which days they were worked. Correct the old payroll first.")
+            problem!(item.employee_id, "legacy_hours_on_open_payroll", "Some of their hours for #{@span.label} may be on a payroll that " \
+              "isn't committed yet. Commit that payroll, or take their hours off it, first.")
+          elsif paid != dated[item.id].round(2)
+            problem!(item.employee_id, "legacy_hours_not_dated", "A past paycheck covering #{@span.label} has hours that were typed in or " \
+              "changed by hand, so Payroll can't tell which days they were worked. Correct that payroll first.")
+          end
         end
+      end
+
+      def standing_periods
+        PayPeriod.where(company_id: @company_id, parallel_run: false).where.not(status: "retired_history")
+          .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
+      end
+
+      def dated_hours_by_item(item_ids)
+        dated = Hash.new(ZERO)
+        [
+          TimeTrackingEntryAllocation.where(payroll_item_id: item_ids).group(:payroll_item_id).sum(:total_hours),
+          TimeTrackingManualAllocation.not_voided.where(payroll_item_id: item_ids).group(:payroll_item_id).sum(Arel.sql("regular_hours + overtime_hours")),
+          TimeTrackingCorrectionDisposition.where(corrective_payroll_item_id: item_ids).group(:corrective_payroll_item_id).sum(:total_hours)
+        ].each { |sums| sums.each { |id, hours| dated[id] += hours } }
+        dated
       end
 
       def employee_entry(employee_id)

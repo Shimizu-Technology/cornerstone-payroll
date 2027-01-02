@@ -1295,10 +1295,11 @@ module Timekeeping
       end
 
       # Workers whose old time clock PIN will sign them in on the first Payroll
-      # day: the lookup key is set, the PIN hasn't expired by then, no Payroll
-      # worker shares it, and it still belongs to the same worker.
+      # day: the tablet asks for a PIN alone (an old PIN has no worker code), the
+      # lookup key is set, the PIN hasn't expired by then, no Payroll worker
+      # shares it, and it still belongs to the same worker.
       def usable_legacy_pins(site_ids:, at: now)
-        return [] if site_ids.empty?
+        return [] if site_ids.empty? || !Timekeeping::KioskSettings.for(company).pin_only?
 
         first_use_at = [ at, PayrollBusinessClock.zone.local(native_effective_on.year, native_effective_on.month, native_effective_on.day) ].max
         cutoff_date = PayrollBusinessClock.date_for(first_use_at)
@@ -1323,6 +1324,8 @@ module Timekeeping
         usable_legacy_pins(site_ids: site_ids, at: at).each do |row|
           subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: row.employee_id)
           next unless subject
+          # One sign-in per worker: a locked one can't be rehearsed with.
+          next if TimekeepingKioskWorkerCredential.exists?(company_id: company.id, employee_id: row.employee_id)
 
           return TimekeepingKioskWorkerCredential.create!(
             company: company, employee: row.employee, clock_subject: subject, worker_code: "R#{SecureRandom.hex(4).upcase}",

@@ -127,7 +127,7 @@ RSpec.describe Timekeeping::NativePayApply do
 
       # 8.5 hours less a 20 minute lunch is 8.17: 4 regular, 4.17 overtime.
       expect(hours(item)).to eq([ 4, BigDecimal("4.17") ])
-      expect(item.gross_pay.to_d).to be_within(BigDecimal("0.1")).of(BigDecimal("188.29"))
+      expect(item.gross_pay.to_d).to eq(BigDecimal("188.38")) # 4 x 18.37 + 4.17 x 27.555
     end
 
     it "counts someone new as 0 hours once the old payroll is final" do
@@ -287,6 +287,18 @@ RSpec.describe Timekeeping::NativePayApply do
       expect_whole_run_refused("no_finalized_regular_legacy_batch_covering_span", "Commit the payroll that pays those days")
     end
 
+    it "lets a final paycheck go when only other workers need the old clock's hours" do
+      ben = native_pay_employee!(company, admin, setup[:group], first_name: "Ben", pay_rate: 21.15)
+      shifts!(ben, [ [ jan(18), 8 ] ])
+      authorize_native_pay!(company, admin, starts_on: saturday)
+      final = native_pay_period!(company, start_date: saturday, end_date: Date.new(2027, 1, 31), pay_date: Date.new(2027, 2, 12), run_purpose: "final")
+      TenantScope.with_company(company.id) do
+        final.payroll_items.create!(company: company, employee: ben, employment_type: "hourly", pay_rate: 21.15, payment_delivery_method: "paper_check")
+      end
+      apply_native_time!(final, admin)
+      TenantScope.with_company(company.id) { expect(hours(final.payroll_items.reload.sole)).to eq([ 8, 0 ]) }
+    end
+
     it "refuses while the old payroll is approved but not committed" do
       old_clock_payroll!({ ana => weekdays(8) }, status: "approved")
       expect_whole_run_refused("no_finalized_regular_legacy_batch_covering_span", "final hours from the old clock for January 10–15")
@@ -343,6 +355,64 @@ RSpec.describe Timekeeping::NativePayApply do
       expect_worker_refused("typed in or changed by hand")
     end
 
+    # Ana's 4 missed hours on January 14, typed on an extra payroll for the same days.
+    def extra_payroll!(old, status:)
+      TenantScope.with_company(company.id) do
+        extra = create(:pay_period, company: company, start_date: jan(1), end_date: jan(15), pay_date: jan(29), status: "draft",
+          cycle: "supplemental", run_purpose: "adjustment", corrects_pay_period: old)
+        extra.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: ana.pay_rate, hours_worked: 4,
+          payment_delivery_method: "paper_check").calculate!
+        extra.update_columns(status: status, committed_at: (Time.current if status == "committed"))
+        extra
+      end
+    end
+
+    it "holds a worker whose missed old hours were typed on an extra payroll" do
+      old = old_clock_payroll!({ ana => weekdays(BigDecimal("7.2")) })
+      extra_payroll!(old, status: "committed")
+      expect_worker_refused("typed in or changed by hand")
+    end
+
+    it "holds a worker with hours on an extra payroll that isn't committed yet, until they're taken off it" do
+      old = old_clock_payroll!({ ana => weekdays(BigDecimal("7.2")) })
+      extra = extra_payroll!(old, status: "calculated")
+      expect_worker_refused("isn't committed yet")
+
+      TenantScope.with_company(company.id) { extra.payroll_items.sole.update_columns(hours_worked: 0) }
+      item, = paid!(PayPeriod.find_by!(company_id: company.id, start_date: saturday), ana)
+      expect(hours(item)).to eq([ 4, 4 ])
+    end
+
+    def recorded_by_hand!(period, date, entry_id)
+      TenantScope.with_company(company.id) do
+        TimeTrackingManualAllocation.create!(company: company, time_tracking_source: old_clock_source, pay_period: period,
+          payroll_item: period.payroll_items.sole, employee: ana, created_by: admin, source_user_uuid: SecureRandom.uuid,
+          source_time_entry_id: entry_id, source_time_entry_version: 1, original_work_date: date, regular_hours: 4, overtime_hours: 0,
+          reconciliation_note: "Made-up hours for this example", status: "committed")
+      end
+    end
+
+    it "counts hours recorded by hand against an extra payroll, once" do
+      old = old_clock_payroll!({ ana => weekdays(BigDecimal("7.2")) })
+      extra = extra_payroll!(old, status: "committed")
+      recorded_by_hand!(extra, jan(14), "9001")
+      item, = paid!(new_run!, ana)
+      expect(hours(item)).to eq([ 0, 8 ])
+      expect(item.gross_pay.to_d).to eq(BigDecimal("220.44"))
+    end
+
+    it "holds a worker whose old entry was recorded by hand on two payrolls" do
+      old = old_clock_payroll!({ ana => weekdays(BigDecimal("7.2")) })
+      2.times { recorded_by_hand!(extra_payroll!(old, status: "committed"), jan(14), "9001") }
+      expect_worker_refused("paid more than once")
+    end
+
+    it "holds a worker whose hand-recorded hours are on a day Payroll's clock covers" do
+      old = old_clock_payroll!({ ana => weekdays(BigDecimal("7.2")) })
+      recorded_by_hand!(extra_payroll!(old, status: "committed"), saturday, "9001")
+      expect_worker_refused("a day Payroll's own clock now covers")
+    end
+
     it "holds a worker whose old paycheck was reversed" do
       old = old_clock_payroll!({ ana => weekdays(7) })
       TenantScope.with_company(company.id) { old.payroll_items.sole.update_columns(payroll_reversed_at: Time.current,
@@ -377,6 +447,27 @@ RSpec.describe Timekeeping::NativePayApply do
     TenantScope.with_company(company.id) { expect(hours(period.payroll_items.reload.sole)).to eq([ 2, 6 ]) }
   end
 
+  it "refuses when the old payroll changes while the hours are being applied" do
+    clock_changes_on!(saturday)
+    old = old_clock_payroll!({ ana => weekdays(BigDecimal("7.2")) })
+    shifts!(ana, [ [ saturday, 8 ] ])
+    period = new_run!
+    late = lambda do
+      rows = [ old_clock_line(ana, jan(12), 2, nil, "late") ]
+      import = old_clock_import!(old, { "purpose" => "regular", "employees" => [ { "source_user_id" => old_clock_user(ana),
+        "adjustments" => rows } ], "exclusions" => [] })
+      old_clock_paycheck!(old, import, ana, rows)
+    end
+    # After the preview has read the old hours, before the run is sealed.
+    allow_any_instance_of(described_class).to receive(:remove_stale_payroll_time!).and_wrap_original do |original, *args|
+      late.call
+      original.call(*args)
+    end
+
+    expect(apply_error(period)).to have_attributes(code: "stale_manifest", message: /old clock's hours changed/)
+    TenantScope.with_company(company.id) { expect(NativeTimePayApplication.where(pay_period_id: period.id)).to be_empty }
+  end
+
   it "passes the first close check on the payroll it applied" do
     clock_changes_on!(saturday)
     pilot, = aire_worker!("Pia", { "Flight Hours" => 35.5, "Admin Duties" => 20 }, weighted: true)
@@ -398,7 +489,7 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(report.dig("checks", "spanning_workweek", "evidence_source")).to eq("db_finalized_legacy_batch")
       rows = report.dig("checks", "spanning_workweek", "employees").index_by { |row| row["employee_id"] }
       expect(rows.transform_values { |row| row["overtime_hours_variance"] }).to eq(ana.id => "0.00", pilot.id => "0.00", ben.id => "0.00")
-      expect(report.dig("summary", "blocker_codes").grep(/spanning|hours|wage|gross|cents/)).to eq([])
+      expect(report.dig("summary", "blocker_codes").grep(/spanning|hours|wage|gross|cents|exact_pay|net_pay|stale/)).to eq([])
     end
   end
 end

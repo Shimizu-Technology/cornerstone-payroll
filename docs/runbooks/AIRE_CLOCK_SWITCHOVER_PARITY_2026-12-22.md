@@ -1,5 +1,7 @@
 # AIRE clock switchover: old clock vs Payroll, screen by screen
 
+> **Changed December 26, 2026:** every finished lunch is unpaid, however short. Short breaks stay paid, and a worked lunch is marked paid by the supervisor. Where this page says a lunch under 30 minutes is paid, that is the older rule.
+
 Written Dec 22, 2026. Goal: when AIRE moves from its own time clock (the AIRE Services app) to Payroll's phone clock and shared time clock, clocking in and out should feel familiar, and nobody should be confused.
 
 **Start date: not fixed yet.** The product owner's target is **Jan 16, 2027**, with **Feb 1, 2027** as the fallback. The W-F design (`docs/design/TIMEKEEPING_WF_HOLD_RULE_AND_SEALS_2026-12-21.md`, Summary and section 8) depends on it: AIRE's phone clock can't turn on until W-F's PR 5 is deployed (section 5.4), the frozen payment files can't merge before Jan 16, and the Jan 16 pay period will already have started when W-F can merge. That design names **Feb 1 as the first realistic start**, to be confirmed at the **Dec 29 go/no-go**. Until then, the guides tell workers that their supervisor will confirm the date, and give no fixed date.

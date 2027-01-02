@@ -519,6 +519,9 @@ class PayrollSourceFreshness
   # The current evidence at EVIDENCE_VERSION, counting converted history.
   # Use #view (or Evidence#as_of with a record's stored value) to compare it
   # with a seal.
+  # An old_clock_hours entry's fingerprint for these facts.
+  def self.old_clock_fingerprint(facts) = Digest::SHA256.hexdigest(JSON.generate(facts))[0, 32]
+
   def evidence(lock: false, subjects: nil)
     subjects = (subjects || subjects_scope).order(:id)
     subjects = subjects.lock("FOR SHARE") if lock
