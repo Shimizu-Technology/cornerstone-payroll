@@ -283,7 +283,7 @@ for (const viewport of VIEWPORTS) {
     if (width === 1280 && PREFIX !== 'before-') {
       const person = page.getByRole('rowgroup', { name: 'Riley Example' });
       await person.getByRole('button', { name: 'Edit', exact: true }).click();
-      await expect(page.getByRole('dialog', { name: 'Edit access for Riley Example' }).getByText('Payroll clients for')).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Edit access for Riley Example' }).getByText('Clients Riley Example can see')).toBeVisible();
       await page.keyboard.press('Escape');
     }
   });

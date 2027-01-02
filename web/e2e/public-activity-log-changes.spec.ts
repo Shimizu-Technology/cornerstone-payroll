@@ -94,7 +94,7 @@ for (const width of [1280, 390]) {
     await open('updated Ada Perez');
     const details = employee.getByRole('region', { name: 'What changed' });
     await expect(details).toContainText('Social Security number changed');
-    await expect(details).toContainText(/Phone: blank.*671-555-0100/);
+    await expect(details).toContainText(/Phone set to 671-555-0100/);
     if (process.env.ACTIVITY_LOG_SHOTS) await page.screenshot({ path: `${process.env.ACTIVITY_LOG_SHOTS}/${width}-entry-open.png`, fullPage: true });
 
     const { scrollWidth, innerWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }));

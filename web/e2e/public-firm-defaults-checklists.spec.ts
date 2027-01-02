@@ -652,7 +652,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await page.goto('/companies/8/closeout-checklist');
     const table = page.getByRole('table');
     await expect(table.getByRole('row', { name: /Confirm EFTPS deposit/ }).getByText('Your firm', { exact: true })).toBeVisible();
-    await expect(page.getByRole('main').getByRole('link', { name: 'Firm checklists', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=checklists');
+    await expect(page.getByRole('main').getByRole('link', { name: 'Payday checklist for all clients', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=checklists');
     const own = page.getByRole('group', { name: 'Add a client item' });
     await own.getByLabel('Item name').fill('401(k) remittance');
     await own.getByLabel('Category').selectOption('benefits_remittance');
