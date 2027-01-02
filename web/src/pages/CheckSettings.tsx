@@ -1528,7 +1528,7 @@ export function CheckSettingsPage() {
               <li>Open the pay run and go to its <PayRunChecksTab />.</li>
               <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and choose <strong>Get checks ready</strong> to save the PDF.</li>
               <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
-              <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the pay run&apos;s <PayRunChecksTab />.</li>
+              <li>After each check is handed over, choose <strong>Record issued</strong> for it on the pay run&apos;s <PayRunChecksTab />.</li>
               <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Get more checks ready</strong>, select the checks you need, then choose <strong>Get checks ready</strong> to save the new PDF.</li>
               <li>If a check is damaged, use <strong>Reissue</strong> to preserve the old record and assign a new number.</li>
               <li>If a check must be cancelled, use <strong>Void</strong> with a written reason.</li>

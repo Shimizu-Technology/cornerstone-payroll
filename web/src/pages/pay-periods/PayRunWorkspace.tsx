@@ -595,7 +595,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
         <CardHeader className="flex-row items-start justify-between gap-4">
           <div>
             <CardTitle>Checks and direct deposit</CardTitle>
-            <p className="mt-2 text-sm text-neutral-500">{isRehearsal ? 'Preview VOID-marked rehearsal checks, then print on plain paper or download the PDF. These documents are not payments.' : 'Paper checks and direct-deposit stubs are separate. Printing a stub does not initiate a bank transfer.'}</p>
+            <p className="mt-2 text-sm text-neutral-500">{isRehearsal ? 'Preview VOID-marked rehearsal checks, then print on plain paper or download the PDF. These documents are not payments.' : 'Print paper checks here. Direct deposits are sent from the bank, so printing a stub doesn’t pay anyone.'}</p>
             {printRefreshError && <ActionFeedback retryKey={printRefreshErrorFeedbackAttempt} tone="error" message={printRefreshError} />}
             {mockPreviewError && <ActionFeedback retryKey={mockPreviewErrorFeedbackAttempt} tone="error" message={mockPreviewError} />}
           </div>
@@ -677,7 +677,7 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
               onChange={(event) => setPaymentCheckDate(event.target.value)}
             />
           </div>
-          <p className="text-sm leading-6 text-neutral-600">Use the actual date Cornerstone will issue these checks. Do not assume or backdate it to the original pay date.</p>
+          <p className="text-sm leading-6 text-neutral-600">Use the day these checks will really be handed out. Do not assume or backdate it to the original pay date.</p>
           <label className="flex items-start gap-2 rounded-xl border border-neutral-200 p-4 text-xs text-neutral-600">
             <input type="checkbox" className="mt-1" checked={paymentConfirmed} onChange={(event) => setPaymentConfirmed(event.target.checked)} />
             I confirm this payroll has not been paid by paper check or bank transfer, and these are the original employee payments—not replacements.

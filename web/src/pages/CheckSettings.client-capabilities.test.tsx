@@ -140,7 +140,7 @@ describe('selected client check controls', () => {
     const open = (await screen.findByText(/Open the pay run and go to its/)).closest('li')!;
     expect(open.textContent).toBe('Open the pay run and go to its Paychecks tab.');
     const issued = screen.getByText(/After each check is handed over/).closest('li')!;
-    expect(issued.textContent).toBe('After each check is handed over, choose Record Issued for it on the pay run\'s Paychecks tab.');
+    expect(issued.textContent).toBe('After each check is handed over, choose Record issued for it on the pay run\'s Paychecks tab.');
     expect(document.body.textContent).not.toMatch(/Checks tab|Checks section/);
   });
 

@@ -3,6 +3,7 @@ import { ReleasedCheckNumber } from '@/components/checks/ReleasedCheckNumber';
 import { forPurpose } from '@/lib/file-purpose';
 import { openPrintWindow } from '@/lib/print-window';
 import { formatGuamDateTimeShort } from '@/lib/utils';
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { formatDate } from '@/lib/display-date';
 import { RecordDirectDepositPaymentDialog } from './RecordDirectDepositPaymentDialog';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
@@ -18,7 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
-import { ActionMenu } from '@/components/ui/action-menu';
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/action-menu';
 import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { VoidCheckModal } from './VoidCheckModal';
 import { ReprintCheckModal } from './ReprintCheckModal';
@@ -37,7 +38,7 @@ import { CheckPrintingSetupLink } from '@/components/checks/CheckPrintingSetupLi
 import { payrollSourceHoldCode, SOURCE_HOLD_ROW_NOTE } from '@/lib/payrollSourceHold';
 import { LostCheckDialog } from './LostCheckDialog';
 import { InAppLink } from '@/components/checks/InAppLink';
-import { LOST_CHECK_LABEL, offersLostCheck } from '@/components/checks/lostCheck';
+import { LOST_CHECK_LABEL, lostCheckState, offersLostCheck } from '@/components/checks/lostCheck';
 
 interface ChecksPanelProps {
   payPeriod: PayPeriod;
@@ -71,8 +72,10 @@ function checkStatusBadge(item: CheckItem): ReactElement {
       </Badge>
     );
   if (item.check_status === 'prepared') return <Badge variant="info">Saved for printing</Badge>;
-  if (item.check_number) return <Badge variant="warning">Not saved yet</Badge>;
-  return <Badge variant="default">No Check</Badge>;
+  // Its number was once in a print file that is out of date, so paper may exist.
+  if (item.check_number && item.check_exposure_recorded) return <Badge variant="warning">Not recorded as printed</Badge>;
+  if (item.check_number) return <Badge variant="warning">Not printed yet</Badge>;
+  return <Badge variant="default">No check</Badge>;
 }
 
 function formatCurrency(amount: number) {
@@ -159,6 +162,9 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const [selectedStubIds, setSelectedStubIds] = useState<number[]>([]);
   const [checkNumberDrafts, setCheckNumberDrafts] = useState<Record<number, string>>({});
   const [savingCheckNumbers, setSavingCheckNumbers] = useState(false);
+  // A number reads as text until someone chooses Edit, so a stray key can't change it.
+  // Phones and wide screens each draw the list, so only the one pressed opens its field.
+  const [editingNumber, setEditingNumber] = useState<string | null>(null);
   // The server asked to confirm moving the next check number forward, for
   // these exact drafts; any edit makes new drafts and drops the question.
   const [pendingAdvance, setPendingAdvance] = useState<{ advance: NextCheckNumberAdvance; drafts: Record<number, string> } | null>(null);
@@ -211,12 +217,6 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const invalidatePreview = useCallback(() => { previewRequest.current++; }, []);
   const [previewItem, setPreviewItem] = useState<CheckItem | null>(null);
   const [releaseTarget, setReleaseTarget] = useState<CheckItem | null>(null);
-  const releaseAction = (item: CheckItem) => {
-    const review = item.number_release_review;
-    if (readOnly || !review) return null;
-    if ('unavailable_reason' in review) return <span className="text-sm text-slate-600">{review.unavailable_reason}.</span>;
-    return <Button size="sm" variant="outline" onClick={() => setReleaseTarget(item)}>Release check number</Button>;
-  };
 
   const load = useCallback(async () => {
     const request = ++loadRequest.current;
@@ -278,12 +278,16 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     landedLink.current = key;
     const visible = visibleCheckRow(item.id);
     if (visible && typeof visible.scrollIntoView === 'function') visible.scrollIntoView({ block: 'center' });
-    if (openLost && !readOnly && offersLostCheck(item)) {
-      lostReturnFocus.current = visible ?? null;
-      setLostTarget(item);
+    if (openLost && !readOnly) {
+      if (offersLostCheck(item)) {
+        lostReturnFocus.current = visible ?? null;
+        setLostTarget(item);
+      } else if (lostCheckState(item).kind === 'not_printed') {
+        notify({ tone: 'info', message: `Check #${item.check_number} hasn’t been printed yet, so there is nothing to replace.` });
+      } else return;
       onLinkedLostOpened?.();
     }
-  }, [checks, linkedCheckId, loading, onLinkedLostOpened, openLost, readOnly, runScope]);
+  }, [checks, linkedCheckId, loading, notify, onLinkedLostOpened, openLost, readOnly, runScope]);
 
   useEffect(() => {
     if (loading || refocusCheckId.current === null) return;
@@ -453,6 +457,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
 
   const discardCheckNumberChanges = () => {
     setCheckNumberDrafts(Object.fromEntries(checks.map((item) => [item.id, item.check_number || ''])));
+    setEditingNumber(null);
     setCheckNumberSaveError(null);
     setCheckNumberConflictLink(null);
   };
@@ -500,6 +505,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     }
     if (!active()) return;
     setPendingAdvance(null);
+    setEditingNumber(null);
     // Saved. A failed reload must not read as a failed save.
     try {
       await load();
@@ -577,8 +583,9 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
 
   const isFirstHawaiian4Up = meta?.check_stock_type === 'first_hawaiian_4up';
   const normalizedSearch = searchTerm.trim().toLowerCase();
+  const sortedChecks = [...checks].sort((a, b) => Number(a.check_number || Infinity) - Number(b.check_number || Infinity) || a.id - b.id);
   const filteredChecks = normalizedSearch
-    ? checks.filter((item) => {
+    ? sortedChecks.filter((item) => {
         const statusLabel = item.check_status || (item.check_number ? 'unprinted' : 'no check');
 
         return [
@@ -587,7 +594,10 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           statusLabel,
         ].some((value) => value?.toLowerCase().includes(normalizedSearch));
       })
-    : checks;
+    : sortedChecks;
+  // A payday that has passed with checks nobody printed: paid some other way, or forgotten.
+  const notPrinted = checks.filter((item) => lostCheckState(item).kind === 'not_printed');
+  const paydayPassed = Boolean(payPeriod.pay_date && payPeriod.pay_date < guamBusinessDate());
   // The search comes from the Payroll tab's employee search, so name it here.
   const pageSearchNote = `“${searchTerm.trim()}”, the search on the Payroll tab`;
   const checksById = new Map(checks.map((item) => [item.id, item]));
@@ -640,6 +650,62 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     }
   };
 
+  const checkNumber = (item: CheckItem, list: 'cards' | 'table') => {
+    const place = `${list}:${item.id}`;
+    if (item.number_release) return <ReleasedCheckNumber history={item.number_release} />;
+    const dirty = checkNumberChanges.some((changed) => changed.id === item.id);
+    const canEdit = !readOnly && canEditPayrollCheckNumber(item);
+    if (!canEdit || (editingNumber !== place && !dirty && !checkNumberErrors[item.id])) {
+      return <span className="inline-flex flex-wrap items-center gap-x-2">
+        <span className="font-mono font-semibold text-neutral-950">{item.check_number || '—'}</span>
+        {canEdit && <button type="button" disabled={savingCheckNumbers} aria-label={`Edit check number ${item.check_number} for ${item.employee_name}`}
+          className="inline-flex min-h-11 items-center rounded px-1 text-sm font-semibold text-primary-700 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:text-neutral-500 sm:min-h-9"
+          onClick={() => setEditingNumber(place)}>Edit</button>}
+      </span>;
+    }
+    return <span onBlur={() => { if (!dirty) setEditingNumber(null); }}>
+      <InlineCheckNumberField
+        value={checkNumberDrafts[item.id] ?? item.check_number ?? ''}
+        ariaLabel={`Check number for ${item.employee_name}`}
+        autoFocus={editingNumber === place}
+        disabled={savingCheckNumbers}
+        dirty={dirty}
+        error={checkNumberErrors[item.id]}
+        onChange={(value) => setCheckNumberDrafts((current) => ({ ...current, [item.id]: value }))}
+        onReset={() => { setCheckNumberDrafts((current) => ({ ...current, [item.id]: item.check_number || '' })); setEditingNumber(null); }}
+      />
+    </span>;
+  };
+
+  // The next step and a look at the check are buttons; everything else waits under More.
+  const rowActions = (item: CheckItem) => {
+    const busy = actionLoading?.id === item.id;
+    const forWhom = `#${item.check_number} for ${item.employee_name}`;
+    const voided = Boolean(item.voided);
+    const active = !readOnly && !voided;
+    const readyToRecord = active && (item.check_status === 'prepared' || item.check_status === 'printed');
+    const canReissue = !readOnly && voided && item.payroll_included !== false && Boolean(item.check_number);
+    const release = readOnly ? undefined : item.number_release_review;
+    const more: ActionMenuItem[] = [
+      ...(item.check_number && voided ? [{ key: 'preview', label: 'View voided check', ariaLabel: `View voided check ${forWhom}`, onSelect: () => void handlePreviewPdf(item) }] : []),
+      ...(!voided ? [{ key: 'stub', label: 'Print stub', ariaLabel: `Print stub for ${item.employee_name}`, onSelect: () => void handlePrintStubForItem(item) }] : []),
+      ...(!readOnly && offersLostCheck(item) ? [{
+        key: 'lost', label: LOST_CHECK_LABEL, ariaLabel: `${LOST_CHECK_LABEL} ${forWhom}`,
+        onSelect: (trigger: HTMLButtonElement | null) => { lostReturnFocus.current = trigger; setLostTarget(item); },
+      }] : []),
+      ...(release && !('unavailable_reason' in release) ? [{ key: 'release', label: 'Release check number', onSelect: () => setReleaseTarget(item) }] : []),
+      ...(active && item.check_number ? [{ key: 'void', label: 'Void check', ariaLabel: `Void check ${forWhom}`, tone: 'danger' as const, onSelect: () => setVoidTarget(item) }] : []),
+      ...(!readOnly && voided && item.payroll_included !== false ? [{ key: 'reverse', label: 'Reverse paycheck', tone: 'danger' as const, onSelect: () => setReverseTarget(item) }] : []),
+    ];
+    return <>
+      {readyToRecord && <Button size="sm" className="max-sm:min-h-[44px]" onClick={() => setDeliveryTarget(item)} disabled={Boolean(item.source_payment_blocker)} title={blockerWords(item)}>Record issued</Button>}
+      {canReissue && <Button size="sm" variant="outline" onClick={() => setReprintTarget(item)} disabled={busy}>Reissue</Button>}
+      {item.check_number && !voided && <Button size="sm" variant="outline" onClick={() => void handlePreviewPdf(item)} disabled={isActionLoading(item.id, 'preview')}>{isActionLoading(item.id, 'preview') ? 'Loading…' : 'Preview'}</Button>}
+      <ActionMenu ariaLabel={`More for check ${forWhom}`} menuLabel={`Actions for check ${forWhom}`} disabled={busy} items={more} />
+      {release && 'unavailable_reason' in release && <span className="text-sm text-slate-600">{release.unavailable_reason}.</span>}
+    </>;
+  };
+
   return (
     <div className="space-y-4">
       {/* Header + batch actions */}
@@ -654,7 +720,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               {meta.total > 0 && (
                 <div role="group" aria-label="Paper check status" className="flex flex-wrap gap-x-4 gap-y-1">
                   <span className="font-medium text-gray-900">Paper check status</span>
-                  <span><span className="font-medium text-yellow-700">{meta.unprinted}</span> not saved yet</span>
+                  <span><span className="font-medium text-yellow-700">{meta.unprinted}</span> not printed yet</span>
                   <span><span className="font-medium text-blue-700">{meta.prepared}</span> saved for printing</span>
                   <span><span className="font-medium text-green-700">{meta.printed}</span> printed</span>
                   <span><span className="font-medium text-success-700">{meta.delivered}</span> issued</span>
@@ -709,7 +775,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
             <ol className="mt-1 list-decimal space-y-1 pl-5 leading-6">
               <li>Choose <strong>Print checks</strong>, check the numbers, and choose <strong>Get checks ready</strong> to save the PDF.</li>
               <li>Open the saved PDF and print it on your check paper.</li>
-              <li>Once a check is handed to the business or the employee, choose <strong>Record Issued</strong> for it below (the button appears once the check is saved), or <strong>Record all as issued</strong> when they all went out the same day.</li>
+              <li>Once a check is handed to the business or the employee, choose <strong>Record issued</strong> for it below (the button appears once the check is saved), or <strong>Record all as issued</strong> when they all went out the same day.</li>
             </ol>
             <p className="mt-1 text-xs leading-5 text-blue-900">
               {checks.some((item) => item.aire_linked && !item.voided) && ' Linked time tracking hours are marked paid only when a check is recorded as issued.'}
@@ -734,6 +800,21 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           </div>
         )}
       </section>}
+
+      {paydayPassed && notPrinted.length > 0 && (
+        <section aria-label="Checks not printed yet" className="rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm leading-6 text-warning-900">
+          <p className="font-semibold">Payday was {formatDate(payPeriod.pay_date)}, and {notPrinted.length === 1 ? '1 check isn’t' : `${notPrinted.length} checks aren’t`} printed yet.</p>
+          {!readOnly && <>
+            <p className="mt-1">Were these people already paid?</p>
+            <ul className="list-disc space-y-1 pl-5">
+              <li><strong>Yes, with these checks:</strong> open Print checks and get them ready, without printing again. Then choose <strong>Record all as issued</strong> with the day they were handed out.</li>
+              <li><strong>Yes, by bank transfer:</strong> in the list of pay stubs below, open <strong>More</strong> beside the person and change the payment method.</li>
+              <li><strong>No:</strong> print the checks now.</li>
+            </ul>
+            {onPrintChecks && <Button size="sm" variant="outline" className="mt-2" onClick={onPrintChecks}>Open Print checks</Button>}
+          </>}
+        </section>
+      )}
 
       <section aria-label="Pay stubs" className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -760,7 +841,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               <div className="flex flex-wrap items-center gap-4 text-sm">
                 <label className="flex min-h-12 items-center gap-2">
                   <input type="checkbox" className="h-4 w-4" checked={allVisibleStubsSelected} onChange={toggleAllVisibleStubs} disabled={stubEligibleIds.length === 0} aria-label="Select all visible pay stubs" />
-                  Select visible
+                  Select all shown
                 </label>
                 {selectedStubIds.length > 0 && <Button size="sm" variant="outline" onClick={() => setSelectedStubIds([])}>Clear selection ({selectedStubIds.length})</Button>}
               </div>
@@ -813,7 +894,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       </section>
 
       {checkNumberChanges.length > 0 && (
-        <div className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="sticky top-(--app-sticky-top) z-10 flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 shadow-sm sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-semibold text-amber-950">
               {checkNumberChanges.length} unsaved check-number change{checkNumberChanges.length === 1 ? '' : 's'}
@@ -842,7 +923,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       {/* Checks table */}
       {filteredChecks.length > 0 && <div>
         <h3 className="font-semibold text-neutral-950">Paper checks</h3>
-        <p className="mt-1 text-sm text-neutral-600">Change a check number, or record that a check was issued, lost or voided.</p>
+        <p className="mt-1 text-sm text-neutral-600">In check-number order. A lost or voided check is under More once it has been printed.</p>
       </div>}
       {filteredChecks.length === 0 ? (
         <div className="py-8 text-center text-gray-500 text-sm">
@@ -871,12 +952,11 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                     {checkStatusBadge(item)}
                   </div>
 
-                  <div className="mt-4 grid grid-cols-1 gap-3">
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <MobileField label="Check number" value={checkNumber(item, 'cards')} />
                     <MobileField label="Net pay" value={formatCurrency(item.net_pay)} />
                   </div>
 
-                  {item.number_release && <ReleasedCheckNumber history={item.number_release} />}
-                  {item.number_release_review && <div className="mt-2">{releaseAction(item)}</div>}
                   {item.reprint_of_check_number && (
                     <p className="mt-2 text-xs text-orange-700">Replaces #{item.reprint_of_check_number}</p>
                   )}
@@ -894,61 +974,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
 
                   <CancellationSyncNotice state={item.payment_cancellation_sync} reviewHref={timeTrackingReviewHref} />
 
-                  {!item.voided && item.check_number && (
-                    <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                      <p className="mb-2 text-xs font-medium text-slate-500">Check number</p>
-                      <InlineCheckNumberField
-                        value={checkNumberDrafts[item.id] ?? item.check_number ?? ''}
-                        ariaLabel={`Check number for ${item.employee_name}`}
-                        disabled={readOnly || savingCheckNumbers || !canEditPayrollCheckNumber(item)}
-                        dirty={checkNumberChanges.some((changed) => changed.id === item.id)}
-                        error={checkNumberErrors[item.id]}
-                        onChange={(value) => setCheckNumberDrafts((current) => ({ ...current, [item.id]: value }))}
-                        onReset={() => setCheckNumberDrafts((current) => ({ ...current, [item.id]: item.check_number || '' }))}
-                      />
-                    </div>
-                  )}
-
-                  <MobileCardActions className="grid grid-cols-2">
-                    {item.check_number && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handlePreviewPdf(item)}
-                        disabled={isActionLoading(item.id, 'preview')}
-                        className={item.voided ? 'text-gray-500' : ''}
-                      >
-                        {isActionLoading(item.id, 'preview') ? 'Loading…' : item.voided ? 'Void PDF' : 'Preview'}
-                      </Button>
-                    )}
-                    {!item.voided && (
-                      <Button size="sm" variant="outline" onClick={() => void handlePrintStubForItem(item)} disabled={isActionLoading(item.id, 'stub')}>
-                        {isActionLoading(item.id, 'stub') ? 'Loading…' : 'Print stub'}
-                      </Button>
-                    )}
-                    {!readOnly && !item.voided && (item.check_status === 'prepared' || item.check_status === 'printed') && (
-                      <Button size="sm" className="max-sm:min-h-[44px]" onClick={() => setDeliveryTarget(item)} disabled={Boolean(item.source_payment_blocker)} title={blockerWords(item)}>
-                        Record Issued
-                      </Button>
-                    )}
-                    {!readOnly && offersLostCheck(item) && (
-                      <Button size="sm" variant="outline" onClick={() => { lostReturnFocus.current = null; setLostTarget(item); }} disabled={actionLoading?.id === item.id} aria-label={`${LOST_CHECK_LABEL} #${item.check_number} for ${item.employee_name}`} className="border-orange-300 text-orange-700 hover:bg-orange-50">
-                        {LOST_CHECK_LABEL}
-                      </Button>
-                    )}
-                    {!readOnly && !offersLostCheck(item) && item.payroll_included !== false && item.check_number && (
-                      <Button size="sm" variant="outline" onClick={() => setReprintTarget(item)} disabled={actionLoading?.id === item.id} className="border-orange-300 text-orange-700 hover:bg-orange-50">
-                        Reissue
-                      </Button>
-                    )}
-                    {!readOnly && !item.voided && item.check_number && (
-                      <Button size="sm" variant="outline" onClick={() => setVoidTarget(item)} disabled={actionLoading?.id === item.id} className="border-red-300 text-red-700 hover:bg-red-50">
-                        Void
-                      </Button>
-                    )}
-                    {!readOnly && item.voided && item.payroll_included !== false && <Button size="sm" variant="outline" onClick={() => setReverseTarget(item)}>Reverse paycheck</Button>}
-                    {item.voided && <span className="text-xs italic text-red-600" title={item.void_reason ?? undefined}>Voided</span>}
-                  </MobileCardActions>
+                  <MobileCardActions className="grid grid-cols-2">{rowActions(item)}</MobileCardActions>
                 </MobileRecordCard>
                 </div>
               );
@@ -961,7 +987,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               <tr className="border-b border-gray-200 bg-gray-50">
                 <th className="px-3 py-2 text-left font-medium text-gray-600">Check #</th>
                 <th className="px-3 py-2 text-left font-medium text-gray-600">Employee</th>
-                <th className="px-3 py-2 text-right font-medium text-gray-600">Net Pay</th>
+                <th className="px-3 py-2 text-right font-medium text-gray-600">Net pay</th>
                 <th className="px-3 py-2 text-center font-medium text-gray-600">Status</th>
                 <th className="px-3 py-2 text-right font-medium text-gray-600">Actions</th>
               </tr>
@@ -975,19 +1001,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                 >
                   <td className="px-3 py-2 text-gray-800">
                     <div className="flex items-center gap-2">
-                      {item.number_release ? <ReleasedCheckNumber history={item.number_release} /> : item.voided || !item.check_number ? (
-                        <span className="font-mono">{item.check_number || '—'}</span>
-                      ) : (
-                        <InlineCheckNumberField
-                          value={checkNumberDrafts[item.id] ?? item.check_number ?? ''}
-                          ariaLabel={`Check number for ${item.employee_name}`}
-                          disabled={readOnly || savingCheckNumbers || !canEditPayrollCheckNumber(item)}
-                          dirty={checkNumberChanges.some((changed) => changed.id === item.id)}
-                          error={checkNumberErrors[item.id]}
-                          onChange={(value) => setCheckNumberDrafts((current) => ({ ...current, [item.id]: value }))}
-                          onReset={() => setCheckNumberDrafts((current) => ({ ...current, [item.id]: item.check_number || '' }))}
-                        />
-                      )}
+                      {checkNumber(item, 'table')}
                       {item.reprint_of_check_number && (
                         <span className="text-xs text-orange-700" title={`Reissued replacement for #${item.reprint_of_check_number}`}>
                           replaces #{item.reprint_of_check_number}
@@ -1031,93 +1045,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                     {checkStatusBadge(item)}
                   </td>
                   <td className="px-3 py-2">
-                    <div className="flex justify-end gap-1">
-                      {/* Preview check PDF */}
-                      {item.check_number && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handlePreviewPdf(item)}
-                          disabled={isActionLoading(item.id, 'preview')}
-                          className={`text-xs px-2 py-1 ${item.voided ? 'text-gray-500' : ''}`}
-                        >
-                          {isActionLoading(item.id, 'preview') ? '…' : item.voided ? 'VOID PDF' : 'Preview'}
-                        </Button>
-                      )}
-
-                      {!item.voided && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void handlePrintStubForItem(item)}
-                          disabled={isActionLoading(item.id, 'stub')}
-                          className="text-xs px-2 py-1"
-                        >
-                          {isActionLoading(item.id, 'stub') ? '…' : 'Print stub'}
-                        </Button>
-                      )}
-
-                      {!readOnly && !item.voided && (item.check_status === 'prepared' || item.check_status === 'printed') && (
-                        <Button
-                          size="sm"
-                          onClick={() => setDeliveryTarget(item)}
-                          disabled={Boolean(item.source_payment_blocker)}
-                          title={blockerWords(item)}
-                          className="text-xs px-2 py-2"
-                        >
-                          Record Issued
-                        </Button>
-                      )}
-
-                      {/* A lost, stolen or damaged check: one action, the reissue flow behind it */}
-                      {!readOnly && offersLostCheck(item) && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => { lostReturnFocus.current = null; setLostTarget(item); }}
-                          disabled={actionLoading?.id === item.id}
-                          aria-label={`${LOST_CHECK_LABEL} #${item.check_number} for ${item.employee_name}`}
-                          className="text-xs px-2 py-1 text-orange-700 border-orange-300 hover:bg-orange-50"
-                        >
-                          {LOST_CHECK_LABEL}
-                        </Button>
-                      )}
-
-                      {/* Reissue a voided check (its wages are still owed) */}
-                      {!readOnly && !offersLostCheck(item) && item.payroll_included !== false && item.check_number && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setReprintTarget(item)}
-                          disabled={actionLoading?.id === item.id}
-                          className="text-xs px-2 py-1 text-orange-700 border-orange-300 hover:bg-orange-50"
-                        >
-                          Reissue
-                        </Button>
-                      )}
-
-                      {/* Void */}
-                      {!readOnly && !item.voided && item.check_number && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setVoidTarget(item)}
-                          disabled={actionLoading?.id === item.id}
-                          className="text-xs px-2 py-1 text-red-700 border-red-300 hover:bg-red-50"
-                        >
-                          Void
-                        </Button>
-                      )}
-
-                      {!readOnly && item.voided && item.payroll_included !== false && <Button size="sm" variant="outline" onClick={() => setReverseTarget(item)}>Reverse paycheck</Button>}
-                      {releaseAction(item)}
-                      {/* Void history indicator */}
-                      {item.voided && (
-                        <span className="text-xs text-red-600 italic" title={item.void_reason ?? undefined}>
-                          Voided
-                        </span>
-                      )}
-                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2">{rowActions(item)}</div>
                   </td>
                 </tr>
               ))}
@@ -1157,7 +1085,6 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           returnFocusRef={lostReturnFocus}
           onClose={() => setLostTarget(null)}
           onComplete={handleReprintComplete}
-          onPrintChecks={onPrintChecks}
         />
       )}
       {depositTarget && (

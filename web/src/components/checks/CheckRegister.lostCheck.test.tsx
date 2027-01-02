@@ -78,7 +78,7 @@ describe('Check register rows', () => {
 
   it('keeps a button on the row to its own job', async () => {
     renderRegister([paycheck]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Mark Cleared' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark cleared' }));
     expect(screen.getByTestId('where').textContent).toBe('/checks-payments?tab=register');
     expect(screen.getByRole('dialog', { name: 'Record cleared check' })).toBeTruthy();
   });
@@ -87,6 +87,32 @@ describe('Check register rows', () => {
     renderRegister([paycheck]);
     const link = await screen.findByRole('link', { name: 'Sample Worker' });
     expect(link.getAttribute('href')).toBe('/companies/7/pay-runs/8/checks?check=22');
+  });
+});
+
+const unprinted: CheckRegisterRow = { ...paycheck, status: 'unprepared', issue_state: 'planned', issued_on: null, committed_payroll: true };
+
+describe('Paydays that have passed', () => {
+  it('asks whether people were already paid, and links each payday', async () => {
+    renderRegister([
+      { ...unprinted, register_date: '2026-01-15' }, { ...unprinted, source_id: 23, register_date: '2026-01-15' },
+      { ...unprinted, source_id: 24, pay_period_id: 9, register_date: '2026-01-01' },
+      // Printed already, or a payday still to come: neither is late.
+      { ...paycheck, source_id: 25, pay_period_id: 10, register_date: '2026-01-08' },
+      { ...unprinted, source_id: 26, pay_period_id: 11, register_date: '2999-01-08' },
+    ]);
+    const warning = await screen.findByRole('region', { name: 'Paydays that have passed' });
+    expect(warning.textContent).toContain('3 paychecks aren’t printed yet, and payday has passed.');
+    expect(warning.textContent).toContain('Were these people already paid?');
+    expect(within(warning).getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['Jan 1, 2026 (1)', '/companies/7/pay-runs/9/checks'], ['Jan 15, 2026 (2)', '/companies/7/pay-runs/8/checks'],
+    ]);
+  });
+
+  it('stays quiet when every past paycheck was printed', async () => {
+    renderRegister([paycheck]);
+    await screen.findByTestId('register-row-payroll_item-22');
+    expect(screen.queryByRole('region', { name: 'Paydays that have passed' })).toBeNull();
   });
 });
 
@@ -103,9 +129,13 @@ describe('Lost check on the register', () => {
     expect(screen.getByTestId('where').textContent).toBe('/companies/7/pay-runs/8/checks?check=22&lost=1');
   });
 
-  it('also offers it for a check never printed, where the payday says so', async () => {
-    renderRegister([{ ...paycheck, status: 'unprepared', issue_state: 'planned', issued_on: null }]);
-    expect(await screen.findByRole('button', { name: 'Lost check #8200 for Sample Worker' })).toBeTruthy();
+  it('offers Print, and no Lost check, for a check never printed', async () => {
+    renderRegister([unprinted]);
+    const print = await screen.findByRole('button', { name: 'Print check #8200 for Sample Worker from its payday' });
+    expect(screen.queryByRole('button', { name: /Lost check/ })).toBeNull();
+    expect(within(screen.getByTestId('register-row-payroll_item-22')).getByText('Not printed yet')).toBeTruthy();
+    fireEvent.click(print);
+    expect(screen.getByTestId('where').textContent).toBe('/companies/7/pay-runs/8/checks?check=22');
   });
 
   it('is not offered on voided checks, checks with no number, or to view-only people', async () => {
@@ -123,7 +153,7 @@ describe('Lost check on the register', () => {
 
   it('says where to make the new paycheck after recording a replacement is needed', async () => {
     renderRegister([paycheck]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Needs Replacement' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Needs replacement' }));
     const dialog = screen.getByRole('dialog', { name: 'Record replacement needed' });
     expect(within(dialog).getByText(/choose/).textContent).toContain('Lost check');
   });

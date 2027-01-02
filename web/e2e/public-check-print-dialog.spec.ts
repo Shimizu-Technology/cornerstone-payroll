@@ -428,7 +428,7 @@ test('Check printing setup names the pay run tab at every size, and says a too-l
     await page.goto('/check-settings');
     const howItWorks = page.locator('#how-check-printing-works');
     await expect(howItWorks).toContainText('Open the pay run and go to its Paychecks tab.');
-    await expect(howItWorks).toContainText("choose Record Issued for it on the pay run's Paychecks tab.");
+    await expect(howItWorks).toContainText("choose Record issued for it on the pay run's Paychecks tab.");
     await expect(page.locator('main')).not.toContainText(/Checks tab|Checks section/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     if (process.env.EVIDENCE_DIR) {
