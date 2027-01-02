@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useId, useLayoutEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -329,7 +329,7 @@ function RemovePaymentDialog({ payment, returnId, onClose, onDone }: {
   const [failure, setFailure] = useState<string>();
   const [busy, run] = useSingleFlight();
   const formId = useId();
-  useEffect(() => { setReason(''); setProblem(undefined); setFailure(undefined); }, [payment]);
+  useLayoutEffect(() => { setReason(''); setProblem(undefined); setFailure(undefined); }, [payment]);
 
   function submit(event: FormEvent): void {
     event.preventDefault();

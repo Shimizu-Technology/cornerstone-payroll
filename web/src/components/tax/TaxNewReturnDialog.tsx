@@ -169,7 +169,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
   useEffect(() => (open ? () => stageLoad.current?.abort() : undefined), [open]);
 
   // The client's name arrives after the form opens when it starts from the client's page.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || !client) return;
     setDraft((current) => (current.tax_client_id === client.id ? { ...current, client_name: client.name, chosen_type: client.type } : current));
   }, [open, client]);
