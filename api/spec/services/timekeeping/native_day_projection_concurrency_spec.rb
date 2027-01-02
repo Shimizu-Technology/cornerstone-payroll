@@ -196,8 +196,8 @@ RSpec.describe "Timekeeping::NativeDayProjection concurrency and canonical lock 
       )
     end
 
-    # Bounded synchronization: hold FOR UPDATE on reviewer_grant in Thread A, start preview in Thread B,
-    # then revoke grant and commit Thread A; Thread B MUST observe the revocation and fail closed with 0 new rows.
+    # Bounded synchronization: hold FOR UPDATE on the manager's company assignment in Thread A, start preview in Thread B,
+    # then take the company away and commit Thread A; Thread B MUST observe the revocation and fail closed with 0 new rows.
     lock_acquired = Queue.new
     release_revoke = Queue.new
     preview_outcome = nil
@@ -205,11 +205,11 @@ RSpec.describe "Timekeeping::NativeDayProjection concurrency and canonical lock 
     revoker = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do
         TenantScope.with_company(company.id) do
-          TimekeepingReviewGroupReviewer.transaction do
-            locked_grant = TimekeepingReviewGroupReviewer.lock("FOR UPDATE").find(reviewer_grant.id)
+          CompanyAssignment.transaction do
+            locked_grant = CompanyAssignment.lock("FOR UPDATE").find_by!(user_id: manager.id, company_id: company.id)
             lock_acquired.push(:locked)
             release_revoke.pop
-            locked_grant.update!(status: "revoked", revoked_at: Time.current, revoked_by_user_id: admin.id)
+            locked_grant.destroy!
           end
         end
       end
@@ -237,13 +237,13 @@ RSpec.describe "Timekeeping::NativeDayProjection concurrency and canonical lock 
       end
     end
 
-    # Give previewer a brief moment to block on the reviewer grant lock, then commit revocation
+    # Give previewer a brief moment to block on the assignment lock, then commit revocation
     sleep 0.15
     release_revoke.push(:commit)
     revoker.join(5)
     previewer.join(5)
 
-    expect(preview_outcome).to eq("reviewer_scope_required")
+    expect(preview_outcome).to eq("review_unauthorized")
 
     TenantScope.with_company(company.id) do
       # Zero partial writes for Dec 8 on refusal!

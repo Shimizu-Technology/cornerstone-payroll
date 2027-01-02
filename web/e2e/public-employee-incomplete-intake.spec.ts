@@ -78,7 +78,7 @@ test('restoring strict intake still allows partial completion of an approved emp
   const saved = await fixture(page, false);
   await page.goto('/companies/1/employees/31/edit');
   await page.locator('[name="city"]').fill('Hagåtña');
-  await page.getByRole('button', { name: 'Update Employee', exact: true }).click();
+  await page.getByRole('button', { name: 'Save employee', exact: true }).click();
   await expect.poll(() => saved.length).toBe(1);
   expect(saved[0].city).toBe('Hagåtña');
   expect(saved[0].zip).toBe('');

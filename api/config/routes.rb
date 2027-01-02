@@ -115,6 +115,10 @@ Rails.application.routes.draw do
       delete "auth/view_as", to: "view_as_grants#destroy", format: false
       post "auth/view_as", to: "view_as_grants#create", format: false if payroll_routes
       get "auth/view_as/targets", to: "view_as_grants#targets", format: false if payroll_routes
+      get "auth/practice_session", to: "practice_sessions#show", format: false
+      delete "auth/practice_session", to: "practice_sessions#destroy", format: false
+      post "auth/practice_session", to: "practice_sessions#create", format: false if payroll_routes
+      get "auth/practice_session/targets", to: "practice_sessions#targets", format: false if payroll_routes
       post "cable_ticket", to: "cable_tickets#create" if payroll_routes
       post "activity/heartbeat", to: "activity_heartbeats#create" if payroll_routes
       resource :notification_settings, only: [ :show, :update ] if payroll_routes

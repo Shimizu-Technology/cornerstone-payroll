@@ -33,6 +33,7 @@ interface Catalog {
   reviewGroups: TimekeepingReviewGroup[];
   workCategories: TimekeepingWorkCategory[];
   schedules: TimekeepingSchedule[];
+  flexibleHoursDefault: boolean;
 }
 
 interface AssignmentDraft {
@@ -44,7 +45,7 @@ interface AssignmentDraft {
   flexibleHours: boolean;
 }
 
-const EMPTY_CATALOG: Catalog = { sites: [], reviewGroups: [], workCategories: [], schedules: [] };
+const EMPTY_CATALOG: Catalog = { sites: [], reviewGroups: [], workCategories: [], schedules: [], flexibleHoursDefault: false };
 const HASH = '#time-clock';
 const HASH_SCROLL_SETTLE_MS = 4000;
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab']);
@@ -90,7 +91,8 @@ function draftFrom(assignment: TimekeepingWorkerAssignment | null, catalog: Cata
     groupId: assignment?.review_group && catalog.reviewGroups.some((group) => group.id === assignment.review_group?.id) ? String(assignment.review_group.id) : '',
     categoryIds: (assignment?.work_categories ?? []).filter((category) => categoryIdSet.has(category.id)).map((category) => category.id),
     scheduleId: assignment?.schedule && catalog.schedules.some((schedule) => schedule.id === assignment.schedule?.id) ? String(assignment.schedule.id) : '',
-    flexibleHours: assignment?.flexible_hours === true,
+    // A worker with no setup yet starts on the company's default; a saved choice always stays.
+    flexibleHours: assignment ? assignment.flexible_hours === true : catalog.flexibleHoursDefault,
   };
 }
 
@@ -175,6 +177,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
         reviewGroups: assignments.review_groups.filter((group) => group.status === 'active'),
         workCategories: assignments.work_categories.filter((category) => category.status === 'active'),
         schedules: assignments.schedules.filter((schedule) => schedule.status === 'active'),
+        flexibleHoursDefault: assignments.flexible_hours_default === true,
       };
       const nextMode = kiosks.settings?.identification_mode ?? 'pin_only';
       const nextCredential = worker?.credential ?? null;
@@ -447,6 +450,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
         reviewGroups: fresh.review_groups.filter((group) => group.status === 'active'),
         workCategories: fresh.work_categories.filter((category) => category.status === 'active'),
         schedules: fresh.schedules.filter((schedule) => schedule.status === 'active'),
+        flexibleHoursDefault: fresh.flexible_hours_default === true,
       };
       const freshAssignment = fresh.workers.find((row) => row.employee_id === employee.id)?.assignment ?? null;
       if (assignmentStamp(freshAssignment) !== assignmentStamp(assignment)) {

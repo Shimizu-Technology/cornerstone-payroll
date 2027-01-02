@@ -121,6 +121,8 @@ export interface TimekeepingAssignmentsWorkspace {
   company_id: number;
   timezone: string;
   workweek_starts_on_weekday: number;
+  // What a worker with no assignment yet starts on (on where the company uses no schedules).
+  flexible_hours_default?: boolean;
   can_manage_reviewers?: boolean;
   sites: TimekeepingSite[];
   review_groups: TimekeepingReviewGroup[];

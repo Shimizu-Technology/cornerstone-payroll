@@ -57,7 +57,7 @@ for (const width of [1280, 390]) {
       if (surface === 'payments') {
         // The register has its own tab now.
         await page.getByRole('tab', { name: 'Check register' }).click();
-        await expect(page.getByText(/Register date Oct 8, 2026/)).toBeVisible();
+        await expect(page.getByText(/Dated Oct 8, 2026/)).toBeVisible();
         await page.getByRole('tab', { name: 'Payments' }).click();
         await (await paymentAction(page, 'Voucher')).click();
         await expect(page.getByRole('dialog', { name: 'Payment voucher' })).toBeVisible();

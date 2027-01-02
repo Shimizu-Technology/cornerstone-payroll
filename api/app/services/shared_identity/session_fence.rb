@@ -68,6 +68,11 @@ module SharedIdentity
     def session_created_at(payload, clerk: nil)
       return unless payload.is_a?(Hash)
 
+      # A practice session isn't Clerk's to ask about. It began when it was
+      # started, so closing the person's login still ends it.
+      practice = Current.practice_session
+      return practice.created_at if practice && payload["sid"] == practice.session_ref
+
       sid = payload["sid"]
       subject = payload["sub"]
       return unless sid.is_a?(String) && ClerkInvitationService::SESSION_PATTERN.match?(sid) && subject.is_a?(String)

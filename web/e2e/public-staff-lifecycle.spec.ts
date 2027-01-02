@@ -108,7 +108,7 @@ for (const width of [390, 1440]) {
     await expect(ssn).toHaveValue('•••-••-1234');
     await expect(ssn).not.toBeEditable();
     await page.getByLabel(/^First Name/).fill('Synthetic Corrected');
-    await page.getByRole('button', { name: 'Update Employee' }).click();
+    await page.getByRole('button', { name: 'Save employee' }).click();
     const verifyFix = page.getByRole('dialog', { name: 'Mark the saved fix verified?' });
     await expect(verifyFix).toBeVisible();
     expect(employee.first_name).toBe('Synthetic Corrected');

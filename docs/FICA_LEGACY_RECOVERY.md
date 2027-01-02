@@ -37,7 +37,7 @@ The annual FICA ledger holds payroll when committed legacy SS or Additional Medi
    ```
 
    Confirm every employee-year needed for the next run is complete/proven, or arrange a separately reviewed reconciliation for held rows. Do not treat a partial recovery as clearance for the whole company run. Do not clear holds by filling fields with zero, rewriting financial history, changing dispositions on real pay, or marking unverified rules verified without their review.
-6. Resume calculations only after that review. Pending pre-release calculations have older annual evidence: use **Roll Back Approval**, then recalculate, review and approve again. The server independently validates both verified-year evidence and the annual ledger at approval/commit. Corrective previews must be refreshed. Cross-year corrections remain held for a separately reviewed prior-year process.
+6. Resume calculations only after that review. Pending pre-release calculations have older annual evidence: use **Roll back approval**, then recalculate, review and approve again. The server independently validates both verified-year evidence and the annual ledger at approval/commit. Corrective previews must be refreshed. Cross-year corrections remain held for a separately reviewed prior-year process.
 
 ## Proof lifetime and verification
 

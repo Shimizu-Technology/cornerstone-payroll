@@ -1,6 +1,6 @@
 # AIRE: new time clock, one-page guide for supervisors
 
-**When it starts.** The target is **Saturday, January 16, 2027** at 12:00 AM (Guam time). It may move to **Monday, February 1, 2027**; the date is confirmed at the Dec 29 go/no-go, and Cornerstone will tell you. Tell workers the date only once it's confirmed. Until then, workers keep using the old clock, and you keep approving there.
+**When it starts.** At 12:00 AM (Guam time) on **the day your manager tells you**. If you're the manager, that's the day Cornerstone confirms with you; tell workers only once it's confirmed. Until then, workers keep using the old clock, and you keep approving there.
 
 **One rule.** From the start date, every clock-in, clock-out and hand-entered shift goes only into the new system. Never tell a worker to use the old clock "just for today". Time worked before the start date stays in the old clock.
 
@@ -20,7 +20,7 @@
 | You could approve your own time | Being built, on before launch: you'll **approve your own time**, and each self-approval is recorded. Until it's on, approve each other's |
 | "Approve all for this person" | Search for the person, tick the box at the top, **Approve selected** |
 | Deny | **Needs a fix** (or **Deny**) in the shift, with a reason |
-| Every break unpaid | Workers record **lunch only**. A lunch under 30 minutes is **paid**, as the law requires |
+| Every break unpaid | Workers record **lunch only**. Every finished lunch is **unpaid**, however short. Short breaks are **paid**, so nobody clocks out for them |
 | Reset a PIN on the person's page | **Time-clock kiosks › Time clock PINs › New PIN** (shows once) |
 | You approved every shift | An ordinary tablet or app clock-in and clock-out **approves itself**. Only overtime, hand-entered hours and worker edits wait for you |
 | Workers edited their own hours | Every worker edit now **waits for your approval**. Expect these often at first |
@@ -36,7 +36,7 @@
    - **Worked during lunch.** The worker reported working through a lunch, so the shift is waiting again. The report doesn't pay anything by itself. Open the shift, tap **Mark lunch paid (worked)** for that lunch, then approve. If you skip this, the worker is underpaid.
    - **Forgot to clock out.** A shift left open more than 12 hours closes by itself and waits for you. Confirm the real stop time.
    - **Long break.** It stays paid until you check the real time in the **Fix** drawer.
-   - **Lunch under 30 minutes.** It stays paid. Don't take the time off.
+   - **Short lunch.** A finished lunch is unpaid, even a 10-minute one. If work cut it short, treat it as **Worked during lunch** above and mark it paid.
    - **Over 40 hours in the week.** Overtime always waits for you, and it is always paid.
 4. **CFI hours logged after a flight** show as **Worker entry** and always wait for you. Check the date, times and category, then approve.
 5. **Change requests.** **Approve change**, then **Apply change**, then approve the shift. Or **Reject** with a reason.
@@ -68,6 +68,4 @@ Clear every waiting or flagged shift in **Review shifts**, including every **Wor
 - **Edits need approval.** Tell workers that changing their own hours now waits for you.
 - Show each CFI **Log completed work** once. CFIs can log the same day or later.
 - Remind everyone: **Lunch** replaces Start break, and the tablet saves at once, with **Undo** for a few seconds after a wrong tap.
-- **Split workweek.** Both possible start dates fall mid-week, so one workweek is split between the two clocks. Old-clock hours count toward the 40-hour overtime threshold for the new-clock days of that week:
-  - Jan 16 start: Sun Jan 10 – Sat Jan 16.
-  - Feb 1 start: Sun Jan 31 – Sat Feb 6.
+- **Split workweek.** The workweek runs Sunday to Saturday. If the new clock starts on any day but Sunday, that one week is split between the two clocks. Its old-clock hours still count toward 40 for overtime, and they aren't paid twice. Approve everything in the old clock first: Cornerstone has to finish that payroll before it can pay the new-clock days of that week.

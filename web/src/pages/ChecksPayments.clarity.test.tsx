@@ -104,16 +104,14 @@ it('folds the optional fields, and offers the tax period once the payment is for
   expect((screen.getByLabelText('Tax/reporting period') as HTMLSelectElement).value).toBe('month');
 });
 
-it('has one quiet Cancel at the top while the form is open', async () => {
+it('has one Cancel while the form is open, beside Create payment', async () => {
   const user = userEvent.setup();
   renderPage();
-  const open = await screen.findByRole('button', { name: 'New payment' });
-  const loud = open.className;
-  await user.click(open);
-  const [top] = screen.getAllByRole('button', { name: 'Cancel' });
-  expect(top.className).not.toBe(loud);
-  await user.click(top);
+  await user.click(await screen.findByRole('button', { name: 'New payment' }));
+  expect(screen.queryByRole('button', { name: 'New payment' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(screen.queryByRole('button', { name: 'Create payment' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'New payment' })).toBeTruthy();
 });
 
 it('keeps the choice a tax owed already made, and starts a paid Treasury payment on EFTPS', async () => {

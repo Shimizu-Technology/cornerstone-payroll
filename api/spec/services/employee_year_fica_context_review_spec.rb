@@ -184,7 +184,7 @@ RSpec.describe "PR376 independent review edges" do
     service = PayPeriodLifecycleService.new(pay_period: pending, actor: actor)
     service.approve!
     item.update_columns(tax_rule_snapshot: item.tax_rule_snapshot.except("annual_fica_context"))
-    expect { service.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Roll Back Approval.*recalculate.*review and approve/)
+    expect { service.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Roll back approval.*recalculate.*review and approve/)
     expect(pending.reload.status).to eq("approved")
   end
 

@@ -283,6 +283,22 @@ describe('TimekeepingAssignments', () => {
     });
   });
 
+  it('starts a new worker on the company’s Flexible hours default, and keeps a saved choice', async () => {
+    const flexible = async (detail: TimekeepingWorkerDetail) => {
+      vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue({ ...workspaceFixture, flexible_hours_default: true });
+      vi.spyOn(timekeepingAssignmentsApi, 'getWorkerDetail').mockResolvedValue(detail);
+      const user = userEvent.setup();
+      render(<TimekeepingAssignments />);
+      await screen.findByText('Morgan Santos');
+      await user.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
+      const checked = (await screen.findByRole<HTMLInputElement>('checkbox', { name: /Flexible hours/ })).checked;
+      cleanup();
+      return checked;
+    };
+    expect(await flexible({ ...workerBDetail, current_assignment: null })).toBe(true);
+    expect(await flexible({ ...workerBDetail, current_assignment: { ...workerBDetail.current_assignment!, flexible_hours: false } })).toBe(false);
+  });
+
   it('paginates historical work choice evidence and preserves unsaved draft across unrelated catalog reloads', async () => {
     const user = userEvent.setup();
     vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);

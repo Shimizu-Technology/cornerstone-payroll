@@ -359,7 +359,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", :check_write_guard, type: :r
         as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("paycheck for #{employee.full_name} in pay run PPE #{pay_period.end_date.strftime('%m/%d/%Y')}")
+      expect(response.parsed_body["error"]).to include("paycheck for #{employee.full_name} in the payroll ending #{pay_period.end_date.strftime('%b %-d, %Y')}")
       expect(response.parsed_body.dig("conflict", "link", "path")).to eq("/pay-periods/#{pay_period.id}")
       expect(check.reload.check_number).to be_nil
     end

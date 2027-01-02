@@ -98,7 +98,7 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
     [ report, sha ]
   end
 
-  def configure_company!(target_company, target_admin:, target_employee:, target_worker:, turn_on_switch: true)
+  def configure_company!(target_company, target_admin:, target_employee:, target_worker:, turn_on_switch: true, payroll_pin: true)
     allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
       .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
     EmployeeAppSwitch::Enforcement.reset_cache!
@@ -165,16 +165,18 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
         )
       end
 
-      TimekeepingKioskWorkerCredential.create!(
-        company: target_company,
-        clock_subject: clock_subject,
-        employee: target_employee,
-        status: "active",
-        worker_code: "1001",
-        pin_verifier: "v1$#{Digest::SHA256.hexdigest("pin-verifier-#{SecureRandom.hex(8)}")}",
-        configured_at: boundary_time - 1.day,
-        configured_by_user: target_admin
-      )
+      if payroll_pin
+        TimekeepingKioskWorkerCredential.create!(
+          company: target_company,
+          clock_subject: clock_subject,
+          employee: target_employee,
+          status: "active",
+          worker_code: "1001",
+          pin_verifier: "v1$#{Digest::SHA256.hexdigest("pin-verifier-#{SecureRandom.hex(8)}")}",
+          configured_at: boundary_time - 1.day,
+          configured_by_user: target_admin
+        )
+      end
 
       assignment = TimekeepingWorkerAssignment.create!(
         company: target_company,
@@ -737,9 +739,10 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       saved_connected_mode.nil? ? ENV.delete("CONNECTED_PAYROLL_MODE") : ENV["CONNECTED_PAYROLL_MODE"] = saved_connected_mode
     end
 
-    def configure_live_company_for_full_rehearsal!
+    def configure_live_company_for_full_rehearsal!(payroll_pin: true)
       fixtures = configure_company!(
         live_company,
+        payroll_pin: payroll_pin,
         target_admin: live_admin,
         target_employee: live_employee,
         target_worker: live_worker,
@@ -974,6 +977,97 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
         "code" => "no_active_kiosk_workers_for_device_site"
       )
       expect(Time.current).to eq(december_clock)
+    end
+
+    # AIRE's workers sign in on day one with the PIN they already have, and get
+    # a Payroll PIN the first time they use it. Nobody has one before then.
+    describe "workers who still have only their old time clock PIN" do
+      let(:lookup_key) { SecureRandom.hex(64) }
+
+      around do |example|
+        saved = ENV[Timekeeping::KioskLegacyPins::ENV_NAME]
+        ENV[Timekeeping::KioskLegacyPins::ENV_NAME] = lookup_key
+        example.run
+      ensure
+        saved.nil? ? ENV.delete(Timekeeping::KioskLegacyPins::ENV_NAME) : ENV[Timekeeping::KioskLegacyPins::ENV_NAME] = saved
+      end
+
+      before do
+        source = configure_live_company_for_full_rehearsal!(payroll_pin: false).fetch(:source)
+        stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+        TenantScope.with_company(live_company.id) do
+          TimeTrackingEmployeeMapping.create!(company: live_company, time_tracking_source: source, employee: live_employee, source_user_id: "old-1")
+        end
+      end
+
+      def waiting_pin!(expires_at: PayrollBusinessClock.zone.local(2027, 2, 1))
+        TenantScope.with_company(live_company.id) do
+          TimekeepingKioskLegacyPin.create!(company_id: live_company.id, employee: live_employee, source: "aire_services",
+            source_user_id: "old-1", pin_digest: BCrypt::Password.create("2468", cost: BCrypt::Engine::MIN_COST),
+            lookup_hash: OpenSSL::HMAC.hexdigest("SHA256", lookup_key, "2468"), expires_at: expires_at, imported_by_user: live_admin)
+        end
+      end
+
+      def clock_check
+        build_preflight(live_company, now: december_clock).evaluate.to_h.fetch("readiness_checks").values
+          .find { |row| row.is_a?(Hash) && row.key?("waiting_legacy_pin_worker_count") }
+      end
+
+      it "counts them as ready, apart from workers with a Payroll PIN, and the rehearsal still clocks in on the tablet" do
+        expect(clock_check).to include("passed" => false, "active_kiosk_worker_count" => 0, "waiting_legacy_pin_worker_count" => 0,
+          "blockers" => include("no_active_kiosk_workers"))
+
+        waiting_pin!
+        expect(clock_check).to include("passed" => true, "active_kiosk_worker_count" => 0, "waiting_legacy_pin_worker_count" => 1)
+
+        result = build_preflight(live_company, now: december_clock, rehearsal_clock_at: simulated_boundary_iso).rehearse_boundary!
+        scenario = result.evidence_packet.dig("rehearsal_proof", "scenarios", "phone_and_kiosk_boundary_acceptance")
+        expect(scenario.fetch("kiosk")).to include("passed" => true, "status_code" => 201)
+        expect(result.accepted?).to be(true)
+        expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)).to be(true)
+        # The rehearsal leaves the waiting PIN as it was and saves no credential.
+        TenantScope.with_company(live_company.id) do
+          expect(TimekeepingKioskLegacyPin.where(company_id: live_company.id).count).to eq(1)
+          expect(TimekeepingKioskWorkerCredential.where(company_id: live_company.id)).to be_empty
+        end
+      end
+
+      it "never rehearses as a worker whose Payroll sign-in is locked" do
+        waiting_pin!
+        TenantScope.with_company(live_company.id) do
+          subject = TimekeepingClockSubject.find_by!(company_id: live_company.id, subject_kind: "employee", employee_id: live_employee.id)
+          TimekeepingKioskWorkerCredential.create!(company: live_company, employee: live_employee, clock_subject: subject, worker_code: "LOCKED1",
+            pin_verifier: Timekeeping::KioskPinVerifier.hash_pin("24682468"), status: "active", configured_by_user: live_admin,
+            configured_at: december_clock, locked_until: PayrollBusinessClock.zone.local(2027, 1, 2, 9))
+        end
+
+        result = build_preflight(live_company, now: december_clock, rehearsal_clock_at: simulated_boundary_iso).rehearse_boundary!
+        expect(result.evidence_packet.dig("rehearsal_proof", "scenarios", "phone_and_kiosk_boundary_acceptance"))
+          .to include("passed" => false, "code" => "no_active_kiosk_workers_for_device_site")
+      end
+
+      {
+        "the lookup key isn't set" => ->(_row) { ENV.delete(Timekeeping::KioskLegacyPins::ENV_NAME) },
+        "the PIN runs out before the first Payroll day" => ->(row) { row.update_columns(expires_at: PayrollBusinessClock.zone.local(2026, 12, 31, 23)) },
+        "the worker is no longer active" => ->(row) { row.employee.update_columns(status: "inactive") },
+        "the worker leaves before the first Payroll day" => ->(row) { row.employee.update_columns(termination_date: Date.new(2026, 12, 30)) },
+        "a Payroll worker already has the same PIN" => lambda { |row|
+          AuditLog.create!(company_id: row.company_id, action: Timekeeping::KioskLegacyPins::CONFLICT_ACTION, actor_type: "system_job",
+            actor_name: "Time clock", metadata: { "legacy_pin_id" => row.id })
+        },
+        "the tablet asks for a worker code, which an old PIN doesn't have" => lambda { |row|
+          TimekeepingKioskSetting.find_or_initialize_by(company_id: row.company_id).update!(identification_mode: "worker_code_and_pin")
+        },
+        "the old login was matched to someone else" => ->(row) { TimeTrackingEmployeeMapping.where(company_id: row.company_id).delete_all }
+      }.each do |reason, change|
+        it "still refuses when #{reason}" do
+          row = waiting_pin!
+          TenantScope.with_company(live_company.id) { instance_exec(row, &change) }
+
+          expect(clock_check).to include("passed" => false, "waiting_legacy_pin_worker_count" => 0,
+            "blockers" => include("no_active_kiosk_workers"))
+        end
+      end
     end
 
     it "fails honestly with employee_portal_disabled when the boundary-date operating profile disables the employee portal while real-time evaluate stays ready" do

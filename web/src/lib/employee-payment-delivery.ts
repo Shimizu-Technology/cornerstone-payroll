@@ -5,7 +5,7 @@ export function employeePaymentDelivery(employee: Pick<Employee, 'payment_delive
     case 'direct_deposit':
       return {
         label: 'Direct deposit',
-        detail: 'Cornerstone prepares an earnings stub; the bank transfer is handled and confirmed outside the app.',
+        detail: 'A pay stub is prepared here. The bank transfer is sent and confirmed outside the app.',
       };
     case 'paper_check':
       return {

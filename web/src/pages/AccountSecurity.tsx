@@ -3,6 +3,7 @@ import { AccountSecurityProfile } from '@/components/account/AccountSecurityProf
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/contexts/AuthContext';
+import { practicePass, PRACTICE_SIGN_IN_NOTE } from '@/support/practice';
 
 export function AccountSecurity(): ReactElement {
   const { user } = useAuth();
@@ -18,7 +19,9 @@ export function AccountSecurity(): ReactElement {
         mobileSticky={false}
       />
       <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6 lg:p-8">
-        {clerkConfigured ? (
+        {practicePass ? (
+          <Card><CardContent className="p-4 text-sm text-neutral-800">{PRACTICE_SIGN_IN_NOTE}</CardContent></Card>
+        ) : clerkConfigured ? (
           <AccountSecurityProfile recovery="Lost your phone? Use a backup code or ask your Cornerstone administrator." />
         ) : (
           <Card>

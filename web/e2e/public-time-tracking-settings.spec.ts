@@ -63,7 +63,7 @@ for (const scenario of [
     if (scenario.menu !== false) await openPayrollActions(page);
     // Wait for the actual processing component, not just its loading container.
     const processing = page.getByRole('region', { name: 'Payroll processing actions', exact: true });
-    await expect(processing.getByRole('button', { name: scenario.status === 'draft' ? 'Calculate Payroll' : 'Correct Pay Date', exact: true })).toHaveCount(scenario.voided ? 0 : 1);
+    await expect(processing.getByRole('button', { name: scenario.status === 'draft' ? 'Calculate Payroll' : 'Correct pay date', exact: true })).toHaveCount(scenario.voided ? 0 : 1);
     if (scenario.menu === false) await expect(processing.getByLabel('More payroll actions', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Link time tracking record', exact: true })).toHaveCount(scenario.link ? 1 : 0);
     await expect(page.getByRole('button', { name: 'Import time tracking', exact: true })).toHaveCount(scenario.import ? 1 : 0);

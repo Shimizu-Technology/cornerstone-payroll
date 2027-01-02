@@ -217,11 +217,11 @@ it('requires a saved tip choice when the review holds an older MoSa workbook', a
   expect(screen.getByRole('button', { name: 'Choose how the workbook’s tips were paid' })).toBeTruthy();
   expect(screen.getByText(/Tip treatment reviewed with these files/).parentElement?.textContent).toContain('Not chosen yet.');
 
-  fireEvent.click(screen.getByLabelText(/Yes, already paid daily/));
+  fireEvent.click(screen.getByLabelText(/Yes, they already have them/));
   await waitFor(() => expect(mocks.saveImportTipTreatment).toHaveBeenCalledWith(9, legacy.import_id, true));
   await waitFor(() => expect(applyButton().disabled).toBe(false));
   expect(screen.getByText(/Tips were already paid daily and will offset employee checks/)).toBeTruthy();
-  expect((screen.getByLabelText(/Yes, already paid daily/) as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByLabelText(/Yes, they already have them/) as HTMLInputElement).checked).toBe(true);
 });
 
 it('starts an older MoSa workbook’s tip choice from the client’s setup, says so, and lets staff change it', async () => {
@@ -232,11 +232,11 @@ it('starts an older MoSa workbook’s tip choice from the client’s setup, says
   openReview(legacy);
 
   expect(screen.getByText(/The answer below comes from this client’s setup/)).toBeTruthy();
-  expect((screen.getByLabelText(/Yes, already paid daily/) as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByLabelText(/Yes, they already have them/) as HTMLInputElement).checked).toBe(true);
   expect(applyButton().disabled).toBe(false);
-  fireEvent.click(screen.getByLabelText(/No, not paid yet/));
+  fireEvent.click(screen.getByLabelText(/No, pay them on the check/));
   await waitFor(() => expect(mocks.saveImportTipTreatment).toHaveBeenCalledWith(9, legacy.import_id, false));
-  await waitFor(() => expect((screen.getByLabelText(/No, not paid yet/) as HTMLInputElement).checked).toBe(true));
+  await waitFor(() => expect((screen.getByLabelText(/No, pay them on the check/) as HTMLInputElement).checked).toBe(true));
   expect(screen.queryByText(/The answer below comes from this client’s setup/)).toBeNull();
 });
 
@@ -260,7 +260,7 @@ it('clears the client change confirmation when staff save a different tip treatm
   const checked = screen.getByLabelText(/I checked the pay, hours and vacation/) as HTMLInputElement;
   fireEvent.click(checked);
   expect(checked.checked).toBe(true);
-  fireEvent.click(screen.getByLabelText(/Yes, already paid daily/));
+  fireEvent.click(screen.getByLabelText(/Yes, they already have them/));
   await screen.findByText(/Tips were already paid daily and will offset employee checks/);
   expect(checked.checked).toBe(false);
   expect(applyButton().disabled).toBe(true);
@@ -280,7 +280,7 @@ it('asks staff to confirm replacing saved rows again after the tip choice refres
   fireEvent.click(confirm());
   expect(confirm().checked).toBe(true);
 
-  fireEvent.click(screen.getByLabelText(/Yes, already paid daily/));
+  fireEvent.click(screen.getByLabelText(/Yes, they already have them/));
   await waitFor(() => expect(mocks.saveImportTipTreatment).toHaveBeenCalled());
   await waitFor(() => expect(screen.getByText(/^Replace existing hours, tips and direct loan deductions/).textContent).toContain('Blake Cook'));
   expect(confirm().checked).toBe(false);

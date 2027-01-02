@@ -1584,7 +1584,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                           <ol className="mt-2 list-decimal space-y-1 pl-5 leading-6 text-neutral-700">
                             <li>Choose <strong>Open saved PDF to print</strong> and print it on your check paper.</li>
                             <li>Look over the printed checks.</li>
-                            <li>After you hand each check over, close this window and choose <strong>Record Issued</strong> for it on Paychecks.</li>
+                            <li>After you hand each check over, close this window and choose <strong>Record issued</strong> for it on Paychecks.</li>
                           </ol>
                           <p className="mt-2 text-xs leading-5 text-neutral-600">Non-employee checks, such as the Treasurer of Guam tax check, are recorded as paid from Payments &amp; check register.</p>
                         </div>

@@ -34,6 +34,7 @@ class ClientDocument < ApplicationRecord
   SHEET_PREVIEW_EXTENSIONS = SpreadsheetPreview::SUPPORTED_EXTENSIONS
   SCAN_STATUSES = %w[not_scanned pending clean infected error].freeze
   PREVIEW_STATUSES = %w[pending processing ready failed not_required].freeze
+  PAYROLL_LOADED = %w[applied partially_applied].freeze
 
   belongs_to :reviewed_by, class_name: "User", optional: true
   has_many :read_receipts, class_name: "PortalDocumentReadReceipt", dependent: :delete_all
@@ -121,6 +122,16 @@ class ClientDocument < ApplicationRecord
       payroll_submission_documents.exists? || payroll_submission_draft? || employee_credentials.exists?
   end
 
+  # Hours and pay were loaded into a payroll from the files this one was sent
+  # with, so it stays where people can open it.
+  def used_in_payroll?
+    payroll_submission_documents.any? do |membership|
+      membership.submission.submission_imports.any? { |selection| PAYROLL_LOADED.include?(selection.payroll_import.status) }
+    end
+  end
+
+  # Raised instead of archiving a file a payroll was built from.
+  class UsedInPayroll < StandardError; end
   # Raised instead of archiving a file the client still needs for review.
   class SharedForReview < StandardError; end
   # Raised instead of archiving or deleting immutable compliance evidence.
@@ -201,6 +212,7 @@ class ClientDocument < ApplicationRecord
         if hard_retained_evidence?
           raise RetainedEvidenceError, "This file is retained compliance evidence and cannot be archived or deleted."
         end
+        raise UsedInPayroll, "A payroll was built from this file, so it can't be deleted." if used_in_payroll?
 
         if retained_evidence?
           update!(archived_at: Time.current, archived_by: actor) unless archived?

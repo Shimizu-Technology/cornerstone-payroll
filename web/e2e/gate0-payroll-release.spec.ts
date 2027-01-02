@@ -824,7 +824,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
         oldCompanyDependentRequests.push(`${request.method()} ${url.pathname}${url.search}`);
       }
     });
-    await page.getByRole('button', { name: 'Update Employee', exact: true }).click();
+    await page.getByRole('button', { name: 'Save employee', exact: true }).click();
     await saveStarted;
 
     const boundaryEditPath = `/companies/${fixture.other_company_id}/employees/${fixture.other_employee_id}/edit`;
@@ -834,7 +834,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     }, boundaryEditPath);
     await expect(page).toHaveURL(boundaryEditPath);
     await expect(page.locator('input[name="first_name"]')).toHaveValue('Jordan');
-    await expect(page.getByRole('button', { name: 'Update Employee', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Save employee', exact: true })).toBeEnabled();
 
     const saveDelivered = page.waitForResponse((response): boolean => (
       response.request().method() === 'PATCH'
@@ -949,16 +949,16 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     });
 
     await page.goto(`/companies/${fixture.company_id}/pay-runs`);
-    await page.getByRole('button', { name: 'New Pay Period' }).click();
+    await page.getByRole('button', { name: 'New pay period' }).click();
     await Promise.all([scheduleStarted, checkSettingsStarted]);
-    await expect(page.getByRole('dialog', { name: 'New Pay Period' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'New pay period' })).toBeVisible();
 
     await page.evaluate((path): void => {
       window.history.pushState({}, '', path);
       window.dispatchEvent(new PopStateEvent('popstate'));
     }, `/companies/${fixture.other_company_id}/pay-runs`);
     await expect(page).toHaveURL(`/companies/${fixture.other_company_id}/pay-runs`);
-    await expect(page.getByRole('dialog', { name: 'New Pay Period' })).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: 'New pay period' })).toHaveCount(0);
 
     const scheduleDelivered = page.waitForResponse((response): boolean => (
       new URL(response.url()).pathname === '/api/v1/admin/pay_schedule_settings'
@@ -971,7 +971,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     releaseCheckSettings?.();
     await Promise.all([scheduleDelivered, checkSettingsDelivered]);
     await waitForUiCommit(page);
-    await expect(page.getByRole('dialog', { name: 'New Pay Period' })).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: 'New pay period' })).toHaveCount(0);
 
     await page.goto(`/companies/${fixture.company_id}/pay-runs`);
     await expect(page.getByRole('heading', { name: 'Pay periods' })).toBeVisible();
@@ -1216,7 +1216,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(payrollTable.getByRole('columnheader', { name: new RegExp(fixture.register_reconciliation_field_name) })).toBeVisible();
     const headerLabels = (await payrollTable.getByRole('columnheader').allTextContents())
       .map((label) => label.replace(/\s+/g, ' ').trim());
-    const totalsRow = payrollTable.getByRole('row').filter({ hasText: /Totals \(\d+ employees?\)/ });
+    const totalsRow = payrollTable.getByRole('row').filter({ hasText: /^Totals/ });
     const totalCells = totalsRow.getByRole('cell');
     expect(await totalCells.count()).toBe(headerLabels.length);
     expect((await totalCells.nth(headerLabels.indexOf('Hours')).textContent())?.trim()).toBe('169.00');
@@ -1246,15 +1246,15 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
 
     const registerSearch = page.locator('#payroll-results').getByRole('textbox', { name: 'Search employees', exact: true });
     await registerSearch.fill('Alpha');
-    await expect(totalsRow).toContainText('Totals (1 employee)');
+    await expect(totalsRow).toContainText('1 person paid');
     expect((await totalCells.nth(headerLabels.indexOf('Hours')).textContent())?.trim()).toBe('80.00');
     expect((await totalCells.nth(reconciliationFieldIndex).textContent())?.trim()).toBe('+$12.34');
     await expect(bonusAlphaRow).not.toContainText('Inactive legacy rate');
     await registerSearch.fill('');
-    await expect(totalsRow).toContainText('Totals (4 employees)');
+    await expect(totalsRow).toContainText('4 people paid');
     expect((await totalCells.allTextContents()).map((value) => value.trim())).toEqual(unfilteredTotalValues);
 
-    await page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Hours Low-High' }) }).last().selectOption('hours:asc');
+    await page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Hours low to high' }) }).last().selectOption('hours:asc');
     const referenceContractorRow = payrollTable.getByRole('row').filter({ hasText: 'Reference' });
     const historicalContractorBox = await historicalContractorRow.boundingBox();
     const referenceContractorBox = await referenceContractorRow.boundingBox();
@@ -1513,38 +1513,38 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(page.getByText('Live payroll stays locked during cutover review')).toBeVisible();
     await expect(page.getByText(/created as comparison runs and cannot be committed/)).toBeVisible();
 
-    await page.getByRole('button', { name: 'New Comparison Run' }).click();
-    await expect(page.getByRole('heading', { name: 'New Comparison Run' })).toBeVisible();
+    await page.getByRole('button', { name: 'New comparison run' }).click();
+    await expect(page.getByRole('heading', { name: 'New comparison run' })).toBeVisible();
     await expect(page.getByText('This run cannot be committed while cutover approval is open.')).toBeVisible();
-    await expect(page.getByLabel('Starting Check Number (optional)')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Create Comparison Run' })).toBeVisible();
+    await expect(page.getByLabel('Starting check number (optional)')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Create comparison run' })).toBeVisible();
 
-    await page.getByLabel('Pay Date').fill('2026-08-31');
-    await expect(page.getByRole('heading', { name: 'New Pay Period' })).toBeVisible();
-    await expect(page.getByLabel('Starting Check Number (optional)')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Create Pay Period' })).toBeVisible();
+    await page.getByLabel('Pay date').fill('2026-08-31');
+    await expect(page.getByRole('heading', { name: 'New pay period' })).toBeVisible();
+    await expect(page.getByLabel('Starting check number (optional)')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Create pay period' })).toBeVisible();
 
-    await page.getByLabel('Pay Date').fill('2026-09-18');
-    await expect(page.getByRole('heading', { name: 'New Comparison Run' })).toBeVisible();
-    await expect(page.getByLabel('Starting Check Number (optional)')).toHaveCount(0);
+    await page.getByLabel('Pay date').fill('2026-09-18');
+    await expect(page.getByRole('heading', { name: 'New comparison run' })).toBeVisible();
+    await expect(page.getByLabel('Starting check number (optional)')).toHaveCount(0);
   });
 
-  test('keeps recurring employee setup out of special runs unless the operator opts in', async ({ page }): Promise<void> => {
+  test('keeps the usual deductions out of extra runs unless the operator opts in', async ({ page }): Promise<void> => {
     await page.goto(`/companies/${fixture.company_id}/pay-runs`);
-    await page.getByRole('button', { name: 'New Pay Period' }).click();
+    await page.getByRole('button', { name: 'New pay period' }).click();
 
-    const recurringSetup = page.getByRole('checkbox', { name: /Include recurring employee setup/ });
-    const baseSalary = page.getByRole('checkbox', { name: /Include ordinary base salary/ });
+    const recurringSetup = page.getByRole('checkbox', { name: /Include everyone’s usual deductions and extras/ });
+    const baseSalary = page.getByRole('checkbox', { name: /Pay regular salaries/ });
     await expect(recurringSetup).toBeChecked();
     await expect(baseSalary).toBeChecked();
 
     await page.getByLabel('Run purpose').selectOption('bonus');
     await expect(recurringSetup).not.toBeChecked();
     await expect(baseSalary).not.toBeChecked();
-    await expect(page.getByText(/Special runs leave these out unless you choose this/)).toBeVisible();
+    await expect(page.getByText('On for a regular payday. Off for a bonus or other extra run.')).toBeVisible();
 
     await recurringSetup.check();
-    await expect(page.getByText('You deliberately enabled recurring employee setup for a special run. Review every recurring item before calculating payroll.')).toBeVisible();
+    await expect(page.getByText(/Loans, retirement and other usual deductions will come out of this run too/)).toBeVisible();
 
     await page.getByLabel('Run purpose').selectOption('regular');
     await expect(recurringSetup).toBeChecked();
@@ -1818,8 +1818,8 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     }));
     const metric = (label: string) => positions.find(position => position.label === label)!;
     for (const label of ['Total deductions', 'Net pay']) {
-      expect(metric(label).x).toBe(metric('Employees').x);
-      expect(metric(label).valueX).toBe(metric('Employees').valueX);
+      expect(metric(label).x).toBe(metric('People paid').x);
+      expect(metric(label).valueX).toBe(metric('People paid').valueX);
     }
     expect(metric('DRT deposit').x).toBe(metric('Gross pay').x);
     expect(metric('DRT deposit').valueX).toBe(metric('Gross pay').valueX);
@@ -1863,10 +1863,10 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
 
     await page.locator('#payroll-results').getByRole('button', { name: 'Approve' }).click();
     await openPayrollActions(page);
-    await expect(page.getByRole('button', { name: 'Roll Back Approval' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Roll back approval' })).toBeVisible();
 
     await openPayrollActions(page);
-    await page.getByRole('button', { name: 'Roll Back Approval' }).click();
+    await page.getByRole('button', { name: 'Roll back approval' }).click();
     const unapproveDialog = page.getByRole('dialog', { name: 'Take back approval?' });
     await unapproveDialog.getByRole('textbox', { name: 'Reason (required)' }).fill('Correct approval in the synthetic lifecycle test');
     await unapproveDialog.getByRole('button', { name: 'Take back approval', exact: true }).click();
@@ -2169,7 +2169,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       await bonus.fill('321.09');
       await bonus.press('Tab');
       await expect(page.locator('#payroll-blockers').getByText('Recalculate to include your changes', { exact: true })).toBeVisible();
-      await expect(page.locator('#payroll-results').getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
       await page.route('**/run_payroll', async (route) => {
         await route.fulfill({ json: {
           ...baselineBody,
@@ -2180,7 +2180,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       await page.locator('#payroll-hours').getByRole('button', { name: 'Recalculate', exact: true }).click();
       await expect(page.getByText(/Review this employee setup before retrying/)).toBeVisible();
       await expect(bonus).toHaveValue('321.09');
-      await expect(page.locator('#payroll-results').getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
       const save = page.waitForResponse((response) => response.url().endsWith('/run_payroll') && response.request().method() === 'POST');
       await openPayrollActions(page);
       await page.locator('#payroll-hours').getByRole('button', { name: 'Recalculate', exact: true }).click();
@@ -2578,7 +2578,7 @@ test('admits an incomplete employee through the real operator UI and preserves i
       expect(strict.ok(), await strict.text()).toBeTruthy();
       await page.getByRole('link', { name: 'Edit employee', exact: true }).click();
       await page.locator('[name="city"]').fill('Hagatna');
-      await page.getByRole('button', { name: 'Update Employee', exact: true }).click();
+      await page.getByRole('button', { name: 'Save employee', exact: true }).click();
       await expect(page).toHaveURL((url) => url.pathname === `/companies/${fixture.company_id}/employees/${employeeId}/overview`);
       const confirmation = await adminApi.patch(`admin/employees/${employeeId}/intake_exception`, { data: { intake_exception: {
         confirm_payroll_setup: true, payroll_eligible_from: '2026-10-09', reason: 'Synthetic pay setup reviewed', acknowledge_default_withholding: true,
@@ -2588,7 +2588,7 @@ test('admits an incomplete employee through the real operator UI and preserves i
       await page.getByRole('link', { name: 'Edit employee', exact: true }).click();
       await expect(page.getByText('Approved default withholding', { exact: true })).toBeVisible();
       await page.locator('[name="city"]').fill('Tamuning');
-      await page.getByRole('button', { name: 'Update Employee', exact: true }).click();
+      await page.getByRole('button', { name: 'Save employee', exact: true }).click();
       await expect(page).toHaveURL((url) => url.pathname === `/companies/${fixture.company_id}/employees/${employeeId}/overview`);
       const employee = (await (await adminApi.get(`admin/employees/${employeeId}`)).json()).data;
       expect(employee.city).toBe('Tamuning');

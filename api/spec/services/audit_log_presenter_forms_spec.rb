@@ -74,4 +74,16 @@ RSpec.describe AuditLogPresenter, "forms events" do
       record_type: "EmployeeW4Signature", record_id: 9, metadata: {})
     expect(described_class.new(log).headline).to eq("Dana Cruz recorded “future thing” for the signed W-4")
   end
+
+  it "names someone practicing as a worker who signs their own form once" do
+    log = lambda do |subject|
+      AuditLog.new(action: "employee_w9#signed", actor_name: "Jordan Kline", subject_name: subject, practice_session_id: 5,
+        real_user: build(:user, name: "Dana Cruz"), record_type: "Employee", record_id: 1, metadata: {})
+    end
+    own = described_class.new(log.call("Jordan Kline"), staff_view: true).headline
+    expect(own).to start_with("Jordan Kline (practice, by Dana Cruz) ")
+    expect(own).not_to include(" for ")
+    expect(own.scan("Jordan Kline").size).to eq(1)
+    expect(described_class.new(log.call("Bo Tamura"), staff_view: true).headline).to end_with("for Bo Tamura")
+  end
 end

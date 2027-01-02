@@ -62,6 +62,33 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(rows.fetch("8200")).to include("source_type" => "payroll_item", "check_type" => nil, "committed_payroll" => true)
   end
 
+  it "says when an unprinted check's number was in an earlier print file, and only for this company" do
+    numbered = lambda do |number, **more|
+      worker = create(:employee, company:)
+      create(:payroll_item, :with_check, company:, pay_period: period, employee: worker, check_number: number, net_pay: 100, **more)
+    end
+    numbered.call("8301")
+    stale = numbered.call("8302")
+    stale.update_columns(check_prepared_at: 1.day.ago, check_prepared_source_updated_at: 2.days.ago)
+    numbered.call("8303")
+    packaged = numbered.call("8304")
+    [ [ company, "8304", packaged.id ], [ create(:company), "8303", 0 ] ].each do |owner, number, id|
+      run_period = owner == company ? period : create(:pay_period, company: owner)
+      CheckPrintRun.create!(company: owner, pay_period: run_period, created_by: create(:user, company: owner, organization: owner.organization), status: "prepared",
+        check_stock_type: owner.check_stock_type, starting_slot: 1, selected_count: 1,
+        manifest: [ { "source_type" => "payroll_item", "source_id" => id, "check_number" => number } ],
+        storage_key: "check-print-runs/register-#{number}.pdf", filename: "register.pdf", sha256: "a" * 64, byte_size: 100, generated_at: Time.current)
+    end
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    rows = response.parsed_body.dig("check_register", "rows").index_by { |row| row.fetch("check_number") }
+    expect(rows.slice("8301", "8302", "8303", "8304").transform_values { |row| [ row["status"], row["check_exposure_recorded"] ] }).to eq(
+      "8301" => [ "unprepared", false ], "8302" => [ "unprepared", true ], "8303" => [ "unprepared", false ], "8304" => [ "unprepared", true ]
+    )
+    expect(rows.fetch("8200")).not_to have_key("check_exposure_recorded")
+  end
+
   it "counts only cleared checks as reconciled, never voided ones" do
     other_payment.void!(reason: "Spoiled check", confirmed_destroyed_or_unsent: true)
     CheckReconciliationEventService.new(company:, actor:, attributes: {

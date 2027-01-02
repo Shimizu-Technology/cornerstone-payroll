@@ -383,6 +383,8 @@ code - api/app/services/timekeeping/actor_visibility.rb
 code - api/app/services/timekeeping/assignments.rb
 code - api/app/services/timekeeping/attendance.rb
 code - api/app/services/timekeeping/clock_rules.rb
+code - api/app/services/timekeeping/cutover/spanning_workweek_evidence.rb
+code - api/app/services/timekeeping/flexible_hours_default.rb
 code - api/app/services/timekeeping/go_live_guard.rb
 code - api/app/services/timekeeping/kiosk.rb
 code - api/app/services/timekeeping/kiosk_legacy_pins.rb

@@ -89,7 +89,7 @@ export function EmployeeTippedOccupations({ employeeId, companyId, readOnly }: {
             ))}
           </ul>
         )}
-        {canWrite && history && !editing && <Button size="sm" onClick={() => openEditor('add')}>Add occupation code</Button>}
+        {canWrite && history && !editing && <Button size="sm" variant="outline" onClick={() => openEditor('add')}>Add occupation code</Button>}
         {canWrite && history && editing && (
           <form className="space-y-3" onSubmit={(event) => {
             event.preventDefault();

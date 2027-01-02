@@ -540,15 +540,19 @@ module Timekeeping
         periods_by_id = committed_legacy.index_by(&:id)
         PayrollItem.where(company_id: @company.id, pay_period_id: period_ids)
           .where("voided = false AND net_pay > 0")
+          .preload(:pay_period, :employee, :check_events)
           .order(:id).find_each do |item|
             period = periods_by_id.fetch(item.pay_period_id)
             next if attested_ids.include?(period.id)
 
-            method = item.payment_delivery_method.presence || "check"
+            # A paper check is delivered when its current number was recorded as
+            # issued, as BoundaryActivationPreflight counts it. Printing it isn't
+            # proof the worker has it.
+            method = item.effective_payment_delivery_method
             delivered = if method == "direct_deposit"
               confirmed_dd_ids.include?(item.id)
             else
-              item.check_number.present? && item.check_printed_at.present?
+              item.check_status == "delivered"
             end
             next if delivered
 
@@ -572,7 +576,8 @@ module Timekeeping
                 "pay_period_id" => period.id,
                 "payment_delivery_method" => method,
                 "has_check_number" => item.check_number.present?,
-                "has_check_printed_at" => item.check_printed_at.present?
+                "has_check_printed_at" => item.check_printed_at.present?,
+                "check_status" => item.check_status
               }
             )
           end

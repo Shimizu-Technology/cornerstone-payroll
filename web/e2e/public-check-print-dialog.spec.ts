@@ -428,7 +428,7 @@ test('Check printing setup names the pay run tab at every size, and says a too-l
     await page.goto('/check-settings');
     const howItWorks = page.locator('#how-check-printing-works');
     await expect(howItWorks).toContainText('Open the pay run and go to its Paychecks tab.');
-    await expect(howItWorks).toContainText("choose Record Issued for it on the pay run's Paychecks tab.");
+    await expect(howItWorks).toContainText("choose Record issued for it on the pay run's Paychecks tab.");
     await expect(page.locator('main')).not.toContainText(/Checks tab|Checks section/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     if (process.env.EVIDENCE_DIR) {
@@ -438,8 +438,8 @@ test('Check printing setup names the pay run tab at every size, and says a too-l
 
     // A number at or below a used or retired one is refused before any confirmation.
     const card = page.locator('#check-numbers');
-    await card.getByLabel('Next Check Number').fill('1043');
-    await card.getByRole('button', { name: 'Update Next Number' }).click();
+    await card.getByLabel('Next check number').fill('1043');
+    await card.getByRole('button', { name: 'Update next number' }).click();
     await expect(card.getByRole('alert')).toHaveText('Next check number must be higher than the highest issued, used, or retired check number (1043). Enter 1044 or higher.');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     if (process.env.EVIDENCE_DIR) {
@@ -587,7 +587,7 @@ test('Check printing setup offers a way back to the pay period and labels printe
     await stockLine.evaluate((element) => element.setAttribute('data-stock-contrast-probe', ''));
     const { ratio: stockContrast } = await textContrast(page, '[data-stock-contrast-probe]');
     expect(stockContrast).toBeGreaterThanOrEqual(4.5);
-    if (viewport.width === 390) await expect(page.getByTestId('phone-header-scope')).toHaveText('Your printerCheck printing setup');
+    if (viewport.width === 390) await expect(page.getByTestId('phone-header-scope')).toHaveText('Check printing setupSample Client Co');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
 
@@ -685,24 +685,24 @@ test('Check printing setup sets the next check number back down, on desktop and 
     await page.goto('/check-settings');
     const card = page.locator('#check-numbers');
     await expect(card.getByText(/set it back down if it was moved too far by mistake/)).toBeVisible();
-    const field = card.getByLabel('Next Check Number');
+    const field = card.getByLabel('Next check number');
     await expect(field).toHaveValue('5005');
     // A decimal is refused as typed, never rounded.
     await field.fill('1041.5');
-    await card.getByRole('button', { name: 'Update Next Number' }).click();
+    await card.getByRole('button', { name: 'Update next number' }).click();
     await expect(card.getByRole('alert')).toHaveText('Use a whole number for the next check number, like 1041, with no decimals.');
     await expect(field).toHaveValue('1041.5');
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
     await field.fill('1041');
-    await card.getByRole('button', { name: 'Update Next Number' }).click();
+    await card.getByRole('button', { name: 'Update next number' }).click();
     const confirm = page.getByRole('dialog', { name: 'Change the next check number?' });
     await expect(confirm).toContainText('Set the next check number back down from 5005 to 1041? Future checks will start at 1041.');
     await confirm.getByRole('button', { name: 'Set to 1041' }).click();
     await expect(confirm).toHaveCount(0);
 
     await expect(card.getByRole('status')).toHaveText('Next check number changed from 5005 to 1041.');
-    await expect(card.getByText('Current next number:')).toContainText('1041');
+    await expect(card.getByLabel('Next check number')).toHaveValue('1041');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   expect(browserDialogs).toEqual([]);

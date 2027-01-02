@@ -312,6 +312,41 @@ describe('NativeHoursWorksheetPreview', () => {
     cleanup();
   });
 
+  describe('the week the clock changes hands', () => {
+    const splitWeek = (hours: string | null, message: string): NativeHoursWorksheetPreviewResponse => {
+      const employee = samplePreviewResponse.employees[0];
+      return {
+        ...samplePreviewResponse,
+        old_clock_hours: { status: hours === null ? 'not_final' : 'final', reason: null, message: hours === null ? message : null, from: '2027-01-10', to: '2027-01-15' },
+        employees: [{
+          ...employee,
+          compensable_hours: hours === null
+            ? { ...employee.compensable_hours, allocation_complete: false, regular_hours: null, overtime_hours: null }
+            : employee.compensable_hours,
+          workweeks: [{ ...employee.workweeks[0], old_clock: { from: '2027-01-10', to: '2027-01-15', hours, message } }],
+        }],
+      } as NativeHoursWorksheetPreviewResponse;
+    };
+
+    it('says which old clock hours count toward overtime', async () => {
+      vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValueOnce(
+        splitWeek('36.00', 'Includes 36.00 hours from the old clock, January 10–15, for overtime only.'),
+      );
+      render(<MemoryRouter><NativeHoursWorksheetPreview payPeriodId={42} /></MemoryRouter>);
+      expect(await screen.findByText('Includes 36.00 hours from the old clock, January 10–15, for overtime only.')).toBeTruthy();
+      expect(screen.queryByText('Overtime can’t be worked out yet')).toBeNull();
+    });
+
+    it('says what to finish first when those hours aren’t final, and shows no split', async () => {
+      const message = 'To work out overtime, Payroll needs the final hours from the old clock for January 10–15.';
+      vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValueOnce(splitWeek(null, message));
+      render(<MemoryRouter><NativeHoursWorksheetPreview payPeriodId={42} /></MemoryRouter>);
+      expect(await screen.findByText('Overtime can’t be worked out yet')).toBeTruthy();
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(screen.getByText(/Waiting on hours from the old clock/)).toBeTruthy();
+    });
+  });
+
   it('links an unconfirmed work profile to the work profiles page', async () => {
     vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValueOnce({
       ...samplePreviewResponse,

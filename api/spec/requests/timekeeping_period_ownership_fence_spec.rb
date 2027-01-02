@@ -744,6 +744,7 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
 
       it "answers an unauthorized caller 403, never a 409 that discloses the fence state" do
         force_fence!(company, org_admin, state: "activating_native")
+        CompanyAssignment.where(user_id: [ manager.id, accountant.id ], company_id: company.id).destroy_all
         [ supervisor, manager, accountant ].each do |user|
           post "/api/v1/admin/pay_periods/#{native_period.id}/native_hours_preview", params: {}.to_json, headers: staff_headers(user)
           expect(response).to have_http_status(:forbidden), "#{user.role}: #{response.body}"
