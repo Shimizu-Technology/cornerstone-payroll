@@ -235,8 +235,6 @@ write_env_files() {
     printf "RLS_DATABASE_URL=%s\n" "$app_url"
     printf "RACK_ATTACK_REDIS_URL=redis://127.0.0.1:6379/0\n"
     printf "SSL_CERT_FILE=/etc/cornerstone/ca-bundle.pem\n"
-    printf "HOME=/rails/tmp\n"
-    printf "TMPDIR=/tmp\n"
     printf "SECRET_KEY_BASE=%s\n" "$SECRET_KEY_BASE"
     printf "ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=%s\n" "$ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY"
     printf "ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY=%s\n" "$ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY"

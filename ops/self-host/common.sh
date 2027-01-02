@@ -183,6 +183,8 @@ run_rails_maint() {
     --user "1000:1000" \
     --read-only \
     --security-opt no-new-privileges:true \
+    -e HOME=/rails/tmp \
+    -e TMPDIR=/tmp \
     --tmpfs /tmp:rw,mode=1777 \
     --tmpfs /rails/tmp:rw,mode=1777 \
     --tmpfs /rails/log:rw,mode=1777 \
