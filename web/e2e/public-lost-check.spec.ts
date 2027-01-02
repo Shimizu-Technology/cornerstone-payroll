@@ -196,7 +196,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) 
       await mount(page, 'register');
       await expect(page.getByText('Avery Sample')).toBeVisible();
       await picture(page, 'register');
-      await page.getByTestId('register-row-payroll_item-41').getByText(/Register date/).click();
+      await page.getByTestId('register-row-payroll_item-41').getByText(/Dated/).click();
       await expect(page.getByTestId('harness-location')).toHaveText('/companies/7/pay-runs/8/checks?check=41');
 
       await page.getByRole('button', { name: 'Lost check #8102 for Blake Example' }).click();

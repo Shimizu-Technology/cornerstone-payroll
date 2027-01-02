@@ -1246,12 +1246,12 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
 
     const registerSearch = page.locator('#payroll-results').getByRole('textbox', { name: 'Search employees', exact: true });
     await registerSearch.fill('Alpha');
-    await expect(totalsRow).toContainText('Totals (1 employee)');
+    await expect(totalsRow).toContainText('1 person paid');
     expect((await totalCells.nth(headerLabels.indexOf('Hours')).textContent())?.trim()).toBe('80.00');
     expect((await totalCells.nth(reconciliationFieldIndex).textContent())?.trim()).toBe('+$12.34');
     await expect(bonusAlphaRow).not.toContainText('Inactive legacy rate');
     await registerSearch.fill('');
-    await expect(totalsRow).toContainText('Totals (4 employees)');
+    await expect(totalsRow).toContainText('4 people paid');
     expect((await totalCells.allTextContents()).map((value) => value.trim())).toEqual(unfilteredTotalValues);
 
     await page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Hours Low-High' }) }).last().selectOption('hours:asc');

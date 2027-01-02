@@ -587,7 +587,7 @@ test('Check printing setup offers a way back to the pay period and labels printe
     await stockLine.evaluate((element) => element.setAttribute('data-stock-contrast-probe', ''));
     const { ratio: stockContrast } = await textContrast(page, '[data-stock-contrast-probe]');
     expect(stockContrast).toBeGreaterThanOrEqual(4.5);
-    if (viewport.width === 390) await expect(page.getByTestId('phone-header-scope')).toHaveText('Your printerCheck printing setup');
+    if (viewport.width === 390) await expect(page.getByTestId('phone-header-scope')).toHaveText('Check printing setupSample Client Co');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
 

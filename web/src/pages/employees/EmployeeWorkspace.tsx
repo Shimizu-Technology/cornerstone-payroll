@@ -553,7 +553,7 @@ function EmployeeOverview({
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.75fr)]">
         <Card>
-          <CardHeader className="flex-row items-center justify-between gap-4">
+          <CardHeader className="flex flex-row items-center justify-between gap-4">
             <div><CardTitle>Recent payroll</CardTitle><p className="mt-2 text-sm text-neutral-500">The last paycheck on record.</p></div>
             <Link className="text-sm font-bold text-primary-700 hover:text-primary-900" to={employeePath(companyId, employee.id, 'pay-history', { returnTo })}>View all</Link>
           </CardHeader>
@@ -625,7 +625,7 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
   return (
     <div className="space-y-6">
       <Card>
-        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
           <div><CardTitle>Payroll setup</CardTitle><p className="mt-2 text-sm text-neutral-500">What the next payroll uses for this person.</p></div>
           {!readOnly && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:text-primary-800" to={`${editHref}#employee-employment`}><Pencil className="h-4 w-4" aria-hidden="true" />Change pay rate</Link>}
         </CardHeader>
@@ -641,7 +641,7 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
       <EmployeePaymentMethodPanel key={employee.id} employee={employee} onEmployeeReload={onEmployeeReload} />
       {employee.configuration_source === 'quickbooks_history' && (
         <Card className={employee.configuration_review_status === 'needs_review' ? 'border-warning-200 bg-warning-50/40' : 'border-success-200 bg-success-50/40'}>
-          <CardHeader className="flex-row items-start justify-between gap-4">
+          <CardHeader className="flex flex-row items-start justify-between gap-4">
             <div>
               <CardTitle className="flex items-center gap-2">{employee.configuration_review_status === 'needs_review' ? <AlertTriangle className="h-5 w-5 text-warning-700" /> : <CheckCircle2 className="h-5 w-5 text-success-700" />}Imported setup review</CardTitle>
               <p className="mt-2 text-sm leading-6 text-neutral-600">Correct employee fields on the standard form, then document each manual verification here. Paid QuickBooks payroll remains locked.</p>
@@ -746,10 +746,10 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
           />
         ) : (
         <Card>
-          <CardHeader className="flex-row items-start justify-between gap-4">
+          <CardHeader className="flex flex-row items-start justify-between gap-4">
             <div>
               <CardTitle>W-4 election history</CardTitle>
-              <p className="mt-2 text-sm leading-6 text-neutral-500">Payroll selects the election effective on each pay date. Prior elections are retained and cannot be overwritten.</p>
+              <p className="mt-2 text-sm leading-6 text-neutral-500">Each payroll uses the W-4 in effect on its payday. Older ones are kept and can’t be changed.</p>
             </div>
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700"><ShieldCheck className="h-5 w-5" /></span>
           </CardHeader>

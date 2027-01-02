@@ -128,10 +128,10 @@ for (const width of [390, 1280]) {
     test('the overview dates its totals and pay setup names the hourly unit', async ({ page }) => {
       await mockStaff(page);
       await page.goto(employeePath);
-      await expect(page.getByText('Recorded gross')).toBeVisible();
-      await page.getByText('Recorded gross').evaluate((label) => label.scrollIntoView({ block: 'center' }));
+      await expect(page.getByText('Paid since Dec 17, 2026')).toBeVisible();
+      await page.getByText('Paid since Dec 17, 2026').evaluate((label) => label.scrollIntoView({ block: 'center' }));
       await shot(page, 'staff-person');
-      if (!before) await expect(page.getByText('Paid Dec 17, 2026 – Dec 31, 2026', { exact: true })).toHaveCount(2);
+      if (!before) await expect(page.getByText('Before taxes and deductions, through Dec 31, 2026', { exact: true })).toHaveCount(1);
       await page.getByRole('link', { name: 'Pay setup', exact: true }).click();
       const setup = page.getByText('Payroll setup', { exact: true });
       await setup.evaluate((label) => label.scrollIntoView({ block: 'center' }));

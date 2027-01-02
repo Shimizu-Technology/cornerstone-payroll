@@ -943,7 +943,11 @@ export function PayPeriods() {
         }));
         if (!isComparisonOnlyPayDate(selectedPayDate)) void loadCurrentNextCheckNumber();
       }
-      setScheduleContext(`${confirmation}: ${schedule.frequency} boundary rule applied${schedule.pay_date_rule === 'semimonthly_15th_and_month_end' ? '; scheduled paydays are the 15th and month end' : payDate ? ' with the configured pay-date offset' : '; enter the pay date manually'}${ruleMoved ? '; the payday rule moved the pay date (see Pay Date)' : ''}.`);
+      setScheduleContext([
+        `${confirmation}: dates filled from your schedule.`,
+        schedule.pay_date_rule === 'semimonthly_15th_and_month_end' ? 'Paydays are the 15th and the end of the month.' : !payDate && 'Enter the pay date.',
+        ruleMoved && 'Your payday rule moved the pay date. See Pay date below.',
+      ].filter(Boolean).join(' '));
     } catch {
       if (!isCurrentRequest()) return;
       if (!createDatesEditedRef.current) {

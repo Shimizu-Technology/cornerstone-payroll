@@ -694,7 +694,7 @@ describe('PayPeriods final paycheck query parameters', () => {
 
     expect((screen.getByLabelText('Run purpose') as HTMLSelectElement).value).toBe('final');
     expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('');
-    expect(screen.queryByText(/boundary rule applied/)).toBeNull();
+    expect(screen.queryByText(/dates filled from your schedule/)).toBeNull();
   });
 
   it('consumes competing new_after when opening new_final=1 while preserving unrelated parameters and new_after-only flow', async () => {
