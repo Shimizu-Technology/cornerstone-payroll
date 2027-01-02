@@ -232,7 +232,7 @@ export function WebsiteLeads({ scope, readOnly, siteExists, template }: WebsiteL
         open={Boolean(selected)}
         onOpenChange={(open) => { if (!open) setSelected(null); }}
         title={selected ? `${FORM_KIND_LABELS[selected.form_kind]} from ${who(selected)}` : 'Message'}
-        description={selected ? `Received ${formatGuamDateTime(selected.submitted_at, { second: undefined })} (Guam time) · Reference ${selected.reference_uuid.slice(0, 8)}` : undefined}
+        description={selected ? `Received ${formatGuamDateTime(selected.submitted_at, { second: undefined })} · Reference ${selected.reference_uuid.slice(0, 8)}` : undefined}
         footer={<Button type="button" variant="outline" onClick={() => setSelected(null)}>Close</Button>}
       >
         {selected && <SubmissionDetail submission={selected} />}

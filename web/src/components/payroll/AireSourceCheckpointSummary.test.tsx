@@ -75,10 +75,10 @@ describe('AireSourceCheckpointSummary', () => {
   it.each([
     ['scheduled', 'Locks'], ['cutoff_due', 'Due — waiting for time tracking'],
     ['batch_verifying', 'Locked — verifying batch'], ['batch_rejected', 'Locked — batch needs review'],
-  ] as const)('shows the authoritative %s cutoff state and plain ChST time', (state, label) => {
+  ] as const)('shows the authoritative %s cutoff state and plain Guam time time', (state, label) => {
     render(<AireSourceCheckpointSummary {...props} calendar={{ ...calendar, cutoff_state: state }} />);
     const region = screen.getByRole('region', { name: 'Source checkpoint' });
-    expect(within(region).getByText(`${label} · Oct 22, 2026, 5:00 PM ChST`)).toBeTruthy();
+    expect(within(region).getByText(`${label} · Oct 22, 2026, 5:00 PM Guam time`)).toBeTruthy();
     expect(within(region).getByText('No locked batch added')).toBeTruthy();
   });
 });
@@ -102,7 +102,7 @@ it('labels a manually locked batch while its verification is still pending', () 
 
 it('names the scheduled November cutoff plainly inside the compact checkpoint', () => {
   render(<AireSourceCheckpointSummary {...props} calendar={{ ...calendar, lock_mode: 'scheduled', cutoff_at: '2026-11-07T17:00:00+10:00' }} />);
-  expect(within(screen.getByRole('region', { name: 'Source checkpoint' })).getByText('Locks automatically Nov 7, 5:00 p.m. ChST')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Source checkpoint' })).getByText('Locks automatically Nov 7, 5:00 p.m. Guam time')).toBeTruthy();
 });
 
 describe('committed run with a linked record and no batch', () => {

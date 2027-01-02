@@ -60,7 +60,7 @@ for (const width of [390, 1280]) {
         await expect(section.getByText('rina@example.com')).toBeVisible();
         const call = section.getByRole('link', { name: /^Call Rina Calvo/ });
         await expect(call).toHaveAttribute('href', 'tel:6715550110');
-        await expect(section.getByRole('link', { name: /^Email Rina Calvo/ })).toHaveAttribute('href', 'mailto:rina@example.com');
+        await expect(section.getByRole('link', { name: /^Email Rina Calvo/ })).toHaveAttribute('href', /^mailto:rina@example\.com\?subject=Question%20about%20my%20Nov%2020/);
         await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
         const copy = section.getByRole('button', { name: 'Copy number for Rina Calvo' });
         await call.focus();

@@ -46,7 +46,7 @@ const rows: Row[] = [
   { name: 'open and waiting', state: 'waiting_for_files', expected: true, badge: 'Waiting for files', sentence: 'Tasa Bookkeeping is waiting for your payroll files.', ...waiting, action: sendAction },
   { name: 'files requested', state: 'files_requested', expected: true, badge: 'Files requested', sentence: 'Tasa Bookkeeping asked for files for this pay period. The request is in Messages.',
     status: 'received', status_label: 'Received', sent: true, action: { kind: 'send_files', status: 'files_requested', status_label: 'Requested files needed' } },
-  { name: 'files sent', state: 'files_sent', expected: true, badge: 'Sent', sentence: 'Sent Dec 21, 11:00 AM ChST. Waiting for Tasa Bookkeeping to confirm they have your files.', status: 'submitted', status_label: 'Sent to Cornerstone', sent: true, action: waitingAction },
+  { name: 'files sent', state: 'files_sent', expected: true, badge: 'Sent', sentence: 'Sent Dec 21, 11:00 AM Guam time. Waiting for Tasa Bookkeeping to confirm they have your files.', status: 'submitted', status_label: 'Sent to Cornerstone', sent: true, action: waitingAction },
   { name: 'in review', state: 'files_in_review', expected: true, badge: 'In review', sentence: 'Received by Tasa Bookkeeping. Tasa Bookkeeping is checking your files.', status: 'in_review', status_label: 'In review', sent: true, action: waitingAction },
   { name: 'in review with a real pay period', state: 'files_in_review', expected: false, badge: 'In review', sentence: 'Received by Tasa Bookkeeping. Tasa Bookkeeping is checking your files.', status: 'in_review', status_label: 'In review', sent: true, action: waitingAction },
   { name: 'draft shared', state: 'draft_shared', expected: true, badge: 'Draft ready', sentence: 'Tasa Bookkeeping shared a draft of this payroll.', status: 'draft_ready', status_label: 'Draft ready', sent: true, action: waitingAction },
@@ -156,7 +156,7 @@ it.each([['open and waiting', 'Waiting for files'], ['files sent', 'Sent'], ['in
 });
 
 it.each([
-  ['files_sent', 'Sent Dec 21, 11:00 AM ChST. Waiting for Tasa Bookkeeping to confirm they have your files. You don’t need to do anything right now.'],
+  ['files_sent', 'Sent Dec 21, 11:00 AM Guam time. Waiting for Tasa Bookkeeping to confirm they have your files. You don’t need to do anything right now.'],
   ['being_prepared', 'Tasa Bookkeeping is preparing this payroll. You don’t need to do anything right now.'],
   ['approved', 'This payroll is approved. Tasa Bookkeeping is finishing it.'],
   ['changes_requested', 'You asked for a change. Tasa Bookkeeping is working on it. This payroll isn’t approved yet. You don’t need to do anything right now.'],

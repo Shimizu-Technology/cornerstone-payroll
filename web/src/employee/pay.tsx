@@ -284,6 +284,26 @@ function YearSoFar({ latest }: { latest: StatementSummary }): ReactElement {
 }
 
 /**
+ * "Paid to you in 2026: $…" over that year's list: the year's total the newest stub prints, a
+ * contractor's "Paid this year" or an employee's take-home pay. Nothing when the stub shows a dash.
+ */
+function PaidToYou({ year, statements }: { year: number; statements: StatementSummary[] }): ReactElement | null {
+  const contractor = useContractor();
+  const latest = inListOrder(statements).find((statement) => !statement.withdrawn);
+  const { state } = useStatement(latest?.id ?? null);
+  const detail = latest && state.status === 'ready' ? state.data : null;
+  const paid = detail && detail.taxYear === year ? (contractor ? detail.ytdGross : detail.ytdNet) : null;
+  // Holds the line's place while it loads, so the list under it doesn't move as someone taps.
+  if (latest && state.status === 'loading') return <p aria-hidden="true" className="invisible">Paid to you</p>;
+  if (!paid) return null;
+  return (
+    <p className="text-neutral-800" data-testid="paid-to-you">
+      Paid to you in {year}: <strong><Money value={paid} /></strong>{!contractor && <span className="emp-hint"> take-home pay</span>}
+    </p>
+  );
+}
+
+/**
  * Only when this person was paid again this year after this stub: its totals
  * stop here, so they won't match the year's tax form, which counts it all.
  */
@@ -597,6 +617,7 @@ function PayHistory({ selectedId, linkTo, year, onYear }: { selectedId?: string 
         ? <p className="text-neutral-600">No pay stubs in {year}.</p>
         : (
           <>
+            <PaidToYou year={year} statements={state.data.statements} />
             <StatementList statements={state.data.statements} selectedId={selectedId} linkTo={linkTo} />
             {state.data.nextPage && (
               <EmpButton variant="secondary" block onClick={() => showMore?.()} disabled={more === 'working'} aria-busy={more === 'working'}>

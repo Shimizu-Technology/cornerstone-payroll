@@ -15,7 +15,7 @@ it.each([['2026-10-22T07:00:00Z', 0], ['2026-10-22T07:00:01Z', 0], ['2026-10-22T
   vi.useFakeTimers(); vi.setSystemTime(new Date(now));
   render(<MemoryRouter><AirePayrollCalendarCard payPeriodId={1} calendar={calendar} onRefresh={vi.fn()} /></MemoryRouter>);
   expect(screen.getByText('Cutoff reached — waiting for time tracking to lock the hours')).toBeTruthy();
-  expect(screen.getByText(/Waiting since.*ChST/).textContent).toContain(`(${minutes} minutes).`);
+  expect(screen.getByText(/Waiting since.*Guam time/).textContent).toContain(`(${minutes} minutes).`);
   expect(screen.queryByText('Batch finalized')).toBeNull();
 });
 it.each(['scheduled', 'batch_verifying', 'batch_rejected', 'batch_verified'] as const)('preserves authoritative %s state', (cutoff_state): void => {
@@ -25,7 +25,7 @@ it.each(['scheduled', 'batch_verifying', 'batch_rejected', 'batch_verified'] as 
 });
 it('shows known retry and error details on delayed delivery', (): void => {
   render(<MemoryRouter><AirePayrollCalendarCard payPeriodId={1} calendar={{ ...calendar, publication: { id: 1, schedule_version: 1, publication_id: 'synthetic', delivery_status: 'failed', delivery_attempts: 2, last_error: 'Connection unavailable', next_delivery_attempt_at: '2026-10-22T09:00:00Z' } }} onRefresh={vi.fn()} /></MemoryRouter>);
-  expect(screen.getByText(/Next retry:.*ChST/)).toBeTruthy();
+  expect(screen.getByText(/Next retry:.*Guam time/)).toBeTruthy();
   expect(screen.getByText('Connection unavailable')).toBeTruthy();
 });
 it('keeps a past nominal cutoff manual without a countdown or waiting warning', (): void => {
@@ -36,7 +36,7 @@ it('keeps a past nominal cutoff manual without a countdown or waiting warning', 
 });
 it('names the automatic Guam cutoff explicitly', (): void => {
   render(<MemoryRouter><AirePayrollCalendarCard payPeriodId={1} calendar={{ ...calendar, lock_mode: 'scheduled', cutoff_state: 'scheduled', cutoff_at: '2026-11-07T17:00:00+10:00' }} onRefresh={vi.fn()} /></MemoryRouter>);
-  expect(screen.getByText('Locks automatically Nov 7, 5:00 p.m. ChST')).toBeTruthy();
+  expect(screen.getByText('Locks automatically Nov 7, 5:00 p.m. Guam time')).toBeTruthy();
 });
 
 it('publishes a manual period through its enabled action after nominal cutoff', async () => {
@@ -113,7 +113,7 @@ describe('committed run with a linked record and no schedule', () => {
   const expectRecorded = (): void => {
     expect(screen.getByText('Recorded with payroll')).toBeTruthy();
     expect(screen.getByText('No cutoff was scheduled; hours come from the linked time record. Held time stays separate.')).toBeTruthy();
-    expect(screen.getByText(/Aug 31, 2026.*ChST/)).toBeTruthy();
+    expect(screen.getByText(/Aug 31, 2026.*Guam time/)).toBeTruthy();
     expect(screen.getByText('Not used for this payroll')).toBeTruthy();
     expect(screen.getByText('Linked time record')).toBeTruthy();
     expect(screen.queryByText(/Not published|No finalized batch received|Not sent|Automatic lock time unavailable|Not available/)).toBeNull();

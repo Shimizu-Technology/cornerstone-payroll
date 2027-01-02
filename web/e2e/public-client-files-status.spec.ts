@@ -104,7 +104,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/app');
       const next = page.getByRole('region', { name: after ? `Waiting on ${FIRM}` : /Waiting on/ });
       await expect(next).toBeVisible();
-      const sentence = `Sent Dec 14, 10:33 AM ChST. Waiting for ${FIRM} to confirm they have your files.`;
+      const sentence = `Sent Dec 14, 10:33 AM Guam time. Waiting for ${FIRM} to confirm they have your files.`;
       if (after) await expect(next).toContainText(sentence);
       await expect(page.locator('[data-feedback-portal] [role="alert"]')).toHaveCount(0);
       await next.scrollIntoViewIfNeeded();
@@ -112,7 +112,7 @@ for (const viewport of VIEWPORTS) {
 
       // The payday page says the same.
       await page.goto('/payroll-files/9');
-      const current = page.getByRole('region', { name: after ? 'What you sent on Dec 14, 10:33 AM ChST' : 'Revision 2' });
+      const current = page.getByRole('region', { name: after ? 'What you sent on Dec 14, 10:33 AM Guam time' : 'Revision 2' });
       await expect(current).toBeVisible();
       if (after) {
         // The Status box says it in the home page's words.
@@ -177,7 +177,7 @@ for (const viewport of VIEWPORTS) {
         } });
       });
       await page.goto('/payroll-files/9');
-      const current = page.getByRole('region', { name: 'What you sent on Dec 14, 10:33 AM ChST' });
+      const current = page.getByRole('region', { name: 'What you sent on Dec 14, 10:33 AM Guam time' });
       await current.getByRole('button', { name: 'Replace hours-report-2.pdf' }).click();
       const first = page.getByRole('form', { name: 'Replace hours-report-2.pdf' });
       await first.getByLabel('Revel hours report (PDF)', { exact: true })

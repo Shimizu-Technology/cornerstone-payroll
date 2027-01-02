@@ -141,9 +141,9 @@ describe('Users accessible account controls', () => {
     });
     render(<Users />);
 
-    const labels = await screen.findAllByText('Nov 21, 2026, 12:38 AM ChST');
+    const labels = await screen.findAllByText('Nov 21, 2026, 12:38 AM Guam time');
     expect(inPresentation(labels, 'mobile')).toBeTruthy();
-    expect(inPresentation(labels, 'desktop').title).toBe('Nov 21, 2026, 12:38:52 AM ChST');
+    expect(inPresentation(labels, 'desktop').title).toBe('Nov 21, 2026, 12:38:52 AM Guam time');
   });
 
   it.each(['mobile', 'desktop'] as const)('cancels named edits and saves the intended user and assignments in the %s presentation', async (presentation) => {

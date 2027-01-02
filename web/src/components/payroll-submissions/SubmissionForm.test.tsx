@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR, DEFAULT_MOSA_DESCRIPTOR } from '@/lib/importSources';
+import { MemoryRouter } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { SubmissionForm } from './SubmissionForm';
 import { changeSummary } from '@/lib/payrollSubmissionFormat';
@@ -23,7 +24,7 @@ vi.mock('@/services/payrollSubmissions', async original => ({
   ...await original<typeof import('@/services/payrollSubmissions')>(),
   clientPayrollSubmissionsApi: mocks,
 }));
-const render = (ui: ReactElement) => rtlRender(ui, { wrapper: FeedbackProvider });
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: ({ children }) => <MemoryRouter><FeedbackProvider>{children}</FeedbackProvider></MemoryRouter> });
 // The message beside the field; the toast is a separate alert.
 const fieldError = (): HTMLElement => document.querySelector<HTMLElement>('[data-field-error]')!;
 const findFieldError = (): Promise<HTMLElement> => waitFor(() => { const node = fieldError(); if (!node) throw new Error('No field error'); return node; });
@@ -204,7 +205,7 @@ it('prompts for corrected Excel despite a kept workbook and replaces the kept so
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   expect(mocks.submit).not.toHaveBeenCalled();
   expect(fieldError().textContent).toContain('confirm it is supporting material');
-  fireEvent.click(screen.getByRole('button', { name: 'Use this as the tips & loans Excel file (replaces the one you sent Nov 14, 10:00 AM ChST)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Use this as the tips & loans Excel file (replaces the one you sent Nov 14, 10:00 AM Guam time)' }));
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
@@ -347,8 +348,8 @@ it('Replace on the workbook keeps the hours report', async () => {
   expect((form.get('changes_workbook') as File).name).toBe('tips.XLSX');
   expect(form.get('revel_payroll')).toBeNull();
   // Says what is true: the new files replace the old ones; staff still choose which to bring in.
-  expect(await screen.findByText('Update sent to Tasa Bookkeeping. It replaces what you sent Nov 14, 10:00 AM ChST.')).toBeTruthy();
-  expect(screen.getByText('What you send now replaces what you sent Nov 14, 10:00 AM ChST.')).toBeTruthy();
+  expect(await screen.findByText('Update sent to Tasa Bookkeeping. It replaces what you sent Nov 14, 10:00 AM Guam time.')).toBeTruthy();
+  expect(screen.getByText('What you send now replaces what you sent Nov 14, 10:00 AM Guam time.')).toBeTruthy();
   // The old workbook won't go again, so the form names it instead of "sent again as they were".
   expect(screen.getByRole('list', { name: 'Sent files that won’t go again' }).textContent).toBe('old.xlsx won’t be sent again: the new file you chose replaces it.');
   expect(screen.queryByText(/sent again as they were/)).toBeNull();
@@ -2005,4 +2006,20 @@ describe('Edit on a sent change', () => {
     render(<SubmissionForm period={standing} current={before} onSent={vi.fn()} />);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Send an update' })));
   });
+});
+
+// Round 3 testers: "The owner takes the same $2,000 every payday."
+it('says who sets up pay that repeats, with a ready message, and lists what is already set up', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  const block = () => document.querySelector<HTMLElement>('[data-same-every-payday]')!;
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  expect(block().textContent).toContain('Same every payday? Ask Tasa Bookkeeping to set it up once.');
+  expect(block().textContent).not.toContain('Already set up');
+  cleanup();
+
+  mocks.employees.mockResolvedValue([{ id: 122, name: 'Morgan Owner' }]);
+  render(<SubmissionForm period={{ ...period, standing_changes: [{ kind: 'owner_pay', standing_change_id: 1, employee_id: 122, employee_name: 'Morgan Owner' }] }} onSent={vi.fn()} />);
+  await screen.findByText('Morgan Owner (optional)');
+  fireEvent.click(screen.getByLabelText('Yes, add what changed'));
+  expect(block().textContent).toContain('Already set up: Morgan Owner.');
 });

@@ -159,8 +159,12 @@ export async function loadAllEmployees(fetchPage: (page: number) => Promise<Empl
     .sort(byShownName);
 }
 
+/** Whether the signed-in client login is emailed before files are due, and how many days before. */
+export interface FilesDueEmail { on: boolean; days_before_due: number | null }
+interface PeriodListMeta { derives_from_schedule: boolean; files_due_email?: FilesDueEmail }
+
 type SharedPeriodApi = {
-  list: () => Promise<{ data: PeriodSummary[]; meta: { derives_from_schedule: boolean } }>;
+  list: () => Promise<{ data: PeriodSummary[]; meta: PeriodListMeta }>;
   get: (ref: string) => Promise<Detail>;
   message: (ref: string, data: { body?: string; document_ids?: number[]; idempotency_key: string }) => Promise<{ data: ClientPortalMessage; thread_id: number }>;
 };
@@ -168,7 +172,7 @@ type SharedPeriodApi = {
 function sharedApi(base: '/client' | '/admin'): SharedPeriodApi {
   const root = `${base}/payroll_submission_periods`;
   return {
-    list: () => api.get<{ data: PeriodSummary[]; meta: { derives_from_schedule: boolean } }>(root),
+    list: () => api.get<{ data: PeriodSummary[]; meta: PeriodListMeta }>(root),
     get: (ref: string) => api.get<Detail>(`${root}/${encode(ref)}`),
     message: (ref: string, data: { body?: string; document_ids?: number[]; idempotency_key: string }) =>
       api.post<{ data: ClientPortalMessage; thread_id: number }>(`${root}/${encode(ref)}/messages`, data),

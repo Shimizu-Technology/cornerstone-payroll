@@ -9,6 +9,8 @@ import {
   FileSpreadsheet,
   FileStack,
   Mail,
+  LockKeyholeOpen,
+  MessageSquare,
   Search,
   Users,
   X,
@@ -27,8 +29,13 @@ import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { addClientPath, employeesPath, newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
-import { buildNavigationContext, canUseTaxNavigation, getVisibleNavigationGroups, type NavigationScope } from './navigation';
+import { buildNavigationContext, canUseTaxNavigation, getVisibleNavigationGroups, LOCKED_HOURS_WORDS, usesTimekeeping, type NavigationScope } from './navigation';
+import { messageDraftScope, offerDraft } from '@/components/client-portal/messageDrafts';
+import { useFirmName } from '@/hooks/useFirmName';
+import { messageFirmBlock, PORTALS_MODULE } from '@/lib/coworker-access';
+import { REPEAT_PAY_MESSAGE } from '@/lib/repeatPay';
 import { STAFF_W2_ANCHOR } from '@/lib/staffW2Due';
+import { TIME_LOCK_ANCHOR } from '@/lib/time-lock';
 import { hasTaxNumber, letterSubject, returnAgency, taxClientPath, taxReturnPath } from '@/lib/tax-practice';
 import type { TaxPracticeContext } from '@/services/tax-practice';
 
@@ -59,10 +66,13 @@ interface CommandItem {
   kind: CommandKind;
   href?: string;
   companyId?: number;
+  /** Opens Messages with this written, unsent. */
+  message?: { subject: string; body: string };
 }
 
 const MAX_COMMAND_RESULTS = 20;
 const RESERVED_CLIENT_SLOTS = 3;
+const ASKS_ABOUT_LOCKED_HOURS = /^(time|hours)$|\b(un)?lock(s|ed|ing)?\b|\breopen/;
 
 const EMPTY_QUERY_PRIORITY: readonly string[] = [
   'client-inbox',
@@ -142,6 +152,8 @@ export function CommandPalette({
   const location = useLocation();
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
+  const locksTimeByRole = useSelectedCompanyCapability('manage_time_tracking_lock');
+  const firm = useFirmName();
   const { user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability } = useAuth();
   const { companies, activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, canSwitchCompany, switchCompany } = useCompany();
   const fetchedW2cCorrectionsAvailable = useW2cCorrectionsAvailability(
@@ -163,6 +175,9 @@ export function CommandPalette({
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
   // Sign in as or View As: pages that only send for the client stay out of the menu and Find.
   const supportSession = useSupportSession();
+  const messageBlocked = messageFirmBlock(activeCompany, {
+    supportSession, portalMessagesAllowed: permitsCompanyModule(PORTALS_MODULE, activeCompanyId),
+  }) !== null;
   const taxOnly = user?.role === 'tax_only';
   const taxSearchAllowed = canUseTaxNavigation({ user, isClient, isSuperAdmin, activeOrganizationId, supportSession, taxContext });
   const [query, setQuery] = useState('');
@@ -199,7 +214,7 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const commandButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const commands = useMemo<CommandItem[]>(() => {
+  const { commands, lockedHoursNeedAsking } = useMemo<{ commands: CommandItem[]; lockedHoursNeedAsking: boolean }>(() => {
     const items: CommandItem[] = [];
     const add = (command: CommandItem) => items.push(command);
 
@@ -245,9 +260,49 @@ export function CommandPalette({
       }
     }
 
-    if (taxOnly) return items;
+    if (taxOnly) return { commands: items, lockedHoursNeedAsking: false };
+
+    const shows = (id: string): boolean => items.some((item) => item.id === id);
+    // Staff need time-lock rights for the client. A client manager who runs its time has them.
+    const locksTime = navContext.isClient || locksTimeByRole || activeCompany?.can_lock_time === true;
+    if (shows('timekeeping-review') && locksTime) {
+      add({
+        id: 'locked-hours',
+        label: 'Open locked hours',
+        description: 'Fix one locked shift, or unlock dates for everyone.',
+        group: 'Help',
+        keywords: [...LOCKED_HOURS_WORDS, 'time lock', 'lock dates', 'locked period'],
+        icon: <LockKeyholeOpen className="h-4 w-4" />,
+        kind: 'navigation',
+        href: `/companies/${activeCompanyId}/timekeeping-review#${TIME_LOCK_ANCHOR}`,
+      });
+    }
 
     if (navContext.isClient) {
+      if (shows('portal-payroll-files')) {
+        add({
+          id: 'files-reminder',
+          label: 'Do we get a reminder email?',
+          description: 'See if you’re emailed before payroll files are due, and ask to change it.',
+          group: 'Help',
+          keywords: ['reminder', 'remind me', 'email me', 'emails', 'alert', 'alerts', 'notify', 'notification', 'notifications', 'day before'],
+          icon: <Mail className="h-4 w-4" />,
+          kind: 'navigation',
+          href: '/payroll-files',
+        });
+      }
+      if (!messageBlocked && activeCompanyId != null) {
+        add({
+          id: 'same-every-payday',
+          label: 'Same every payday?',
+          description: `Ask ${firm} to set it up once.`,
+          group: 'Help',
+          keywords: ['owner pay', 'owner draw', 'repeat', 'repeating', 'recurring', 'same amount', 'every time', 'automatic', 'set up once'],
+          icon: <MessageSquare className="h-4 w-4" />,
+          kind: 'navigation',
+          message: REPEAT_PAY_MESSAGE,
+        });
+      }
       add({
         id: 'missing-check',
         label: "A check didn't arrive?",
@@ -348,8 +403,11 @@ export function CommandPalette({
       });
     }
 
-    return items;
-  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, supportSession, canSwitchCompany, taxContext, taxOnly]);
+    return {
+      commands: items,
+      lockedHoursNeedAsking: usesTimekeeping(navContext) && !locksTime,
+    };
+  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, supportSession, canSwitchCompany, taxContext, taxOnly, locksTimeByRole, firm, messageBlocked]);
 
   const visibleCommands = useMemo(
     () => mode === 'companies' ? commands.filter((command) => command.id === 'add-client' || command.kind === 'company') : commands,
@@ -457,6 +515,11 @@ export function CommandPalette({
       return;
     }
 
+    if (command.message) {
+      const scope = messageDraftScope(user?.id, activeCompanyId);
+      navigate('/messages?compose=1', { state: offerDraft(`${scope}:new`, command.message) });
+      return;
+    }
     if (command.href) navigate(command.href);
   };
 
@@ -479,6 +542,8 @@ export function CommandPalette({
     ? employeesPath(activeCompanyId, new URLSearchParams({ search: typed }).toString())
     : null;
   const normalizedQuery = normalize(query);
+  // Time lock leaves search for someone without the right, so say who to ask instead of finding nothing.
+  const lockedHoursAnswer = !isCompanyMode && lockedHoursNeedAsking && ASKS_ABOUT_LOCKED_HOURS.test(normalizedQuery);
 
   return createPortal(
     <div className="fixed inset-0 z-[140] overflow-hidden" role="dialog" aria-modal="true" aria-label={isCompanyMode ? 'Switch client' : findLabel}>
@@ -542,7 +607,12 @@ export function CommandPalette({
           </div>
 
           <div className="max-h-[min(68dvh,34rem)] overflow-y-auto p-2">
-            {filteredCommands.length === 0 && !taxFind.searching ? (
+            {lockedHoursAnswer && (
+              <p role="status" className="px-3 py-3 text-sm text-neutral-800">
+                Only people with time-lock rights can open locked hours. Ask an organization admin.
+              </p>
+            )}
+            {filteredCommands.length === 0 && lockedHoursAnswer ? null : filteredCommands.length === 0 && !taxFind.searching ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>
                 {emptyDescription && <p className="mt-1 text-sm text-neutral-500">{emptyDescription}</p>}

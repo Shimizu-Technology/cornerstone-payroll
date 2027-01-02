@@ -116,7 +116,7 @@ class QuickbooksPayrollReportData
   end
 
   def generated_at_label
-    Time.current.in_time_zone("Pacific/Guam").strftime("%b %d, %Y %I:%M %p ChST")
+    Time.current.in_time_zone("Pacific/Guam").strftime("%b %d, %Y %I:%M %p Guam time")
   end
 
   def earnings_lines_for(item)

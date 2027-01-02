@@ -76,7 +76,8 @@ export function ClientPayrollTotalsCard({ totals, items, payPeriodId, companyId,
               <Row label="Pay before taxes" value={money(totals.gross_pay)}
                 note={nonzero(totals.reported_tips) ? `Includes ${money(totals.reported_tips)} in tips` : undefined} />
               {nonzero(totals.non_taxable_pay) && <Row label="Other pay, not taxed" value={money(totals.non_taxable_pay)} />}
-              <Row label="Employer Social Security and Medicare" value={money(totals.employer_taxes)} />
+              <Row label="Employer Social Security and Medicare" value={money(totals.employer_taxes)}
+                note="Your business’s own share. It’s on top of what comes out of paychecks." />
               {nonzero(totals.employer_contributions) && <Row label="Employer contributions" value={money(totals.employer_contributions)} note="Retirement match and benefits the business pays" />}
               <Row label="Total payroll cost" value={money(totals.total_payroll_cost)} strong />
             </dl>
@@ -91,7 +92,7 @@ export function ClientPayrollTotalsCard({ totals, items, payPeriodId, companyId,
                 <Row label="No pay this time" value={people(totals.no_pay_count)} note={noPay.length ? noPay.join(', ') : undefined} />
               )}
               {nonzero(totals.non_disbursed_adjustment) && <Row label="Correction not paid out" value={money(totals.non_disbursed_adjustment)} />}
-              <Row label="Take-home pay" value={money(totals.net_pay)} note={people(totals.paycheck_count)} strong />
+              <Row label="Take-home pay" value={money(totals.net_pay)} note={`${people(totals.paycheck_count)}. What they get after taxes and deductions.`} strong />
             </dl>
             {nonzero(totals.tips_paid_out) && (
               <div className="mt-4 rounded-lg bg-neutral-100 p-4 text-sm text-neutral-800">

@@ -9,8 +9,9 @@
 // answers for this session (session memory, cleared on sign-out) and asks for
 // the number again.
 //
-// The wording on lines 2 and 4 comes from the Form W-9 (Rev. March 2024)
-// instructions; the certification and the signing notice come from the
+// The plain lines beside the form's words (disregarded entity, sole
+// proprietor, ITIN, FATCA, exempt payee code, backup withholding) come from the Form W-9 (Rev. March 2024)
+// instructions; the form's own labels, the certification and the signing notice come from the
 // server, unchanged. The app never says which tax classification is someone's.
 import { useEffect, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { Navigate } from 'react-router';
@@ -23,7 +24,7 @@ import { Card, EmpButton, EmpButtonLink, Field, FormMessage, Page, SkeletonRows 
 import { isSessionError } from './useEmployeeData';
 import { PaperW9 } from './w9Card';
 import {
-  EMPTY_W9_ANSWERS, W9ApiProblem, W9_CLASSIFICATIONS, w9Entries, w9RequestKey, w9StoredRequest, w9IsBusiness, w9Line3bApplies, w9StepForField, w9TinTypesFor,
+  EMPTY_W9_ANSWERS, W9ApiProblem, W9_CLASSIFICATIONS, W9_LOOKS_LIKE_ITIN, w9Entries, w9RequestKey, w9StoredRequest, w9IsBusiness, w9Line3bApplies, w9NameDiffers, w9StepForField, w9TinTypesFor,
   type W9Answers, type W9FormInfo, type W9Preview, type W9Receipt, type W9Step, type W9TinType,
 } from './w9-contracts';
 
@@ -96,10 +97,10 @@ function problemMessage(error: unknown, who: string): string {
   return "We couldn't finish that step. Try again.";
 }
 
-function Radio({ name, checked, onChange, children }: { name: string; checked: boolean; onChange: () => void; children: ReactNode }): ReactElement {
+function Radio({ name, checked, onChange, describedBy, children }: { name: string; checked: boolean; onChange: () => void; describedBy?: string; children: ReactNode }): ReactElement {
   return (
     <label className="flex min-h-11 items-start gap-3 py-2.5">
-      <input type="radio" name={name} className="mt-1" required checked={checked} onChange={onChange} />
+      <input type="radio" name={name} className="mt-1" required checked={checked} aria-describedby={describedBy} onChange={onChange} />
       <span>{children}</span>
     </label>
   );
@@ -144,7 +145,11 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
   const linkId = session.link.id;
   const company = form.companyName || session.link.companyName;
   const [saved] = useState(() => memory.get(answersKey(linkId)) as Saved | undefined);
-  const [answers, setAnswers] = useState<W9Answers>(() => saved?.answers ?? EMPTY_W9_ANSWERS);
+  // Line 1 starts with the name on their record; they can change it.
+  const nameOnRecord = form.nameOnRecord;
+  const [answers, setAnswers] = useState<W9Answers>(() => saved?.answers ?? { ...EMPTY_W9_ANSWERS, line1_name: nameOnRecord ?? '' });
+  // "Is this your full legal name?" is asked once, where the name was typed, and never stops anyone.
+  const [nameQuestion, setNameQuestion] = useState<'not_asked' | 'about' | 'sign' | 'asked'>('not_asked');
   const [step, setStep] = useState<W9Step | 'done'>(() => (saved ? resumeStep(saved.step) : 'about'));
   // The number: this screen's state only, gone when it closes.
   const [tin, setTin] = useState('');
@@ -184,6 +189,9 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
       if (key === 'line3a_tax_classification') {
         if (value !== 'llc') next.line3a_llc_tax_code = '';
         if (value !== 'other') next.line3a_other_description = '';
+        // A business puts its own name on line 1, so the person's name we started it with goes (and comes back).
+        if (nameOnRecord && w9IsBusiness(next.line3a_tax_classification) && next.line1_name === nameOnRecord) next.line1_name = '';
+        else if (nameOnRecord && !w9IsBusiness(next.line3a_tax_classification) && !next.line1_name) next.line1_name = nameOnRecord;
         if (!w9TinTypesFor(next.line3a_tax_classification).includes(next.tin_type as W9TinType)) next.tin_type = '';
       }
       if (!w9Line3bApplies(next)) next.line3b_foreign_partners = false;
@@ -233,8 +241,21 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
     }
   }
 
+  /** True the one time a typed name is far from the record: the question shows, and the next press goes on. */
+  function askAboutName(typed: string, where: 'about' | 'sign'): boolean {
+    if (nameQuestion !== 'not_asked') {
+      if (nameQuestion === where) setNameQuestion('asked');
+      return false;
+    }
+    if (business || !w9NameDiffers(typed, nameOnRecord)) return false;
+    setNameQuestion(where);
+    return true;
+  }
+
   function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (step === 'about' && askAboutName(answers.line1_name, 'about')) return;
+    if (step === 'sign' && preview && askAboutName(typedName, 'sign')) return;
     if (step === 'about') go('address');
     else if (step === 'address') go('number');
     else if (step === 'number') {
@@ -295,6 +316,14 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
   }
 
   const tinKind = answers.tin_type ? TIN_KINDS[answers.tin_type] : null;
+  const looksLikeItin = problem instanceof W9ApiProblem && problem.code !== null && W9_LOOKS_LIKE_ITIN.includes(problem.code) && answers.tin_type === 'ssn';
+  const nextButton = step === 'certify' ? 'Confirm it’s you and review' : step === 'sign' ? 'Sign W-9' : 'Continue';
+  const nameQuestionBox = nameQuestion === step && nameOnRecord && (
+    <div className="emp-message emp-message-info" role="status" data-testid="w9-name-question">
+      <p className="font-semibold">Is this your full legal name?</p>
+      <p>{company || 'The company'} has you as {nameOnRecord}. Use the name on your income tax return. If it's right, press {nextButton} again.</p>
+    </div>
+  );
 
   return (
     <Page title={heading} key={step} before={before}>
@@ -312,11 +341,11 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
             {step === 'about' && <>
               <p>Signing online is optional. You can give {who} a paper Form <span className="emp-nowrap">W-9</span> instead. <a href={form.officialFormUrl} className="emp-link-inline" target="_blank" rel="noreferrer">See the official IRS form</a>.</p>
               <Field id="w9-line1" data-w9-field="line1_name" label="Line 1 · Name, as shown on your income tax return" required maxLength={120}
-                hint="For a sole proprietor or a disregarded entity, the owner's name." error={errorFor('line1_name')}
+                hint={business ? "The business's name, as shown on its tax return." : "For a sole proprietor or a disregarded entity, the owner's name."} error={errorFor('line1_name')}
                 value={answers.line1_name} onChange={(event) => set('line1_name', event.target.value)} />
               <div className="space-y-2">
                 <Field id="w9-line2" data-w9-field="line2_business_name" label="Line 2 · Business name or disregarded entity name (optional)" maxLength={120}
-                  hint="Only if it's different from line 1: a business name, trade name, DBA name or disregarded entity name. Most people leave it blank."
+                  hint="Only if it's different from line 1: a business name, trade name, DBA name or disregarded entity name. Leave it blank if you don't have one."
                   error={errorFor('line2_business_name')}
                   value={answers.line2_business_name} onChange={(event) => set('line2_business_name', event.target.value)} />
                 <p className="emp-hint" data-testid="w9-disregarded-help">
@@ -328,11 +357,19 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
                 aria-invalid={fieldProblem === 'line3a_tax_classification' || undefined}>
                 <legend className="font-semibold">Line 3a · Federal tax classification of the person or business on line 1</legend>
                 <p id="w9-line3a-help" className="emp-hint">
-                  Choose one. This app can't tell you which one is yours. If you're not sure, read the line 3a instructions in the official IRS form, or ask a tax professional.
+                  <strong>Tax classification</strong> means how you, or your business, file taxes with the IRS. Choose one. This app can't tell you which one is yours. If you're not sure, read the line 3a instructions in the official IRS form, or ask a tax professional.
                 </p>
                 {W9_CLASSIFICATIONS.map((option) => (
-                  <Radio key={option.value} name="w9-line3a" checked={answers.line3a_tax_classification === option.value}
-                    onChange={() => set('line3a_tax_classification', option.value)}>{option.label}</Radio>
+                  <div key={option.value}>
+                    <Radio name="w9-line3a" checked={answers.line3a_tax_classification === option.value}
+                      describedBy={option.value === 'individual_sole_proprietor' ? 'w9-sole-proprietor-help' : undefined}
+                      onChange={() => set('line3a_tax_classification', option.value)}>{option.label}</Radio>
+                    {option.value === 'individual_sole_proprietor' && (
+                      <p id="w9-sole-proprietor-help" className="emp-hint pb-2 pl-8">
+                        <strong>Sole proprietor</strong> means one person who works for themselves and didn't set up a corporation or partnership.
+                      </p>
+                    )}
+                  </div>
                 ))}
                 <p className="emp-hint">From the form: an LLC that is a disregarded entity checks the box for its owner's tax classification, not LLC.</p>
                 {errorFor('line3a_tax_classification') && <p id="w9-line3a-error" className="emp-field-error">{errorFor('line3a_tax_classification')}</p>}
@@ -363,12 +400,12 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
                 </label>
               )}
               <Field id="w9-exempt-payee" data-w9-field="line4_exempt_payee_code" label="Line 4 · Exempt payee code (optional)" inputMode="numeric" maxLength={2}
-                hint="Most people leave it blank. The codes apply only to certain entities, not individuals: the IRS says individuals and sole proprietors generally aren't exempt."
+                hint="A code for payees the IRS lets off backup withholding. Most people leave this blank. The codes apply only to certain entities, not individuals: the IRS says individuals and sole proprietors generally aren't exempt."
                 error={errorFor('line4_exempt_payee_code')}
                 value={answers.line4_exempt_payee_code} onChange={(event) => set('line4_exempt_payee_code', event.target.value.trim())} />
               <div className="space-y-2">
                 <Field id="w9-fatca" data-w9-field="line4_fatca_exemption_code" label="Line 4 · FATCA exemption code (optional)" maxLength={1}
-                  hint="Most people leave it blank." error={errorFor('line4_fatca_exemption_code')}
+                  hint="Most people leave this blank." error={errorFor('line4_fatca_exemption_code')}
                   value={answers.line4_fatca_exemption_code} onChange={(event) => set('line4_fatca_exemption_code', event.target.value.trim().toUpperCase())} />
                 <p className="emp-hint" data-testid="w9-fatca-help">
                   <strong>FATCA</strong> is a U.S. law about accounts kept outside the United States by foreign banks and other financial institutions. Its codes A to M apply only to certain entities with such accounts, not individuals. If this form isn't for an account outside the United States, you can leave it blank.
@@ -389,7 +426,7 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
                 pattern={'[0-9]{5}(\\x2D[0-9]{4})?'} error={errorFor('line6_zip')}
                 value={answers.line6_zip} onChange={(event) => set('line6_zip', event.target.value.trim())} />
               <Field id="w9-line7" data-w9-field="line7_account_numbers" label="Line 7 · Account numbers (optional)" maxLength={120}
-                hint={`Only if ${company} asked for one. Most people leave it blank.`} error={errorFor('line7_account_numbers')}
+                hint={`Only if ${company} asked for one. If not, leave it blank.`} error={errorFor('line7_account_numbers')}
                 value={answers.line7_account_numbers} onChange={(event) => set('line7_account_numbers', event.target.value)} />
             </>}
 
@@ -401,8 +438,14 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
                 {business && <p className="emp-hint">With the classification you chose on line 3a, the number is an EIN.</p>}
                 {kinds.map((kind) => (
                   <Radio key={kind} name="w9-tin-type" checked={answers.tin_type === kind}
+                    describedBy={kind === 'itin' ? 'w9-itin-help' : undefined}
                     onChange={() => { set('tin_type', kind); setTin(''); }}>{TIN_KINDS[kind].label}</Radio>
                 ))}
+                {kinds.includes('itin') && (
+                  <p id="w9-itin-help" className="emp-hint">
+                    <strong>ITIN</strong> is the number the IRS gives people who can't get a Social Security number, so they can file taxes. It starts with 9.
+                  </p>
+                )}
                 {errorFor('tin_type') && <p className="emp-field-error" role="alert">{errorFor('tin_type')}</p>}
               </fieldset>
               {answers.tin_type === 'applied_for' && (
@@ -417,6 +460,14 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
                     data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"
                     error={fieldProblem === 'tin' ? problemMessage(problem, who) : undefined}
                     value={tin} onChange={(event) => setTin(event.target.value.replace(/\s+/g, ''))} />
+                  {looksLikeItin && (
+                    // Keeps the number they typed; Continue checks it again as an ITIN.
+                    <EmpButton variant="secondary" size="sm" onClick={() => {
+                      set('tin_type', 'itin');
+                      setProblem(null);
+                      document.getElementById('w9-tin')?.focus();
+                    }}>It's an ITIN. Keep my number.</EmpButton>
+                  )}
                   <EmpButton variant="quiet" size="sm" aria-controls="w9-tin" aria-pressed={showTin} onClick={() => setShowTin((shown) => !shown)}>
                     {showTin ? 'Hide number' : 'Show number'}
                   </EmpButton>
@@ -449,8 +500,11 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
                 <label className="flex min-h-11 items-start gap-3">
                   <input type="checkbox" className="mt-1.5" checked={answers.backup_withholding_item2_struck}
                     onChange={(event) => set('backup_withholding_item2_struck', event.target.checked)} />
-                  <span>The IRS told me I'm currently subject to backup withholding because I failed to report all interest or dividends on my tax return. (This crosses out item 2 below. Most people leave it unchecked.)</span>
+                  <span>The IRS told me I'm currently subject to backup withholding because I failed to report all interest or dividends on my tax return. (This crosses out item 2 below. Leave it unchecked if the IRS hasn't told you this.)</span>
                 </label>
+                <p className="emp-hint" data-testid="w9-backup-help">
+                  <strong>Backup withholding</strong> means the company that pays you has to hold back part of each payment (24%) and send it to the IRS.
+                </p>
                 <p>These are the statements you sign, word for word from the form:</p>
                 <Certification text={form.ceremony.certificationText} strikeItem2={answers.backup_withholding_item2_struck} />
                 <p>Next, you'll confirm it's you and check everything before you sign.</p>
@@ -494,10 +548,11 @@ function W9Filling({ form }: { form: W9FormInfo }): ReactElement {
               )}
             </>}
 
+            {nameQuestionBox}
             <div className="flex flex-wrap gap-2">
               {!(step === 'certify' && answers.us_person_certified === false) && (
                 <EmpButton type="submit" disabled={busy || (step === 'certify' && answers.us_person_certified !== true)}>
-                  {busy ? 'Working…' : step === 'certify' ? 'Confirm it’s you and review' : step === 'sign' ? 'Sign W-9' : 'Continue'}
+                  {busy ? 'Working…' : nextButton}
                 </EmpButton>
               )}
               {index > 0 && (
