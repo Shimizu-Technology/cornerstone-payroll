@@ -577,8 +577,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
                 didn’t find it ({row.search.reason}). Withholding didn’t change.
               </p>
             )}
-            {/* A W-9 already asked for says so once; what to do next is to wait for it. */}
-            {nextAction && !(row.form === 'w9' && row.open_request_on && row.request_line) && <p className="text-neutral-600">{nextAction}</p>}
+            {nextAction && <p className="text-neutral-600">{nextAction}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
             {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
             {row.form === 'w4' && row.send_block && row.send_block !== row.request_line && !(reviewing && row.send_block === PENDING_REVIEW_REQUEST) && <p className="text-amber-800">{row.send_block}</p>}

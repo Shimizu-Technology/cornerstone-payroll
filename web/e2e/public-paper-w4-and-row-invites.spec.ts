@@ -100,8 +100,8 @@ for (const width of [390, 1280]) {
       const casey = list.getByTestId('forms-row').filter({ hasText: 'Casey Synthetic' });
       await expect(casey.getByTestId('forms-row-turn')).toHaveText(`${firmName} is checking this. Nothing for you to do.`);
       const blake = list.getByTestId('forms-row').filter({ hasText: 'Blake Synthetic' });
-      await expect(blake.getByText(/Searched, not found: Sample Manager looked for the signed paper W-4 on Dec 18, 2026/)).toBeVisible();
-      await expect(blake.getByText(/use it when you looked for their signed paper W-4 and it isn’t anywhere/)).toBeVisible();
+      await expect(blake.getByText(/Sample Manager looked for the signed paper W-4 on Dec 18, 2026/)).toBeVisible();
+      await expect(blake.getByRole('button', { name: 'I looked and can’t find it' })).toBeVisible();
       await expect(list.getByTestId('forms-row').filter({ hasText: 'Devon Synthetic' }).getByTestId('forms-row-turn'))
         .toHaveText('The email didn’t reach them. Fix the address and send it again.');
       await expect(list.getByTestId('forms-row').filter({ hasText: 'Emery Synthetic' }).getByTestId('forms-row-turn'))

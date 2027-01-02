@@ -70,7 +70,7 @@ describe('RecordActivityTimeline', () => {
     expect(screen.getByText('20.00')).toBeTruthy();
     expect(screen.getByText(/contents are hidden to protect sensitive information/)).toBeTruthy();
     expect(screen.getByText('Browser or device signature')).toBeTruthy();
-    const technicalSummary = screen.getByText('Technical evidence');
+    const technicalSummary = screen.getByText('Technical details');
     fireEvent.click(technicalSummary);
     expect(technicalSummary.closest('details')?.open).toBe(true);
     expect(apiMocks.list).toHaveBeenCalledWith('employees', 12, { page: 1, per_page: 20 }, 7);

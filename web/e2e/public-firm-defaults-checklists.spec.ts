@@ -497,6 +497,9 @@ async function expectStickyTable(table: Locator) {
   return result;
 }
 
+const OVERTIME_QUESTION = 'How is overtime worked out?';
+const DOCUMENTS_QUESTION = 'Can client users see documents marked sensitive?';
+
 test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
   test.use({ timezoneId: 'Pacific/Guam' });
   test.beforeEach(async ({ page }) => {
@@ -513,19 +516,19 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await expect(form.getByLabel('Effective date · Guam (ChST)')).toHaveValue(today);
 
     // A portal preference saves for today.
-    const years = form.getByRole('region', { name: 'Former employee portal access window (years)' });
-    await years.getByLabel('Set a firm default').check();
+    const years = form.getByRole('region', { name: 'How long can former employees still sign in?' });
+    await years.getByLabel('Choose for your firm').check();
     await years.getByRole('spinbutton').fill('5');
     // 29 CFR §778.104: Warn if offset needs Source reports, caught before submit.
-    const overtime = form.getByRole('region', { name: 'Overtime and workweek alignment' });
-    await expect(overtime.getByText(/29 CFR §778.104:/)).toBeVisible();
-    await overtime.getByLabel('Set a firm default').check();
+    const overtime = form.getByRole('region', { name: OVERTIME_QUESTION });
+    await overtime.getByLabel('Choose for your firm').check();
+    await expect(overtime.getByText(/Overtime is counted one week at a time/)).toBeVisible();
     await overtime.getByRole('combobox', { name: 'Workweek alignment policy' }).selectOption('warn_if_offset');
     await expect(overtime.getByRole('alert')).toContainText('Warn if offset only works with Source reports overtime');
     await form.getByLabel('Reason for this change').fill('Firm access policy');
     await expect(form.getByRole('button', { name: 'Save firm defaults' })).toBeDisabled();
     await overtime.getByRole('button', { name: 'Use Aligned workweeks' }).click();
-    await overtime.getByLabel('Set a firm default').uncheck();
+    await overtime.getByLabel('Choose for your firm').uncheck();
     await form.getByRole('button', { name: 'Save firm defaults' }).click();
     await expect(page.getByText(/Firm defaults saved, in effect today \(Dec 7, 2026 · Guam \(ChST\)\)/)).toBeVisible();
     expect(world.writes.at(-1)!.body).toEqual({ effective_on: today, options: { 'tips.default': 'paid_in_check', 'employee_portal.former_access_years': 5 }, reason: 'Firm access policy', expected_version: 1 });
@@ -535,8 +538,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await form.getByLabel('Reason for this change').fill('New tip policy');
     await form.getByRole('button', { name: 'Save firm defaults' }).click();
     const overlap = form.getByRole('alert');
-    await expect(overlap).toContainText('Blocking client: Example Client B');
-    await expect(overlap).toContainText('Earliest safe effective date: Dec 14, 2026 · Guam (ChST)');
+    await expect(overlap).toContainText('Client in the way: Example Client B');
+    await expect(overlap).toContainText('Earliest date that works: Dec 14, 2026 · Guam (ChST)');
     await overlap.getByRole('button', { name: 'Use Dec 14, 2026 as the effective date' }).click();
     await expect(form.getByLabel('Effective date · Guam (ChST)')).toHaveValue('2026-12-14');
     await form.getByRole('button', { name: 'Save firm defaults' }).click();
@@ -637,7 +640,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // No category is picked for a new item; the person chooses one.
     await expect(add.getByRole('button', { name: 'Add item' })).toBeDisabled();
     await add.getByLabel('Category').selectOption('tax_remittance');
-    await add.getByLabel('Status hint').selectOption('eftps_recorded');
+    await add.getByLabel('Show from records').selectOption('eftps_recorded');
     await add.getByLabel('Proof required').check();
     await add.getByRole('button', { name: 'Add item' }).click();
     await page.getByRole('button', { name: 'Save checklist defaults' }).click();
@@ -648,7 +651,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // Client B inherits it and adds its own item.
     await page.goto('/companies/8/closeout-checklist');
     const table = page.getByRole('table');
-    await expect(table.getByRole('row', { name: /Confirm EFTPS deposit/ }).getByText('Firm default')).toBeVisible();
+    await expect(table.getByRole('row', { name: /Confirm EFTPS deposit/ }).getByText('Your firm', { exact: true })).toBeVisible();
     await expect(page.getByRole('main').getByRole('link', { name: 'Firm checklists', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=checklists');
     const own = page.getByRole('group', { name: 'Add a client item' });
     await own.getByLabel('Item name').fill('401(k) remittance');
@@ -662,7 +665,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // A firm item added later still reaches Client B next to its own item.
     world.templates = [...world.templates, { item_key: 'file_guam_w_1', label: 'File Guam W-1', category: 'filing', default_enabled: true, auto_check_signal: 'guam_withholding_recorded', proof_required: false }];
     await page.reload();
-    await expect(table.getByRole('row', { name: /File Guam W-1/ }).getByText('Firm default')).toBeVisible();
+    await expect(table.getByRole('row', { name: /File Guam W-1/ }).getByText('Your firm', { exact: true })).toBeVisible();
     await expect(table.getByRole('row', { name: /401\(k\) remittance/ }).getByText('Client item')).toBeVisible();
     await expectStickyTable(table);
 
@@ -705,7 +708,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await mockApi(page, world);
     await page.goto('/settings/organization-package?tab=firm-defaults');
     await expect(page.getByText('Demo Diner is a demo or practice company, so organization changes are turned off.')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole('table')).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Used now' })).toBeVisible();
     await expect(page.getByRole('form', { name: 'Change firm defaults' })).toHaveCount(0);
     await page.getByRole('tab', { name: 'Payday checklist (all clients)' }).click();
     await expect(page.getByText('To change these defaults, switch to a live client first.')).toBeVisible();
@@ -722,19 +725,18 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       await mockApi(page, world);
       await page.setViewportSize({ width, height });
       await page.goto('/settings/organization-package?tab=firm-defaults');
-      await expect(page.getByRole('table')).toBeVisible();
+      await expect(page.getByRole('form', { name: 'Change firm defaults' })).toBeVisible();
       await expectTabsInView(page, width);
-      await expectStickyTable(page.getByRole('table'));
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
-      // Checking a box never moves the controls below it (UI-07).
-      const reason = page.getByLabel('Reason for this change');
+      // Ticking a box never moves the box itself: its choices open below it (UI-07).
+      const documents = page.getByRole('region', { name: DOCUMENTS_QUESTION }).getByLabel('Choose for your firm');
       // Measured inside the form: the app scrolls its main column, not the window.
-      const top = () => reason.evaluate((element) => element.getBoundingClientRect().top - element.closest('form')!.getBoundingClientRect().top);
+      const top = () => documents.evaluate((element) => element.getBoundingClientRect().top - element.closest('form')!.getBoundingClientRect().top);
       // Web fonts change text wrapping, so measure once they are in.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const at = await top();
-      await page.getByRole('region', { name: 'Sensitive documents visible to client users' }).getByLabel('Set a firm default').check();
+      await documents.check();
       expect(await top()).toBeCloseTo(at, 0);
 
       await page.getByRole('tab', { name: 'Payday checklist (all clients)' }).click();

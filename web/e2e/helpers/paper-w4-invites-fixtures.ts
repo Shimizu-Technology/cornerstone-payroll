@@ -80,7 +80,7 @@ const trackerRows = [
   { ...base, employee_id: 1, name: 'Avery Synthetic', status: 'missing', status_label: 'Missing', wording: 'please_complete',
     next_action: 'Send W-4 invite, print a code, sign in person, or upload paper', never_received: true },
   { ...base, employee_id: 2, name: 'Blake Synthetic', status: 'on_file_elsewhere', status_label: 'On file elsewhere — find or upload the paper',
-    next_action: 'Upload the paper, or mark Searched, not found',
+    next_action: 'Upload the paper, or say you can’t find it',
     search: { id: 5, reason: 'Office files and the old payroll box', recorded_at: '2026-12-18T01:00:00Z', recorded_by: 'Sample Manager' } },
   { ...base, employee_id: 3, name: 'Casey Synthetic', status: 'paper_on_file', status_label: 'Paper on file', review_id: 41,
     request_line: 'Signed, ready to review', send_block: 'Signed, ready to review', next_action: 'Review the signed W-4' },

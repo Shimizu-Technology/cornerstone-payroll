@@ -15,7 +15,7 @@ import {
 } from '@/lib/nthWeekdaySchedule';
 import { companyOperatingProfilePath } from '@/lib/routes';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link, useInRouterContext } from 'react-router';
+import { Link, useInRouterContext, useLocation } from 'react-router';
 import { AlertTriangle, CalendarClock, CheckCircle2, Scale } from 'lucide-react';
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
 import { CLIENT_DEADLINES_ANCHOR, ClientDeadlinesCard, ComingPaydaysCard, ScrollToHash } from '@/components/payroll/ClientDeadlines';
@@ -153,8 +153,16 @@ function AppLink({ to, className, children }: { to: string; className: string; c
 }
 
 /** ⌘K lands on a section (#client-deadlines, #coming-paydays); only inside a router. */
-function HashLanding({ ready }: { ready: boolean }) {
-  return useInRouterContext() ? <ScrollToHash ready={ready} /> : null;
+function HashLanding({ ready, formOpen, onOpenForm }: { ready: boolean; formOpen: boolean; onOpenForm: () => void }) {
+  return useInRouterContext() ? <RoutedHashLanding ready={ready} formOpen={formOpen} onOpenForm={onOpenForm} /> : null;
+}
+
+function RoutedHashLanding({ ready, formOpen, onOpenForm }: { ready: boolean; formOpen: boolean; onOpenForm: () => void }) {
+  const { hash, key } = useLocation();
+  const inForm = hash === `#${CLIENT_DEADLINES_ANCHOR}`;
+  // Picked again while this page is already open: the deadlines sit in the form, so open it first.
+  useEffect(() => { if (inForm) onOpenForm(); }, [inForm, key, onOpenForm]);
+  return <ScrollToHash ready={ready && (formOpen || !inForm)} />;
 }
 
 type PaydayShape = Pick<FormState, 'period_rule' | 'period_start_weekday' | 'pay_date_rule' | 'pay_date_offset_days'>;
@@ -319,6 +327,7 @@ export function PayScheduleSettings() {
   const [saving, setSaving] = useState(false);
   // A confirmed schedule stays a short summary until someone asks to change it.
   const [editing, setEditing] = useState(() => typeof window !== 'undefined' && window.location.hash === `#${CLIENT_DEADLINES_ANCHOR}`);
+  const openForm = useCallback(() => setEditing(true), []);
   const [reloadingConflict, setReloadingConflict] = useState(false);
   const [holidayRuleTouched, setHolidayRuleTouched] = useState(false);
   const [errorConflict, setErrorConflict] = useState(false);
@@ -1131,7 +1140,7 @@ export function PayScheduleSettings() {
 
           {historyNotice}
           {comingPaydays}
-          <HashLanding ready />
+          <HashLanding ready formOpen={formOpen} onOpenForm={openForm} />
           <fieldset disabled className="min-w-0 border-0 p-0" aria-label="Files due and Approve by (read-only)">
             {deadlinesCard(
               current.pay_schedule.client_files_due_days_before_payday ?? null,
@@ -1578,7 +1587,7 @@ export function PayScheduleSettings() {
 
         {paydayCalendar}
         {!firmOps && editableDeadlines}
-        <HashLanding ready />
+        <HashLanding ready formOpen={formOpen} onOpenForm={openForm} />
       </div>
 
       {formOpen && <div className={barFixed
