@@ -29,7 +29,7 @@ describe('EmployeeList payment delivery', () => {
     apiMocks.listDepartments.mockResolvedValue({ data: [] });
     apiMocks.listEmployees.mockResolvedValue({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 500 } });
     render(<MemoryRouter initialEntries={['/companies/1/employees']}><Routes><Route path="/companies/:companyId/employees" element={<EmployeeList />} /></Routes></MemoryRouter>);
-    expect((await screen.findAllByRole('button', { name: 'Add Employee' })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByRole('button', { name: 'Add employee' })).length).toBeGreaterThan(0);
   });
 
   it('hides Add Employee from a client whose practice copy is archived', async () => {
@@ -38,7 +38,7 @@ describe('EmployeeList payment delivery', () => {
     apiMocks.listEmployees.mockResolvedValue({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 500 } });
     render(<MemoryRouter initialEntries={['/companies/1/employees']}><Routes><Route path="/companies/:companyId/employees" element={<EmployeeList />} /></Routes></MemoryRouter>);
     expect(await screen.findByText('There are no employees here yet.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Add Employee' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add employee' })).toBeNull();
   });
 
   it('shows reviewed and default methods in the list and opens a read-only employee route', async () => {
@@ -142,9 +142,16 @@ describe('Employee list lifecycle modes', () => {
     expect(apiMocks.get).toHaveBeenCalledTimes(2);
     expect(apiMocks.get).toHaveBeenCalledWith('/client/verification_items', expect.objectContaining({ status: 'returned_to_client', per_page: 1 }));
     expect((await screen.findAllByText(/Incomplete.*paid yet/)).length).toBe(2);
-    expect(screen.getAllByText('Not chosen')).toHaveLength(2);
+    expect(screen.getAllByText('Not chosen')).toHaveLength(1);
+    expect(screen.getByText(/Payment not chosen/)).toBeTruthy();
     expect(screen.queryByText('Employee intake settings')).toBeNull();
+    // One button, with the rest under More as staff have it.
+    expect(screen.queryByText('Organize employees')).toBeNull();
+    expect(screen.queryByRole('button', { name: /contact details|tracker|Roles and departments/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More for employees' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Roles and departments' }));
     expect(screen.getByText('Organize employees')).toBeTruthy();
+    for (const table of screen.getAllByRole('table')) expect(table.parentElement?.className).not.toMatch(/max-h-/);
 
     fireEvent.click(screen.getByRole('button', { name: 'Show employees' }));
     await waitFor(() => expect(apiMocks.listEmployees).toHaveBeenLastCalledWith(expect.objectContaining({ status: undefined, needs_attention: true })));
@@ -157,7 +164,7 @@ describe('Employee list lifecycle modes', () => {
     renderList('client_managed', true);
     expect(await screen.findByRole('heading', { name: 'Needs attention 1' })).toBeTruthy();
     expect((await screen.findAllByText(/Incomplete.*paid yet/)).length).toBe(2);
-    expect(screen.queryByRole('button', { name: 'Add Employee' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add employee' })).toBeNull();
     expect(screen.queryByText('Organize employees')).toBeNull();
   });
 

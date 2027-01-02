@@ -32,6 +32,11 @@ export function AccountCell({ account, showLastOpened = false, sending = false }
   );
 }
 
+/** Nothing to answer yet: the App account beside it already says they haven't signed up. */
+export function NothingYet() {
+  return <span className="text-sm text-neutral-500"><span aria-hidden="true">—</span><span className="sr-only">Not signed up yet</span></span>;
+}
+
 /** notInvited: nobody has asked them yet, so "Not accepted" would read like a refusal. */
 export function TermsFact({ terms, notInvited = false }: { terms: TermsAcceptance; notInvited?: boolean }) {
   if (!terms.version || !terms.accepted_at) return <Badge variant="outline">{notInvited ? 'Not asked yet' : 'Not accepted'}</Badge>;
@@ -59,6 +64,11 @@ export function AnswerCell({ fact, notAsked = false }: { fact: AnswerFact; notAs
 /** The profile panel's list: when they last opened the app, terms, and both paperless answers. */
 export function AgreementFacts({ agreements }: { agreements: EmployeeAgreements }) {
   const { account } = agreements;
+  const answered = account.signed_up || !!account.last_opened_at || !!account.earlier_employment_last_opened_at || !!agreements.terms.accepted_at
+    || !!agreements.pay_statements.answered_at || !!agreements.w2gu.answered_at;
+  if (!answered) {
+    return <p className="text-sm text-neutral-700">When they last opened the app, and their choices about paper, show here once they sign up.</p>;
+  }
   return (
     <dl aria-label="Agreements" className="grid gap-3 rounded-xl border border-neutral-200 p-3 sm:grid-cols-2">
       <Fact label="Opened the app">

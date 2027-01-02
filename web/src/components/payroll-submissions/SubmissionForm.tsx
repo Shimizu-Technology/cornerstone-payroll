@@ -1008,8 +1008,8 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
             </div>}
             <EntryFields row={row} label={rowLabel} mode={extraMode || 'split'} config={extraHoursConfig} disabled={row.skipped || row.later} onChange={patch => update(row.key, patch)} />
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:gap-x-6">
-              {row.allow_none !== false && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked, later: undefined })} />None this period: {rowLabel}</label>}
-              <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.later} onChange={e => update(row.key, { later: e.target.checked || undefined, skipped: undefined })} />I’ll send this later: {rowLabel}</label>
+              {row.allow_none !== false && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.skipped} onChange={e => update(row.key, { skipped: e.target.checked, later: undefined })} /><span>None this period<span className="sr-only">: {rowLabel}</span></span></label>}
+              <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!row.later} onChange={e => update(row.key, { later: e.target.checked || undefined, skipped: undefined })} /><span>I’ll send this later<span className="sr-only">: {rowLabel}</span></span></label>
             </div>
           </div>;
         })}

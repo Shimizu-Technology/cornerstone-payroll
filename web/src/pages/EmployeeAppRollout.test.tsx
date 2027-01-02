@@ -79,9 +79,9 @@ describe('Employee app rollout', () => {
 
     const filters = within(await screen.findByRole('group', { name: 'Show only' }));
     expect(filters.getAllByRole('button').map((chip) => chip.textContent)).toEqual([
-      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Needs info 0', 'Invited, waiting 1', 'Has a login 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
+      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Needs info 0', 'Invited 1', 'Signed up 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
     ]);
-    expect(within(screen.getByRole('list', { name: 'Employees' })).getByText('Has a login')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Employees' })).getByText('Signed up')).toBeTruthy();
     expect(screen.getByText(/Invite sent. Waiting for them to set up. Expires Dec 21, 2026/)).toBeTruthy();
     expect(screen.getByText('No email on file. Add one to invite them. Or ask Tasa Bookkeeping for a printed code.')).toBeTruthy();
     expect(screen.getByText('Too many wrong sign-up tries. Open their record to unlock it.')).toBeTruthy();
@@ -457,11 +457,25 @@ describe('Employee app rollout', () => {
     expect(screen.queryByText('ABCDE-FGHJK')).toBeNull();
   });
 
+  it('lists people who left with no last day only when there are some, and every row of each list shows', async () => {
+    mocks.get.mockResolvedValue({ data: rollout });
+    render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
+    await screen.findByText('Locked out of sign-up (0)');
+    expect(screen.queryByText(/last day missing/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Cleanup report|termination date/);
+    cleanup();
+
+    mocks.get.mockResolvedValue({ data: { ...rollout, todo: { ...rollout.todo, cleanup: [{ id: 9, name: 'Lee Sample' }] }, people } });
+    render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
+    expect(await screen.findByText('People who left: last day missing (1)')).toBeTruthy();
+    for (const list of screen.getAllByRole('list')) expect(list.className).not.toMatch(/max-h-/);
+  });
+
   it('keeps the native disclosure marker on details summaries while maintaining 44px height', async () => {
     mocks.get.mockResolvedValue({ data: rollout });
     render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
 
-    const label = await screen.findByText('Locked sign-ups (0)');
+    const label = await screen.findByText('Locked out of sign-up (0)');
     const summary = label.closest('summary');
     expect(summary).toBeTruthy();
     expect(summary?.className).toContain('min-h-11');
@@ -497,7 +511,7 @@ describe('Employee app rollout', () => {
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
     await user.click(await screen.findByRole('checkbox', { name: 'Select Sample Two' }));
     const bar = screen.getByTestId('invite-selected-bar');
-    expect(bar.className.split(/\s+/)).toEqual(expect.arrayContaining(['sticky', 'bottom-0']));
+    expect(bar.className.split(/\s+/)).toEqual(expect.arrayContaining(['sticky', 'bottom-(--app-sticky-bottom)']));
     expect(within(bar).getByRole('button', { name: 'Invite selected (1)' })).toBeTruthy();
   });
 

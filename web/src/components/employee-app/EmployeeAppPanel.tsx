@@ -22,6 +22,7 @@ import { InviteDeliveryField } from './InviteDeliveryField';
 import { PrintedInvites } from './PrintedInvites';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { useFirmName } from '@/hooks/useFirmName';
 
 const labels: Record<EmployeeAppStatus, string> = {
   not_invited: 'Not invited', invited: 'Invited', active: 'Active',
@@ -52,6 +53,7 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   /** Opens the page's Contact card editor; without it the link opens the employee form. */
   onEditContact?: () => void;
 }) {
+  const firm = useFirmName();
   const [access, setAccess] = useState<EmployeeAppAccess | null>(null);
   const [accessReadFailed, setAccessReadFailed] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -110,8 +112,8 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
       <CardHeader className="flex flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle>Employee app</CardTitle>
         <div className="flex flex-wrap gap-x-4">
-          <Link className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline" to={employeeAppStatusPath(companyId)}>Company report</Link>
-          <Link className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline" to={employeeAppRolloutPath(companyId)}>Company rollout</Link>
+          <Link className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline" to={employeeAppStatusPath(companyId)}>Who has signed up</Link>
+          <Link className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline" to={employeeAppRolloutPath(companyId)}>All invites</Link>
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -152,13 +154,13 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
             )}
             {access.status === 'locked' && access.locked_until && <p className="text-sm">Sign-up locked until {formatEmployeeAppDate(access.locked_until, true)} (Guam time). {!canUnlock && !access.reset_pending && audience === 'client' && 'A manager on your team can unlock it.'}</p>}
             {access.reset_pending && <p className="text-sm font-medium text-amber-800">
-              Sign-up reset is waiting to finish. {actions.includes('reset_sign_up') ? 'Choose Reset sign-up to finish it.' : access.enabled && !access.staff_actions ? 'Ask Cornerstone to finish the reset.' : null}
+              Sign-up reset is waiting to finish. {actions.includes('reset_sign_up') ? 'Choose Reset sign-up to finish it.' : access.enabled && !access.staff_actions ? `Ask ${firm} to finish the reset.` : null}
             </p>}
             {askCornerstone && open && !access.reset_pending && (
-              <p className="text-sm text-neutral-700">If they need to start their sign-up over, ask Cornerstone to reset this sign-up.</p>
+              <p className="text-sm text-neutral-700">If they need to start their sign-up over, ask {firm} to reset this sign-up.</p>
             )}
             {askCornerstone && access.can_invite && !access.email && (
-              <p className="text-sm text-neutral-700">No personal email? Ask Cornerstone for a printed code.</p>
+              <p className="text-sm text-neutral-700">No personal email? Ask {firm} for a printed code.</p>
             )}
             {access.agreements && <AgreementFacts agreements={access.agreements} />}
             <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -217,7 +219,8 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
   refresh: () => void;
 }) {
   const reasonId = useId();
-  // Only Cornerstone staff print sign-up codes; everyone else invites by email.
+  const firm = useFirmName();
+  // Only the firm's staff print sign-up codes; everyone else invites by email.
   const canPrintCodes = access.can_print_codes === true;
   const [delivery, setDelivery] = useState<InviteDelivery>(
     !canPrintCodes ? 'email' : operation === 'invite' ? (access.email ? 'email' : 'code') : (access.invite_delivery || 'code'),
@@ -235,7 +238,7 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
   const description = operation !== 'revoke' ? operations[operation].description : `${operations.revoke.description} ${
     access.status === 'former'
       ? 'This also ends the access they kept as a former employee. It can’t be turned back on unless they’re rehired.'
-      : access.reinvite_needs_staff ? 'To give it back later, ask Cornerstone to invite them again.' : 'You can invite them again later.'}`;
+      : access.reinvite_needs_staff ? `To give it back later, ask ${firm} to invite them again.` : 'You can invite them again later.'}`;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

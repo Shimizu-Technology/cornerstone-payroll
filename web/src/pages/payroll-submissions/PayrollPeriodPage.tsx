@@ -225,7 +225,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
       <UnsavedPayrollChangesGuard dirty={unsavedParts.size > 0} message={UNSAVED_PERIOD_MESSAGE} addressMove={addressMove} />
       <Header title={`Payroll ${formatDateRange(period.start_date, period.end_date) || period.label}`} description={headerDescription} />
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
-        {hasInboxReturn ? <InboxReturnLink /> : <Link to={listPath} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">All pay periods</Link>}
+        {hasInboxReturn ? <InboxReturnLink /> : <Link to={listPath} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">All pay period files</Link>}
         <section aria-labelledby="period-status" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <div className="flex flex-wrap items-center gap-2"><h2 id="period-status" className="text-base font-semibold text-neutral-950">Status</h2><Badge variant={statusVariant(period.status)}>{audience === 'client' && (period.client_state || period.client_payroll_status || period.status === 'submitted') ? state.badge : !canSendFiles && period.status === 'waiting_for_files' ? 'Messages and drafts' : period.status_label}</Badge>
             {audience === 'staff' && period.pay_period_id && <Link className="text-sm font-medium text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.pay_period_id}`}>Open pay run</Link>}</div>
@@ -261,7 +261,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           </details>}
         </section>}
 
-        <section aria-labelledby="revisions" className="space-y-3">
+        {/* Nothing sent yet: the send form below is the page, with no empty box above it. */}
+        {(audience === 'staff' || !canSendFiles || period.submissions.length > 0) && <section aria-labelledby="revisions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="revisions" ref={revisionsHeadingRef} tabIndex={-1} className="text-base font-semibold text-neutral-950 focus:outline-none">{audience === 'client' ? 'What you sent' : 'What the client sent'}</h2>
             {audience === 'client' && canSubmit && current && !editing && <Button type="button" variant="outline" disabled={answerBusy} onClick={() => setEditing({ belongsTo: editingFor })}>Send an update</Button>}
@@ -277,7 +278,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             <SubmissionForm key={current.id} period={period} current={current} replace={editing.replace} edit={editing.edit} onCancel={() => setEditing(null)} onBusyChange={setFormBusy}
               onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); setSentCount(count => count + 1); }} />
           </div>}
-        </section>
+        </section>}
 
         {audience === 'staff' && <section aria-labelledby="next-step" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
           <h2 id="next-step" className="text-base font-semibold">Next step</h2>
@@ -285,8 +286,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
             : <p className="text-sm text-neutral-700">{canSendFiles ? 'Client files are needed before import review.' : 'Open the payroll preview review or exchange a message below.'}</p>}
           {(companyId || activeCompanyId) && <HandChanges period={period} companyId={Number(companyId || activeCompanyId)} onChanged={accept} />}
         </section>}
-        <section aria-labelledby="draft-section" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
-          <h2 id="draft-section" className="text-base font-semibold">Payroll preview review</h2>
+        {(audience === 'staff' || currentDraft || otherDrafts.length > 0) && <section aria-labelledby="draft-section" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
+          <h2 id="draft-section" className="text-base font-semibold">{audience === 'staff' ? 'Payroll preview review' : 'Earlier drafts'}</h2>
           {audience === 'staff' && (
             <p className="text-sm text-neutral-700">Review and approve the preview on the pay run. Payroll files finish when Cornerstone commits that run. Earlier uploaded drafts remain below as history.</p>
           )}
@@ -301,25 +302,25 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {currentDraft.note && <p className="whitespace-pre-wrap break-words text-sm text-neutral-800">{currentDraft.note}</p>}
           <DraftFiles draft={currentDraft} api={api} audience={audience} />
         </div>}
-        {audience === 'client' && !currentDraft && !otherDrafts.length && <p className="text-sm text-neutral-600">No earlier uploaded drafts for this period.</p>}
         {otherDrafts.map(draft => <details key={draft.id} className="py-3">
           <summary className="cursor-pointer font-semibold text-neutral-800">Draft {draft.revision} {draft.posted ? <Badge variant="outline" className="ml-2">Replaced</Badge> : <Badge variant="warning" className="ml-2">Staff only, not shared</Badge>}</summary>
           <div className="mt-3"><DraftFiles draft={draft} api={api} audience={audience} /></div>
         </details>)}
 
-        </section>
+        </section>}
 
         {audience === 'client' && canSubmit && !current && <section className="rounded-xl border border-neutral-200 bg-white p-4">
           <SubmissionForm period={period} onBusyChange={setFormBusy} onSent={(detail, outcome, notices) => { setEditing(null); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, firm, notices)); accept(detail); setSentCount(count => count + 1); }} />
         </section>}
-        {audience === 'client' && canSendFiles && !canSubmit && !current && (
+        {/* A period that isn't open yet says so, with its date, in Status. */}
+        {audience === 'client' && canSendFiles && !canSubmit && !current && (viewOnly || period.open_for_files || period.status === 'paid' || state.key !== 'not_open') && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">
             {period.status === 'paid'
               ? 'This period is paid.'
               : viewOnly
                 ? period.open_for_files
                   ? 'Only client managers can send payroll files.'
-                  : `Opens for files on ${formatDate(period.opens_on)}. Only client managers can send payroll files.`
+                  : `${state.key === 'not_open' ? '' : `Opens for files on ${formatDate(period.opens_on)}. `}Only client managers can send payroll files.`
                 : !period.open_for_files
                   ? `This period opens for files on ${formatDate(period.opens_on)}.`
                   : "This period isn't taking files right now."}

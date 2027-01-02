@@ -4,7 +4,7 @@ import { ArrowRight, Lock, MessagesSquare, ShieldAlert, Users } from 'lucide-rea
 import { Header } from '@/components/layout/Header';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -118,7 +118,7 @@ export function ClientTeamAccess(): ReactElement {
         const code = extractApiErrorCode(err);
         setServerBlocked(code === 'module_switch_off' ? 'switch_off' : 'manager_only');
       } else {
-        setLoadError(err instanceof Error ? err.message : 'Could not load Team Access.');
+        setLoadError(err instanceof Error ? err.message : 'Who can sign in didn’t load. Try again.');
       }
       setDirectory(null);
     } finally {
@@ -264,12 +264,12 @@ export function ClientTeamAccess(): ReactElement {
     return (
       <div>
         <Header
-          title="Team Access"
+          title="Who can sign in"
           description={`View who has client portal access for your company and ask ${firm} to make changes.`}
         />
         <div className="p-4 sm:p-6 lg:p-8">
           <div className="rounded-2xl border border-neutral-200 bg-white p-6 text-sm text-neutral-600">
-            Loading Team Access...
+            Loading who can sign in…
           </div>
         </div>
       </div>
@@ -280,8 +280,8 @@ export function ClientTeamAccess(): ReactElement {
     return (
       <div>
         <Header
-          title="Team Access"
-          description="Client portal user directory and access requests."
+          title="Who can sign in"
+          description={`See who can sign in for your company, or ask ${firm} to change it.`}
         />
         <div className="p-4 sm:p-6 lg:p-8">
           <Card className="max-w-xl">
@@ -293,7 +293,7 @@ export function ClientTeamAccess(): ReactElement {
                 <div>
                   <CardTitle>Manager access required</CardTitle>
                   <CardDescription>
-                    Team Access is available to client managers only. Your account has view-only access.
+                    Only a manager at your company can see this page. Your login can look at payroll, but not change who signs in.
                   </CardDescription>
                 </div>
               </div>
@@ -316,8 +316,8 @@ export function ClientTeamAccess(): ReactElement {
     return (
       <div>
         <Header
-          title="Team Access"
-          description="Client portal user directory and access requests."
+          title="Who can sign in"
+          description={`See who can sign in for your company, or ask ${firm} to change it.`}
         />
         <div className="p-4 sm:p-6 lg:p-8">
           <Card className="max-w-xl">
@@ -327,20 +327,16 @@ export function ClientTeamAccess(): ReactElement {
                   <ShieldAlert aria-hidden="true" className="h-5 w-5" />
                 </span>
                 <div>
-                  <CardTitle>Team Access is not enabled</CardTitle>
+                  <CardTitle>Ask {firm} who can sign in</CardTitle>
                   <CardDescription>
-                    Team Access is not turned on for this company yet. Ask {firm} in Messages to add, change or remove a portal login.
+                    The list isn’t shown here yet. To add someone, tell {firm} who it’s for. To change or remove someone’s login, send {firm} a message.
                   </CardDescription>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-3">
-              <Link
-                to="/messages"
-                className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
-              >
-                Go to Messages
-              </Link>
+              <ButtonLink to="/give-coworker-access">Give a coworker access</ButtonLink>
+              <ButtonLink to="/messages" variant="outline">Open Messages</ButtonLink>
               <Link
                 to="/app"
                 className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 py-2 text-sm font-semibold text-neutral-800 transition hover:border-neutral-400 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
@@ -359,7 +355,7 @@ export function ClientTeamAccess(): ReactElement {
   return (
     <div>
       <Header
-        title="Team Access"
+        title="Who can sign in"
         description={`See who can sign in to your company’s client portal and ask ${firm} for changes.`}
       />
 

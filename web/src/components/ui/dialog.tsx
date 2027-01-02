@@ -471,7 +471,7 @@ export function DialogContent({
         'dialog-panel bg-white',
         variant === 'drawer'
           ? 'relative flex h-full w-full overflow-y-auto'
-          : cn('mx-0 max-h-[92dvh] overflow-y-auto p-4 shadow-lg sm:mx-4 sm:p-6', isFullyRoundedDialog ? 'rounded-3xl' : 'rounded-t-3xl rounded-b-none sm:rounded-lg'),
+          : cn('mx-0 max-h-[92dvh] scroll-pb-24 overflow-y-auto p-4 shadow-lg sm:mx-4 sm:p-6', isFullyRoundedDialog ? 'rounded-3xl' : 'rounded-t-3xl rounded-b-none sm:rounded-lg'),
         className
       )}
       {...props}

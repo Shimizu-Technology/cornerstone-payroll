@@ -37,10 +37,8 @@ it('shows server totals and appends the next page when Load more is pressed', as
   render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
 
   expect(await screen.findByText(/Showing/)).toHaveProperty('textContent', 'Showing 2 of 3 documents');
-  const stored = screen.getByText('Stored in portal').closest('div')?.parentElement as HTMLElement;
-  expect(within(stored).getByText('3')).toBeTruthy();
-  const linked = screen.getByText('Employee-linked').closest('div')?.parentElement as HTMLElement;
-  expect(within(linked).getByText('3')).toBeTruthy();
+  // The counts are said once, above the list.
+  expect(screen.queryByText('Stored in portal')).toBeNull();
   expect(screen.queryAllByText('Onboarding 1')).toHaveLength(0);
 
   await user.click(screen.getByRole('button', { name: 'Load more documents' }));
@@ -80,7 +78,7 @@ it('shows the server upload rejection and preserves selected files for correctio
   await screen.findAllByText('Onboarding 3');
   const file = new File(['synthetic spoof'], 'notice.pdf', { type: 'application/pdf' });
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, file);
-  await user.click(screen.getByRole('button', { name: 'Upload Document' }));
+  await user.click(screen.getByRole('button', { name: 'Upload document' }));
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('does not match its file extension'));
   expect(screen.getAllByText('notice.pdf').length).toBeGreaterThan(0);
 });
@@ -94,7 +92,7 @@ it('shows archive feedback and disables actions for retained files after refresh
   mocks.list.mockResolvedValue({ data: [{ ...doc(3), archived_at: '2026-11-11T00:00:00Z' }], meta: { ...meta(1), total_pages: 1, total_count: 1 } });
   await user.click(screen.getAllByRole('button', { name: 'Delete' })[0]);
   await screen.findByText('File archived. It is kept with the messages or evidence that reference it.');
-  expect(screen.getAllByText('File archived · kept as evidence')).toHaveLength(2);
+  expect(screen.getAllByText('No longer in use, kept on record')).toHaveLength(2);
   for (const button of screen.getAllByRole('button', { name: /^(Preview|Download|Delete)$/ })) {
     expect((button as HTMLButtonElement).disabled).toBe(true);
   }
@@ -108,7 +106,7 @@ it('uploads 30 selected images in bounded batches', async () => {
   await screen.findAllByText('Onboarding 3');
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement,
     Array.from({ length: 30 }, (_, i) => new File(['image'], `timesheet-${i}.jpg`, { type: 'image/jpeg' })));
-  await user.click(screen.getByRole('button', { name: 'Upload Document' }));
+  await user.click(screen.getByRole('button', { name: 'Upload document' }));
   expect(await screen.findByText('30 documents uploaded successfully')).toBeTruthy();
   expect(mocks.upload).toHaveBeenCalledTimes(3);
   for (const [payload] of mocks.upload.mock.calls) expect(payload.getAll('files[]')).toHaveLength(10);
@@ -123,8 +121,8 @@ it.each([false, true])('resets metadata only after complete success (failure: %s
   });
   const { container } = render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
   await screen.findAllByText('Onboarding 3');
-  const title = screen.getByPlaceholderText('Optional document title') as HTMLInputElement;
-  const notes = screen.getByPlaceholderText('Optional notes for payroll team') as HTMLTextAreaElement;
+  const title = screen.getByLabelText('Title') as HTMLInputElement;
+  const notes = screen.getByLabelText('Notes') as HTMLTextAreaElement;
   const form = title.closest('form')!;
   const selects = form.querySelectorAll('select');
   fireEvent.change(title, { target: { value: 'Previous title' } });
@@ -134,7 +132,7 @@ it.each([false, true])('resets metadata only after complete success (failure: %s
   const visibility = form.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
   if (visibility) fireEvent.click(visibility);
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, new File(['synthetic'], 'test.pdf', { type: 'application/pdf' }));
-  await user.click(screen.getByRole('button', { name: 'Upload Document' }));
+  await user.click(screen.getByRole('button', { name: 'Upload document' }));
   if (fails) await screen.findByRole('alert');
   else await screen.findByText('Document uploaded successfully');
   expect(title.value).toBe(fails ? 'Previous title' : '');

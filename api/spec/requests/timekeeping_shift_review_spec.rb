@@ -64,7 +64,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "ana.rev@demo-clock.example,ben.rev@demo-clock.example,carla.rev@demo-clock.example,maya.cross@demo-clock.example"
+    ENV[DemoOutbound::ENV_KEY] = "ana.rev@demo-clock.example,ben.rev@demo-clock.example,carla.rev@demo-clock.example,viewer.rev@demo-clock.example,maya.cross@demo-clock.example"
     # Install the portal profile and module before the fixed Guam scenarios.
     travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 6, 7, 30))
     example.run
@@ -3590,11 +3590,10 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       b1_send_back!(sent_back)
       open = b1_shift!("2026-12-22 08:00", nil, status: "working")
 
-      call = lambda do |filters, headers = staff_headers(manager_north)|
+      call = lambda do |filters, user = manager_north|
         travel_to(review_now) do
           get "/api/v1/admin/timekeeping_reviews",
-            params: { work_date_from: "2026-12-14", work_date_to: "2026-12-22" }.merge(filters), headers: headers
-          puts response.body[0, 400] unless response.ok?
+            params: { work_date_from: "2026-12-14", work_date_to: "2026-12-22" }.merge(filters), headers: staff_headers(user)
           response.parsed_body
         end
       end
@@ -3613,9 +3612,9 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       end
       expect(call.call({ exceptions_only: "true" })["shifts"]).to eq([])
 
-      client_viewer = create(:user, role: :client, client_access_level: "viewer", organization: organization, company: company)
+      client_viewer = create(:user, role: :client, client_access_level: "viewer", organization: organization, company: company, email: "viewer.rev@demo-clock.example", clerk_id: "user_rev_viewer")
       [ cross_org_admin, client_manager, client_viewer, worker_a ].each do |outsider|
-        body = call.call({ needs_attention: "true" }, staff_headers(outsider))
+        body = call.call({ needs_attention: "true" }, outsider)
         expect(response.status).to be_in([ 401, 403, 404 ]), "#{outsider.role}: #{response.status}"
         expect(body).not_to have_key("shifts")
       end

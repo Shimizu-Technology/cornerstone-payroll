@@ -35,6 +35,7 @@ const ben = row(2, 'Ben Example', {
   role: 'Server',
   account: { status: 'invite_expired', label: 'Invite expired', signed_up: false, invite_sent_at: '2026-11-01T00:00:00Z', invite_expires_at: '2026-11-20T00:00:00Z', invite_expired: true, signed_up_at: null, last_opened_at: null },
 });
+const quietAna = { ...ana, pay_statements: { answer: 'not_answered' as const, answered_at: null }, w2gu: { answer: 'not_answered' as const, answered_at: null } };
 const cy = row(3, 'Cy Placeholder', { role: 'Server' });
 
 function report(employees: AppStatusRow[]): AppStatusReport {
@@ -85,9 +86,11 @@ describe('Employee app status report', () => {
     expect(benRow.textContent).toContain('Invite expired');
     expect(benRow.textContent).toMatch(/Sent Nov 1, 2026 · expired Nov 20, 2026/);
     expect(benRow.textContent).toContain('Not accepted');
+    // Ben can't answer about paperless until he signs up, so it isn't listed against him.
+    expect(benRow.textContent).not.toContain('Not answered');
     // Cy was never invited: nobody asked him, so it can't read as a refusal.
     const cyRow = within(table).getByRole('row', { name: /Cy Placeholder/ });
-    expect(cyRow.textContent).toContain('Not asked yet');
+    expect(within(cyRow).getAllByText('Not signed up yet')).toHaveLength(3);
     expect(cyRow.textContent).not.toContain('Not accepted');
     expect(within(table).getByRole('link', { name: 'Ana Sample' }).getAttribute('href')).toContain('/companies/7/employees/1');
     // The phone layout has the same people as cards.
@@ -184,6 +187,20 @@ describe('Employee app status report', () => {
     expect(document.body.textContent).not.toMatch(/Never|Hasn’t opened/);
   });
 
+  it('says why a row has no Invite button, and where to add the email', async () => {
+    const original = mocks.get.getMockImplementation()!;
+    mocks.get.mockImplementation(async (path: string, params: Record<string, string>) => path.includes('employee_app_rollout')
+      ? { data: { enabled: true, can_manage_invites: true, people: [{ id: 3, name: 'Cy Placeholder', email: null, state: 'missing_email', email_problem: 'missing', can_invite: false }] } }
+      : original(path, params));
+    openPage();
+    const table = await screen.findByRole('table');
+    const link = await within(table).findByRole('link', { name: 'Add an email for Cy Placeholder' });
+    expect(link.getAttribute('href')).toContain('/companies/7/employees/3');
+    expect(within(table).getByRole('row', { name: /Cy Placeholder/ }).textContent).toContain('No email on file.');
+    expect(within(table).getByRole('row', { name: /Ben Example/ }).textContent).not.toContain('No email on file');
+    expect(screen.getByRole('link', { name: 'Invite people' })).toBeTruthy();
+  });
+
   it('says so when nobody matches and when paperless isn’t being asked yet', async () => {
     mocks.get.mockResolvedValue({ data: { ...report([]), delivery_consent_enabled: false } });
     openPage();
@@ -192,7 +209,7 @@ describe('Employee app status report', () => {
   });
 
   it('hides the paperless count and shows "Not applicable" while paperless delivery is off', async () => {
-    mocks.get.mockResolvedValue({ data: { ...report([ben, cy]), delivery_consent_enabled: false } });
+    mocks.get.mockResolvedValue({ data: { ...report([quietAna, cy]), delivery_consent_enabled: false } });
     openPage();
     const table = await screen.findByRole('table');
     const chips = screen.getByRole('group', { name: 'Show only' });

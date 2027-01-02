@@ -611,7 +611,7 @@ function expectedClientSections({ portals = true, employeePortalEnabled = true, 
       section: 'Settings',
       items: [
         ...(showEmployeeApp && !viewer ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
-        ...(teamAccess ? [item('Team Access', '/team-access', 'lucide-user-cog')] : []),
+        ...(teamAccess ? [item('Who can sign in', '/team-access', 'lucide-user-cog')] : []),
         item('Visits from your payroll firm', '/support-access', 'lucide-shield-check'),
       ],
     },
@@ -1746,7 +1746,7 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     const employeeQueryTitles = readCommandTitles(dialog);
     expect(employeeQueryTitles).toContain('Employees');
     expect(employeeQueryTitles).toContain('Loans & deductions');
-    expect(employeeQueryTitles).toContain('Add Employee');
+    expect(employeeQueryTitles).toContain('Add employee');
     const employeeSwitchClientMatches = employeeQueryTitles.filter((title) =>
       ['Demo Client', 'Harbor Bakery LLC', 'Pacific Cafe', 'Island Logistics', 'Coral Dental'].includes(title),
     );

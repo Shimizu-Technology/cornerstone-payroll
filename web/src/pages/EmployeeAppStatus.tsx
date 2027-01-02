@@ -3,10 +3,10 @@ import { Link } from 'react-router';
 import { ArrowDown, ArrowUp, ArrowUpDown, Download } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
-import { AccountCell, AnswerCell, TermsFact } from '@/components/employee-app/AppStatusFacts';
+import { AccountCell, AnswerCell, NothingYet, TermsFact } from '@/components/employee-app/AppStatusFacts';
 import { RowInvite } from '@/components/employee-app/RowInvite';
 import { sendingInvite, UNCONFIRMED_AFTER_MS, useRowInvites } from '@/components/employee-app/useRowInvites';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
@@ -73,6 +73,8 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
   // report has no email checks, so Invite shows only where the rollout says it would go out.
   const [invitable, setInvitable] = useState<Map<number, RolloutPerson>>(new Map());
   const [invitableAttempt, setInvitableAttempt] = useState(0);
+  // Why a row has no Invite button: there is no email to send it to.
+  const [missingEmail, setMissingEmail] = useState<Set<number>>(new Set());
   // A login that can only look still gets to the app page, but the link doesn't promise inviting.
   const [canManageInvites, setCanManageInvites] = useState(false);
   // A group of invites already going out when the page opened (or since): Invite waits until it ends.
@@ -96,6 +98,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
       if (!current) return;
       setCanManageInvites(data.can_manage_invites);
       const canInvite = data.enabled && data.can_manage_invites;
+      setMissingEmail(new Set((data.people ?? []).filter((person) => person.state === 'missing_email' && person.email_problem === 'missing').map((person) => person.id)));
       setInvitable(new Map((canInvite ? data.people ?? [] : []).filter((person) => person.can_invite).map((person) => [person.id, person])));
       setRunningGroup(canInvite && data.invite_batch?.state === 'running' ? data.invite_batch.id : null);
       setGroupReadAt(Date.now());
@@ -105,6 +108,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
       // Without it the page still shows everyone's status; Invite stays on the invites page.
       if (!current) return;
       setInvitable(new Map());
+      setMissingEmail(new Set());
       setReloadingInvitable(false);
     });
     return () => { current = false; };
@@ -187,11 +191,23 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
     }
   }
 
+  function inviteOrWhy(row: AppStatusRow) {
+    if (showInvite(row.id)) return <RowInvite personId={row.id} personName={row.name} invites={rowInvites} disabled={inviting} />;
+    if (!missingEmail.has(row.id)) return null;
+    return (
+      <p className="text-sm text-neutral-700">
+        No email on file.{canManageInvites && <>{' '}<Link className={textLink} to={recordPath(row.id)} aria-label={`Add an email for ${row.name}`}>Add one</Link></>}
+      </p>
+    );
+  }
+
   const summary = report?.summary;
   return (
     <div>
       <Header title="Who has signed up for the employee app" mobileSticky={false} actions={
-        <Link className={textLink} to={employeeAppRolloutPath(companyId)}>{canManageInvites ? 'Invite people' : 'Employee app'}</Link>
+        canManageInvites
+          ? <ButtonLink to={employeeAppRolloutPath(companyId)}>Invite people</ButtonLink>
+          : <Link className={textLink} to={employeeAppRolloutPath(companyId)}>Employee app</Link>
       } />
       <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
         {loadError && <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm text-danger-700">{loadError}</p><Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button></div>}
@@ -243,11 +259,12 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
               <p role="status" aria-live="polite" className="text-sm text-neutral-700">
                 {stale ? 'Updating…' : `Showing ${rows.length} ${rows.length === 1 ? 'employee' : 'employees'}`}
               </p>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" className="gap-2" loading={downloading === 'csv'} disabled={downloading !== null || stale} onClick={() => void download('csv')}>
+              <div role="group" aria-label="Download this list" className="flex flex-wrap items-center gap-1">
+                <span className="text-sm text-neutral-700">Download</span>
+                <Button type="button" variant="ghost" className="gap-2" loading={downloading === 'csv'} disabled={downloading !== null || stale} onClick={() => void download('csv')}>
                   <Download aria-hidden="true" className="size-4" /> CSV
                 </Button>
-                <Button type="button" variant="outline" className="gap-2" loading={downloading === 'xlsx'} disabled={downloading !== null || stale} onClick={() => void download('xlsx')}>
+                <Button type="button" variant="ghost" className="gap-2" loading={downloading === 'xlsx'} disabled={downloading !== null || stale} onClick={() => void download('xlsx')}>
                   <Download aria-hidden="true" className="size-4" /> Excel
                 </Button>
               </div>
@@ -277,21 +294,22 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                   <MobileRecordCard>
                     <Link className="inline-flex min-h-11 items-center text-base font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]" to={recordPath(row.id)}>{row.name}</Link>
                     {(row.department || row.role) && <p className="mt-1 text-sm text-neutral-600">{[row.department?.name, row.role].filter(Boolean).join(' · ')}</p>}
-                    <div className="mt-3 grid grid-cols-2 gap-3">
-                      <MobileField label="App account" value={<>
-                        <AccountCell account={row.account} showLastOpened sending={sendingInvite(rowInvites, row.id)} />
-                        {showInvite(row.id) && <div className="mt-2"><RowInvite personId={row.id} personName={row.name} invites={rowInvites} disabled={inviting} /></div>}
-                      </>} className="col-span-2" />
-                      <MobileField label="Terms" value={<TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} />} className="col-span-2" />
+                    <div className="mt-1 flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                      <AccountCell account={row.account} showLastOpened sending={sendingInvite(rowInvites, row.id)} />
+                      {inviteOrWhy(row)}
+                    </div>
+                    {/* Terms and paperless answers come with signing up, so until then there is nothing to list. */}
+                    {answered(row) && <div className="mt-3 grid grid-cols-2 gap-3">
+                      <MobileField label="Terms" value={<TermsFact terms={row.terms} />} className="col-span-2" />
                       <MobileField label="Pay stubs" value={<AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} />} />
                       <MobileField label="W-2GU" value={<AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} />} />
-                    </div>
+                    </div>}
                   </MobileRecordCard>
                 </li>
               ))}
             </ul>
             <Card className="hidden sm:block">
-              <Table stickyHeader containerClassName="max-h-[40rem]">
+              <Table>
                 <TableHeader>
                   <TableRow>
                     <SortHead label="Employee" column="name" sort={sort} onToggle={toggleSort} />
@@ -312,11 +330,11 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                       </TableCell>
                       <TableCell className="whitespace-normal">
                         <AccountCell account={row.account} showLastOpened sending={sendingInvite(rowInvites, row.id)} />
-                        {showInvite(row.id) && <div className="mt-2"><RowInvite personId={row.id} personName={row.name} invites={rowInvites} disabled={inviting} /></div>}
+                        <div className="mt-2 empty:hidden">{inviteOrWhy(row)}</div>
                       </TableCell>
-                      <TableCell><TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} /></TableCell>
-                      <TableCell><AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} /></TableCell>
-                      <TableCell><AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} /></TableCell>
+                      <TableCell>{row.account.status === 'not_invited' && !row.terms.accepted_at ? <NothingYet /> : <TermsFact terms={row.terms} />}</TableCell>
+                      <TableCell>{answered(row) ? <AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} /> : <NothingYet />}</TableCell>
+                      <TableCell>{answered(row) ? <AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} /> : <NothingYet />}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -358,6 +376,11 @@ function SortHead({ label, column, sort, onToggle }: {
       </button>
     </TableHead>
   );
+}
+
+/** Signed up, or answered during an earlier sign-up: answers on record always show. */
+function answered(row: AppStatusRow): boolean {
+  return row.account.signed_up || !!row.terms.accepted_at || [row.pay_statements, row.w2gu].some((fact) => !!fact.answered_at);
 }
 
 const ACCOUNT_ORDER = ['not_invited', 'invite_expired', 'locked', 'reinvited', 'invited', 'revoked', 'deactivated', 'former', 'active'];

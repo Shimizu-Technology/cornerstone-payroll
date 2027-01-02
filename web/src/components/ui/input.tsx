@@ -3,6 +3,8 @@ import { controlClassName, FIELD_LABEL } from './field-styles';
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   label?: string;
+  /** Whose or which one this is, where the card around it already shows it: read aloud, not repeated on screen. */
+  labelFor?: string;
   /** Full name shown on hover when the visible label is abbreviated. */
   labelTitle?: string;
   error?: string;
@@ -10,7 +12,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 }
 
 const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ className, label, labelTitle, error, helperText, id, type = 'text', max, onWheel, ...props }, ref) => {
+  ({ className, label, labelFor, labelTitle, error, helperText, id, type = 'text', max, onWheel, ...props }, ref) => {
     const generatedId = useId();
     const inputId = id || generatedId;
     const handleWheel = (event: WheelEvent<HTMLInputElement>) => {
@@ -25,7 +27,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
       <div className="space-y-1.5">
         {label && (
           <label htmlFor={inputId} className={FIELD_LABEL} title={labelTitle}>
-            {label}
+            {label}{labelFor && <span className="sr-only">: {labelFor}</span>}
           </label>
         )}
         <input

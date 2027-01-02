@@ -1438,8 +1438,9 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'portal-team-access',
-    label: 'Team Access',
-    description: 'Manage who on your team can access the client portal.',
+    label: 'Who can sign in',
+    formerLabel: 'Team Access',
+    description: 'See who at your company can sign in, and ask for a change.',
     group: 'client_setup',
     scope: 'client',
     href: () => '/team-access',

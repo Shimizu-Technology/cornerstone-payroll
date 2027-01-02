@@ -328,7 +328,7 @@ export function CommandPalette({
     if (!navContext.isClient) {
       add({
         id: 'new-employee',
-        label: 'Add Employee',
+        label: 'Add employee',
         description: 'Create a new employee or contractor record.',
         group: 'Quick actions',
         keywords: ['new employee', 'hire', 'contractor'],

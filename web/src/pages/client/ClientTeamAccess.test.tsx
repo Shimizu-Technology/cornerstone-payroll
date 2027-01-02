@@ -271,7 +271,7 @@ describe('ClientTeamAccess', () => {
     renderPage();
 
     expect(screen.getByText('Manager access required')).toBeTruthy();
-    expect(screen.getByText(/view-only access/i)).toBeTruthy();
+    expect(screen.getByText(/Only a manager at your company can see this page/)).toBeTruthy();
     expect(apiMocks.get).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Send request' })).toBeNull();
     expect(screen.queryByRole('table')).toBeNull();
@@ -281,7 +281,7 @@ describe('ClientTeamAccess', () => {
     companyState.firmOpsEnabled = false;
     renderPage();
 
-    expect(screen.getByText('Team Access is not enabled')).toBeTruthy();
+    expect(screen.getByText(/^Ask .+ who can sign in$/)).toBeTruthy();
     expect(apiMocks.get).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Send request' })).toBeNull();
   });
