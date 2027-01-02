@@ -13,25 +13,23 @@ interface LostCheckDialogProps {
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   onComplete: () => Promise<void>;
-  /** Opens Print checks for this pay run, when the page has it. */
-  onPrintChecks?: () => void;
 }
 
 const REGISTER_HREF = '/checks-payments?tab=register';
 
-export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, onPrintChecks, returnFocusRef }: LostCheckDialogProps) {
+export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, returnFocusRef }: LostCheckDialogProps) {
   const state = lostCheckState(item);
 
-  const wouldReplace = state.kind === 'replace' || state.kind === 'no_print_record';
+  const wouldReplace = state.kind === 'replace';
   // The server makes no new check while the pay run's payment is on hold.
   const holdCode = payrollSourceHoldCode(item.source_payment_blocker, item.source_payment_hold_code);
   const hold = wouldReplace && item.source_payment_hold_code && item.source_payment_blocker
     ? (holdCode ? SOURCE_HOLD_BODY[holdCode] : item.source_payment_blocker)
     : null;
   if (wouldReplace && !hold) {
-    return <ReprintCheckModal purpose="lost" returnFocusRef={returnFocusRef} readOnly={readOnly} item={item} onClose={onClose} onComplete={onComplete} onPrintChecks={onPrintChecks} />;
+    return <ReprintCheckModal purpose="lost" returnFocusRef={returnFocusRef} readOnly={readOnly} item={item} onClose={onClose} onComplete={onComplete} />;
   }
-  if (state.kind === 'none') return null;
+  if (state.kind === 'none' || state.kind === 'not_printed') return null;
 
   const title = hold
     ? `Check #${item.check_number} can’t be replaced yet`

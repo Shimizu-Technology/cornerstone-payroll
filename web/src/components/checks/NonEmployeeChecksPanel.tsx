@@ -92,7 +92,7 @@ function getTaxQuarter(dateStr?: string): { year: number; quarter: number } | nu
   return { year: d.getFullYear(), quarter: Math.floor(month / 3) + 1 };
 }
 
-// Generate FIT Check refuses a FIT check already paid without a number
+// Make income tax check refuses a FIT check already paid without a number
 // (422, outcome paid_without_number). Its message, or null.
 function paidWithoutNumberFromError(err: unknown): string | null {
   if (typeof err !== 'object' || err === null) return null;
@@ -664,9 +664,9 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       <div className="p-4 border-b bg-blue-50">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="font-semibold text-blue-900">Non-Employee Checks</h3>
+            <h3 className="font-semibold text-blue-900">Other checks for this payday</h3>
             <p className="text-sm text-blue-700 mt-1">
-              Tax deposits, garnishments, vendor payments, etc.
+              Tax payments, garnishments, vendors and other payments that aren’t paychecks.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -696,11 +696,11 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
               >
                 {generatingFit
                   ? fitCheckNeedsNumber ? 'Loading…' : 'Generating...'
-                  : fitCheckNeedsNumber ? 'Fill in FIT number' : 'Generate FIT Check'}
+                  : fitCheckNeedsNumber ? 'Fill in FIT number' : 'Make income tax check'}
               </Button>
             )}
-            <Button size="sm" onClick={() => { if (showForm) { setShowForm(false); setCreateQuestion(null); } else void openCreateForm(); }} disabled={!showForm && (payPeriodVoided || listUnavailable)}>
-              {showForm ? 'Cancel' : '+ Add Check'}
+            <Button size="sm" variant="outline" onClick={() => { if (showForm) { setShowForm(false); setCreateQuestion(null); } else void openCreateForm(); }} disabled={!showForm && (payPeriodVoided || listUnavailable)}>
+              {showForm ? 'Cancel' : 'Add a check'}
             </Button>
           </div>
         </div>

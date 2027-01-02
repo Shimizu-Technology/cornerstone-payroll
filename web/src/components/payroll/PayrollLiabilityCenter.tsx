@@ -8,7 +8,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select } from '@/components/ui/select';
 import { LiabilityDueDateEditor } from './LiabilityDueDateEditor';
+import { ALL_PAYDAYS, paydayChoices, spansQuarters, startOfLastQuarter } from './combinedPaymentChoices';
 import { formatCurrency } from '@/lib/utils';
 import { payrollLiabilityCenterApi } from '@/services/api';
 import type { RemittanceEstimateRow } from '@/services/remittance-estimates';
@@ -73,6 +75,8 @@ interface Combining {
   authority: string;
   /** The paydays and amounts as they were when the window opened. */
   opened: string;
+  /** One month, one quarter, or every unpaid payday. Null until someone picks. */
+  choice: string | null;
 }
 
 // What a payment would cover now: an unpaid payday with something not prepared yet.
@@ -86,22 +90,29 @@ function coverage(obligations: PayrollLiabilityCenterObligation[]): string {
 
 /**
  * Taxes owed, and the window that shows what a combined payment covers. The
- * window keeps only the client and the agency: its paydays and amounts always
- * come from the newest figures, and it closes once there is nothing to combine.
+ * window keeps only the client, the agency and the chosen month or quarter: its
+ * paydays and amounts always come from the newest figures, and it closes once
+ * there is nothing to combine.
  */
 export function PayrollLiabilityCenter(props: Props) {
   const { center, selectedCompanyId, loading, error, readOnly = false, onPrepare } = props;
   const [combining, setCombining] = useState<Combining | null>(null);
-  const covered = combining && center && !readOnly && !error && center.company_id === combining.companyId
+  const unpaid = combining && center && !readOnly && !error && center.company_id === combining.companyId
     && (selectedCompanyId === null || selectedCompanyId === combining.companyId)
     ? preparable(unpaidByAgency(center).find((group) => group.authority === combining.authority)?.obligations ?? []) : [];
   // Closed for good, so it can't come back by itself after a switch there and back.
-  if (combining && covered.length < 2) setCombining(null);
+  if (combining && unpaid.length < 2) setCombining(null);
+  const choices = paydayChoices(unpaid);
+  // The oldest month comes first when there are several: it is due first, and
+  // one payment shouldn't mix months unless someone asks it to.
+  const chosen = choices.find((item) => item.value === combining?.choice) ?? choices[0];
+  const covered = chosen?.obligations ?? [];
   return <>
     <LiabilityCenter {...props} onCombine={(authority, obligations) => {
-      if (center) setCombining({ companyId: center.company_id, authority, opened: coverage(obligations) });
+      if (center) setCombining({ companyId: center.company_id, authority, opened: coverage(obligations), choice: null });
     }} />
-    {combining && covered.length > 1 && <CombinedPaymentDialog obligations={covered} checking={loading} changed={coverage(covered) !== combining.opened}
+    {combining && unpaid.length > 1 && chosen && <CombinedPaymentDialog obligations={covered} checking={loading} changed={coverage(unpaid) !== combining.opened}
+      choices={choices} choice={chosen.value} onChoose={(choice) => setCombining({ ...combining, choice })}
       onClose={() => setCombining(null)} onContinue={() => { setCombining(null); onPrepare(covered); }} />}
   </>;
 }
@@ -115,7 +126,7 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
   const firm = useFirmName();
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
-  const [paidFrom, setPaidFrom] = useState(() => `${guamBusinessDate().slice(0, 4)}-01-01`);
+  const [paidFrom, setPaidFrom] = useState(() => startOfLastQuarter(guamBusinessDate()));
   const [paidTo, setPaidTo] = useState(() => guamBusinessDate());
   const [firstPage, setFirstPage] = useState<RemittanceEstimateFirstPage | null>(null);
   const showEstimates = center && center.remittance_estimates_enabled !== false &&
@@ -135,10 +146,11 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
     }
     return [...months].filter(([, cents]) => cents !== 0).sort(([a], [b]) => b.localeCompare(a));
   }, [center]);
-  const paidHistory = useMemo(() => (center?.obligations ?? [])
-    .filter((obligation) => obligation.status === 'paid'
-      && (!paidFrom || obligation.pay_date >= paidFrom) && (!paidTo || obligation.pay_date <= paidTo))
-    .sort((a, b) => b.pay_date.localeCompare(a.pay_date) || a.authority.localeCompare(b.authority)), [center, paidFrom, paidTo]);
+  const allPaid = useMemo(() => (center?.obligations ?? []).filter((obligation) => obligation.status === 'paid'), [center]);
+  const paidHistory = useMemo(() => allPaid
+    .filter((obligation) => (!paidFrom || obligation.pay_date >= paidFrom) && (!paidTo || obligation.pay_date <= paidTo))
+    .sort((a, b) => b.pay_date.localeCompare(a.pay_date) || a.authority.localeCompare(b.authority)), [allPaid, paidFrom, paidTo]);
+  const paidElsewhere = allPaid.length - paidHistory.length;
   // The server's totals cover every payroll: what is still owed, and what is
   // prepared but not paid yet. Only the paid figure follows the date range.
   const unpaidOwed = center?.totals.outstanding_amount ?? 0;
@@ -173,7 +185,7 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
   }
 
   if (error) {
-    return <Card className="border-danger-200 bg-danger-50 p-4 sm:p-6"><div className="flex gap-4"><AlertTriangle className="mt-2 h-5 w-5 text-danger-600" /><div><h2 className="font-semibold text-danger-900">Payroll liabilities are unavailable</h2><p className="mt-2 text-sm text-danger-800">{error}</p></div></div></Card>;
+    return <Card className="border-danger-200 bg-danger-50 p-4 sm:p-6"><div className="flex gap-4"><AlertTriangle className="mt-2 h-5 w-5 text-danger-600" /><div><h2 className="font-semibold text-danger-900">Taxes owed couldn’t load</h2><p className="mt-2 text-sm text-danger-800">{error}</p></div></div></Card>;
   }
 
   if (!center) return null;
@@ -200,7 +212,7 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
         <div className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-3">
           <Summary label={unpaidOwed < 0 ? 'Overpaid' : 'Still owed'} detail="All unpaid paydays" value={Math.abs(unpaidOwed)} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
           <Summary label="Prepared, not paid yet" detail="Payments waiting to be issued" value={unpaidPrepared} />
-          <Summary label="Paid in this date range" detail="Fully paid payrolls listed below" value={paidInRange} tone="success" />
+          <Summary label="Paid in this date range" detail="Listed in Paid history below" value={paidInRange} tone="success" />
         </div>
         {unpaidByMonth.length > 0 && <section aria-labelledby="owed-by-payday-month">
           <h2 id="owed-by-payday-month" className="text-sm font-semibold text-neutral-950">Balance by payday month</h2>
@@ -216,7 +228,7 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
         </section>}
         <div className="grid gap-3 text-sm leading-6 text-neutral-700 @min-[48rem]:grid-cols-2">
           <p><span className="font-semibold text-neutral-900">Guam Department of Revenue and Taxation (DRT)</span> gets the Guam income tax withheld from paychecks, paid by check to the Treasurer of Guam.</p>
-          <p><span className="font-semibold text-neutral-900">United States Treasury</span> gets Social Security and Medicare (employee and employer shares), usually paid through EFTPS.</p>
+          <p><span className="font-semibold text-neutral-900">United States Treasury</span> gets Social Security and Medicare (employee and employer shares), usually paid on EFTPS, the federal tax payment website.</p>
         </div>
       </div>
 
@@ -231,7 +243,9 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
         <div className="p-6 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-success-600" /><p className="mt-2 font-semibold text-neutral-900">Nothing unpaid</p><p className="mt-2 text-sm text-neutral-500">{center.obligations.length === 0 ? 'Committed payrolls will appear here automatically.' : 'Every committed payroll’s taxes are paid.'}</p></div>
       ) : (
         <div className="divide-y divide-neutral-200">
-          {unpaidGroups.map(({ authority, obligations }) => {
+          {unpaidGroups.map(({ authority, obligations }, index) => {
+            // One blue button: the first agency that has paydays to prepare together.
+            const isNext = unpaidGroups.findIndex((group) => preparable(group.obligations).length > 1) === index;
             const unreserved = obligations.reduce((sum, item) => sum + Math.max(item.unreserved_amount, 0), 0);
             const outstanding = obligations.reduce((sum, item) => sum + item.outstanding_amount, 0);
             const combinable = preparable(obligations);
@@ -244,7 +258,12 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
                     <AgencyDueDates obligations={obligations} estimateByObligation={estimateByObligation} hasMoreEstimates={activeFirstPage?.pagination.next_page != null} asOf={center.as_of}
                       firm={sentenceStart(firm)} settingsPath={center.remittance_estimates_enabled === false ? estimateSettingsPath : undefined} />
                   </div>
-                  {!readOnly && combinable.length > 1 && <Button type="button" wrap className="lg:shrink-0" onClick={() => onCombine(authority, combinable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
+                  {!readOnly && combinable.length > 1 && <div className="lg:shrink-0 lg:text-right">
+                    <Button type="button" variant={isNext ? 'primary' : 'outline'} wrap className="w-full sm:w-auto" onClick={() => onCombine(authority, combinable)}>
+                      {paydayChoices(combinable).length > 1 ? 'Prepare a month or quarter' : `Prepare combined ${formatCurrency(unreserved)} payment`}
+                    </Button>
+                    <p className="mt-1 text-xs text-neutral-600">You check it first. Nothing is paid until you mark it paid.</p>
+                  </div>}
                 </div>
 
                 <div className="@container mt-4 overflow-hidden rounded-xl border border-neutral-200">
@@ -266,7 +285,7 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
                           {!readOnly && obligation.outstanding_amount > 0 && (recordAction?.(obligation)
                             // Where this client doesn't record payments here, a payment already made is saved and marked paid on Payments.
                             || (!recordingPending && obligation.unreserved_amount > 0 && <AlreadyPaidButton onClick={() => onPrepare([obligation], { paid: true })} />))}
-                          {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared on Payments; mark it paid only after it is actually issued.</p>}
+                          {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared. Mark it paid on Payments once the money has gone out.</p>}
                         </div>
                         <LinkedPayments obligation={obligation} />
                       </div>
@@ -284,7 +303,7 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
         <div className="flex flex-col gap-3 @min-[48rem]:flex-row @min-[48rem]:items-end @min-[48rem]:justify-between">
           <div>
             <h2 className="text-base font-semibold text-neutral-950">Paid history</h2>
-            <p className="mt-1 text-sm text-neutral-600">Fully paid payrolls by payday. The dates narrow only this list; unpaid amounts above and Record payment always include every payroll.</p>
+            <p className="mt-1 text-sm text-neutral-600">Paydays whose tax is fully paid. The dates change only this list. Unpaid amounts always show above.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2 text-sm text-neutral-700"><span>Paid from</span>
@@ -295,8 +314,14 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
             </label>
           </div>
         </div>
+        {paidElsewhere > 0 && (
+          <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-neutral-800" role="status">
+            {paidElsewhere === 1 ? '1 paid tax is outside these dates.' : `${paidElsewhere} paid taxes are outside these dates.`}
+            <Button type="button" size="sm" variant="outline" onClick={() => { setPaidFrom(''); setPaidTo(''); }}>Show all paid taxes</Button>
+          </p>
+        )}
         {paidHistory.length === 0 ? (
-          <p className="mt-4 rounded-xl border border-dashed border-neutral-300 p-4 text-center text-sm text-neutral-500">No fully paid payrolls in these dates.</p>
+          <p className="mt-4 rounded-xl border border-dashed border-neutral-300 p-4 text-center text-sm text-neutral-600">{paidElsewhere > 0 ? 'Nothing paid in these dates.' : 'No taxes are marked paid yet.'}</p>
         ) : (
           <ul className="mt-4 divide-y divide-neutral-100 overflow-hidden rounded-xl border border-neutral-200">
             {paidHistory.map((obligation) => (
@@ -315,7 +340,7 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
 
         </>}
       </RemittanceRecordingPanel>
-      <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
+      <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>If you void a payment, its tax shows as owed again. The voided payment stays in the history.</p></div>
     </Card>
   );
 }
@@ -384,7 +409,7 @@ function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, a
     </p>}
     {undated > 0 && <p className="mt-1 text-sm text-neutral-700">
       {typedDates.length === 0 ? 'No due date entered.' : `No due date entered for ${undated} payday${undated === 1 ? '' : 's'}.`} {firm} staff set it on each payday below.
-      {settingsPath && <> <Link to={settingsPath} className="font-semibold text-primary-700 underline">Set up Remittance estimates in Modules</Link>.</>}
+      {settingsPath && <> <Link to={settingsPath} className="font-semibold text-primary-700 underline">Turn on estimated due dates</Link>.</>}
     </p>}
     {hasDraft && <p className="mt-1 text-sm text-warning-900">
       {draft ? `Draft due date ${formatDate(draft)}. ` : ''}Guam DRT hasn’t confirmed the draft rule yet.
@@ -394,8 +419,12 @@ function AgencyDueDates({ obligations, estimateByObligation, hasMoreEstimates, a
 }
 
 /** What one combined payment covers, before anything is prepared. */
-function CombinedPaymentDialog({ obligations, checking, changed, onClose, onContinue }: {
+function CombinedPaymentDialog({ obligations, choices, choice, onChoose, checking, changed, onClose, onContinue }: {
   obligations: PayrollLiabilityCenterObligation[];
+  /** The months, quarters and everything a payment can cover. One means no choice to make. */
+  choices: ReturnType<typeof paydayChoices>;
+  choice: string;
+  onChoose: (choice: string) => void;
   /** The figures are loading again: nothing continues until they are in. */
   checking: boolean;
   /** The paydays or amounts are not the ones the window opened with. */
@@ -408,12 +437,20 @@ function CombinedPaymentDialog({ obligations, checking, changed, onClose, onCont
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>One payment for {obligations.length} paydays</DialogTitle>
+          <DialogTitle>One payment for {obligations.length} payday{obligations.length === 1 ? '' : 's'}</DialogTitle>
           <DialogDescription>To {obligations[0].authority}. Nothing is saved yet; the next step opens the payment to check.</DialogDescription>
         </DialogHeader>
         {changed && <p role="alert" className="mt-4 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900">
           The taxes owed changed while this was open. These are the new paydays and amounts. Check them before you continue.
         </p>}
+        {choices.length > 1 && <div className="mt-4">
+          <Select label="Pay for" value={choice} onChange={(event) => onChoose(event.target.value)}>
+            {choices.map((item) => <option key={item.value} value={item.value}>{item.label} · {formatCurrency(item.amount)}</option>)}
+          </Select>
+          {choice === ALL_PAYDAYS && spansQuarters(obligations) && <p className="mt-2 text-sm text-warning-900">
+            These paydays are in more than one quarter. Tax offices credit a payment to one quarter, so pay each quarter separately unless they told you otherwise.
+          </p>}
+        </div>}
         <ul aria-label="Paydays covered" className="mt-4 divide-y divide-neutral-200 rounded-xl border border-neutral-200 text-sm">
           {obligations.map((item) => (
             <li key={item.key} className="flex items-baseline justify-between gap-4 px-4 py-3">

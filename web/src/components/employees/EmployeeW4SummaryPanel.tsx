@@ -229,7 +229,7 @@ export function EmployeeW4SummaryPanel({
               <Badge variant="outline">Read-only</Badge>
             </div>
             <p className="mt-2 text-sm leading-6 text-neutral-600">
-              Evidence summary of effective-dated Form W-4 elections on file. Payroll selects the election effective on each pay date; this summary does not alter withholding calculation.
+              The W-4s on file for this person. Each paycheck uses the one in effect on its pay date.
             </p>
           </div>
           {summary?.applicable && (
@@ -539,7 +539,6 @@ export function EmployeeW4SummaryPanel({
                   <h4 className="text-sm font-semibold text-neutral-950">
                     Election history ({summary.elections.length})
                   </h4>
-                  <p className="text-xs text-neutral-500">Append-only effective-dated record</p>
                 </div>
 
                 {summary.elections.length === 0 ? (
@@ -595,7 +594,6 @@ export function EmployeeW4SummaryPanel({
                         <TableHeader>
                           <TableRow>
                             <TableHead>Effective date</TableHead>
-                            <TableHead>Status</TableHead>
                             <TableHead>Form & filing</TableHead>
                             <TableHead>Adjustments</TableHead>
                             <TableHead>Entered / approved</TableHead>
@@ -612,9 +610,7 @@ export function EmployeeW4SummaryPanel({
                                   <span className="mt-0.5 block text-xs font-normal text-neutral-500">
                                     Signed {election.w4_signed_on ? formatDate(election.w4_signed_on) : '—'}
                                   </span>
-                                </TableCell>
-                                <TableCell>
-                                  <Badge variant={badge.variant}>{badge.label}</Badge>
+                                  <span className="mt-1 block"><Badge variant={badge.variant}>{badge.label}</Badge></span>
                                   {election.exempt_claim.claimed && (
                                     <span className="mt-1 block text-xs font-semibold text-amber-900">
                                       Exempt ({election.exempt_claim.exempt_year})

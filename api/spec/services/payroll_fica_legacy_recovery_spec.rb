@@ -303,7 +303,7 @@ RSpec.describe PayrollFicaLegacyRecovery do
     lifecycle = PayPeriodLifecycleService.new(pay_period: pending.pay_period, actor: actor)
     lifecycle.approve!
     item.update_columns(gross_pay: 1001)
-    expect { lifecycle.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Roll Back Approval/)
+    expect { lifecycle.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Roll back approval/)
     expect { calculate(employee, 75, status: "draft") }.to raise_error(EmployeeYearFicaContext::UnreconciledLedgerError, /reconciliation/)
     expect(service.inventory[:counts][:held]).to eq(1)
   end
@@ -315,7 +315,7 @@ RSpec.describe PayrollFicaLegacyRecovery do
     lifecycle = PayPeriodLifecycleService.new(pay_period: pending.pay_period, actor: actor)
     lifecycle.approve!
     item.update_columns(tax_rule_snapshot: { tax_year: 2024, social_security_rate: "0.061" })
-    expect { lifecycle.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Roll Back Approval/)
+    expect { lifecycle.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Roll back approval/)
     expect { calculate(employee, 75, status: "draft") }.to raise_error(EmployeeYearFicaContext::UnreconciledLedgerError, /reconciliation/)
   end
 

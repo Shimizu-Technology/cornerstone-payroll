@@ -286,7 +286,7 @@ test.describe('Synthetic payroll refresh and unpaid correction', () => {
     await openPayrollActions(page);
     await page.getByRole('button', { name: 'Refresh current setup', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Refresh current setup', exact: true });
-    await dialog.getByRole('checkbox', { name: 'Include recurring employee setup', exact: true }).check();
+    await dialog.getByRole('checkbox', { name: 'Include everyone’s usual deductions and extras', exact: true }).check();
     await dialog.getByRole('button', { name: 'Refresh and recalculate', exact: true }).click();
     await expect.poll(async () => (await period(fixture.approved_refresh.period_id)).status, { timeout: 30_000 }).toBe('calculated');
     const refreshed = await period(fixture.approved_refresh.period_id);

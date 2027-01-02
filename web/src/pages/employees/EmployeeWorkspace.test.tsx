@@ -252,7 +252,7 @@ describe('EmployeeWorkspace imported setup certification', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText(/Cornerstone prepares an earnings stub; the bank transfer is handled and confirmed outside the app/)).toBeTruthy();
+    expect(await screen.findByText(/A pay stub is prepared here. The bank transfer is sent and confirmed outside the app/)).toBeTruthy();
     expect(screen.getAllByText('Direct deposit').length).toBeGreaterThan(0);
   });
 
@@ -304,7 +304,7 @@ describe('EmployeeWorkspace imported setup certification', () => {
       </MemoryRouter>,
     );
 
-    await screen.findByText('Employment context');
+    await screen.findByText('Job details');
     expect(screen.queryByRole('region', { name: 'Documents needed for payroll' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Documents' })).toBeTruthy();
   });

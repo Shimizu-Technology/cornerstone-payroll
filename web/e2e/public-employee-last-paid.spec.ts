@@ -124,7 +124,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
 
         await page.getByRole('button', { name: 'Teo Example' }).locator('visible=true').click();
         if (login === 'staff') {
-          const terminate = page.getByRole('button', { name: 'Terminate Employee' });
+          const terminate = page.getByRole('button', { name: 'Terminate employee' });
           await expect(terminate).toBeInViewport();
           // Still in view once the sections above have loaded, between the pinned header and the Save bar.
           await page.waitForLoadState('networkidle');

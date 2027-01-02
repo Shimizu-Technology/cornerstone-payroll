@@ -194,8 +194,8 @@ for (const viewport of VIEWPORTS) {
     test('pay period dialogs', async ({ page }) => {
       await page.goto('/companies/1/pay-runs');
       await expect(page.getByRole('heading', { level: 1, name: 'Pay periods' })).toBeVisible();
-      const create = await openDialog(page, page.getByRole('button', { name: 'New Pay Period' }), 'New Pay Period');
-      await expectNoSidewaysScroll(page, 'New Pay Period');
+      const create = await openDialog(page, page.getByRole('button', { name: 'New pay period' }), 'New pay period');
+      await expectNoSidewaysScroll(page, 'New pay period');
       await create.getByRole('button', { name: 'Cancel' }).click();
       await expect(create).toBeHidden();
 

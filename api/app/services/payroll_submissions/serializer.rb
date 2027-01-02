@@ -22,7 +22,7 @@ module PayrollSubmissions
       end
       ActiveRecord::Associations::Preloader.new(records: entries.filter_map(&:record),
         associations: [ :submissions, :status_events, :read_receipts, :file_requests ]).call
-      entries.map { |entry| summary(entry) }
+      entries.map { |entry| @staff ? summary(entry).merge(raises_waiting(entry)) : summary(entry) }
     end
 
     def summary(entry)
@@ -180,6 +180,20 @@ module PayrollSubmissions
     end
 
     private
+
+    # Raises on the client's latest files that staff still have to decide, so
+    # other staff pages can point to them. A finished payroll has none to do.
+    def raises_waiting(entry)
+      record = entry.record
+      rows = Array(record&.current_submission&.change_rows)
+      return {} unless rows.any? { |row| row["kind"] == "wage_change" }
+
+      run = @catalog.live_pay_period(entry)
+      return {} if run ? run.client_finished? : record.status == "paid"
+
+      count = Raises.new(period: record).waiting.size
+      count.positive? ? { raises_waiting: count } : {}
+    end
 
     # Entries the client said they'd send later, until they send them or staff
     # settle them on the payroll. Nothing to add up unless one was marked.

@@ -175,7 +175,7 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
             {actions.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {actions.map((action) => (
-                  <Button key={action} type="button" variant={action === 'invite' || action === 'resend' ? 'primary' : 'outline'} onClick={() => { setFeedback(''); setOperation(action); }}>
+                  <Button key={action} type="button" variant="outline" onClick={() => { setFeedback(''); setOperation(action); }}>
                     {operations[action].label}
                   </Button>
                 ))}

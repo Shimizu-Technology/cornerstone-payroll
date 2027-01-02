@@ -79,7 +79,7 @@ test('assigned accountant enters manual hours, commits an existing check and lin
   });
   await expect(printDialog.getByText('Saved for printing', { exact: true }).first()).toBeVisible();
   await printDialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Record Issued', exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Record issued', exact: true }).first()).toBeVisible();
 
   const reconciliation = page.getByLabel('Manual time tracking payroll reconciliation');
   await expect(reconciliation.getByLabel('Exact time tracking time entry')).toBeVisible();
@@ -118,7 +118,7 @@ test('assigned accountant enters manual hours, commits an existing check and lin
   } finally { await mobile.close(); }
 
   // This is synthetic evidence. Real check handoff remains an operator attestation.
-  await page.getByRole('button', { name: 'Record Issued', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Record issued', exact: true }).first().click();
   const delivery = page.getByRole('dialog');
   await delivery.getByLabel('Issue date').fill(policy.delivery_date);
   await delivery.getByLabel('Reference (optional)').fill('Synthetic certification handoff');
@@ -126,7 +126,7 @@ test('assigned accountant enters manual hours, commits an existing check and lin
   // A check dated in one year and handed out in the next asks to confirm the year.
   const yearConfirmation = delivery.getByRole('checkbox', { name: 'Confirm the issue year' });
   if (await yearConfirmation.count()) await yearConfirmation.check();
-  await delivery.getByRole('button', { name: 'Record Issued', exact: true }).click();
+  await delivery.getByRole('button', { name: 'Record issued', exact: true }).click();
   await expect(delivery).toHaveCount(0);
   // Test queues do not run a hosted worker: exercise the operator's durable retry.
   await reconciliation.getByRole('button', { name: `Retry sync for entry ${aire.manual_browser_entry_id}`, exact: true }).click();

@@ -183,7 +183,7 @@ Open the PDF before sending it. Check the first and last checks, a few stubs and
 
 A download doesn't number checks, record printing or change the run. Each download is recorded with who downloaded it and which revision. If the run changes after you download, the card says **The last preview was revision N; download a new one.** Also download a new preview after changing an employee's name or address, or the check settings. Those change the PDF without creating a new revision.
 
-If MoSa asks for changes: **More payroll actions** → **Roll Back Approval**, fix the entries, **Recalculate**, **Approve**, then download a new preview.
+If MoSa asks for changes: **More payroll actions** → **Roll back approval**, fix the entries, **Recalculate**, **Approve**, then download a new preview.
 
 ## 6. Client approval in the portal (only when turned on)
 
@@ -248,11 +248,11 @@ Every change is recorded in the employee's status history and the audit log.
 | **Name is inactive in Cornerstone.** or **Name is terminated in Cornerstone.** (unmatched row) | The row belongs to an inactive or terminated worker. | Choose **Reactivate Name**. The import matches again by itself. For a terminated worker, a manager or admin does this. |
 | **Revel hours would replace hours entered by hand for …** | Hours saved by hand differ from the new Revel hours. | Tick **Replace the hand-entered hours with the Revel hours above.**, or fix the source. |
 | **Set up the named installment loan for Name in Employee Loans before importing this amount.** | The workbook has an installment payment with no matching loan. | Set up the loan in **Employee Loans**, then preview the import again. |
-| **Unapprove this pay run before applying an import** | You're importing into an approved run. | **Roll Back Approval**, then apply. |
+| **Unapprove this pay run before applying an import** | You're importing into an approved run. | **Roll back approval**, then apply. |
 | **Resolve expected entries before approval or commit: …** | A required entry is empty, or a usual employee has no pay. | Fill or answer each item in **Expected entries**. |
 | **Resolve ineligible workers before approval or commit: …** | Someone on the run is inactive or terminated for these dates. | Remove them from the run, or reactivate them. |
 | **Enter Pay this period and recalculate payroll for … before approval or commit.** | A variable-salary owner has no period pay. | Enter the amount (Expected entries or the worksheet), then recalculate. |
-| **Recalculate — another payroll for this employee changed their year-to-date. …** | Another run changed this employee's year-to-date after you calculated. | **Roll Back Approval** if approved, recalculate, review, approve. |
+| **Recalculate — another payroll for this employee changed their year-to-date. …** | Another run changed this employee's year-to-date after you calculated. | **Roll back approval** if approved, recalculate, review, approve. |
 | **Recalculate — this payroll lacks annual context verification. …** | The run was calculated before annual FICA checks existed. | Same as above. |
 | **Payroll source revision changed after calculation. …** | Files changed after you calculated. | Apply the current import, then recalculate. |
 | **Review the pending portal revision: import it or record a source disposition before approval or commit.** | The client sent a new portal revision. | Open it from **Pay Period Files** and import it, or record why it's set aside. |

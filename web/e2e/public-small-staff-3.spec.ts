@@ -217,7 +217,9 @@ for (const viewport of VIEWPORTS) {
         return false;
       });
       await page.goto('/companies/1/pay-runs/2/checks');
-      const release = page.getByRole('button', { name: 'Release check number' }).filter({ visible: true }).first();
+      const more = page.getByRole('button', { name: /^More for check #2001/ }).filter({ visible: true });
+      const release = page.getByRole('menuitem', { name: 'Release check number' });
+      await more.click();
       await release.click();
       const dialog = page.getByRole('dialog', { name: 'Release check number #2001?' });
       await expect(dialog.getByText(/There’s no print history/)).toBeVisible();
@@ -226,8 +228,10 @@ for (const viewport of VIEWPORTS) {
       await expect(dialog.getByText(changed)).toBeVisible();
       await dialog.getByRole('button', { name: 'Cancel' }).click();
       await expect(dialog).toBeHidden();
-      await expect(release).toHaveCount(0);
       await expect(page.locator('[data-check-row="30"]:visible')).toBeFocused();
+      await expect(page.locator('[data-check-row="30"]:visible')).toContainText('The check was marked printed or issued.');
+      await more.click();
+      await expect(release).toHaveCount(0);
     });
 
     test('Paychecks names the Payroll tab search that hides its checks', async ({ page }) => {

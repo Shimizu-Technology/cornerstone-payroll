@@ -198,12 +198,12 @@ for (const viewport of VIEWPORTS) {
     test('a one-day bonus run is accepted, and its page says what comes next', async ({ page }) => {
       await fixture(page);
       await page.goto('/companies/1/pay-runs?new_regular=2026-12-24_2026-12-24_2026-12-24');
-      const form = page.getByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
+      const form = page.getByRole('dialog', { name: /New pay period|New bonus payday/ });
       await expect(form).toBeVisible();
       await form.getByLabel('Run purpose').selectOption('bonus');
       if (after) {
-        await expect(form.getByLabel('Start Date')).toHaveCount(0);
-        await expect(form.getByLabel('End Date')).toHaveCount(0);
+        await expect(form.getByLabel('Start date')).toHaveCount(0);
+        await expect(form.getByLabel('End date')).toHaveCount(0);
         await expect(form.getByLabel('Bonus payday')).toHaveValue('');
         await form.getByLabel('Bonus payday').fill('2026-12-24');
         await expect(form.getByText(/one day/)).toBeVisible();

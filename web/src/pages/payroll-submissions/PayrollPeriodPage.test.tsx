@@ -346,9 +346,25 @@ it('orders the six staff sections and hides the single-revision picker', async (
   renderAt('staff');
   await screen.findByRole('heading', { name: 'Status' });
   expect(screen.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual([
-    'Status', 'What the client sent', 'Next step', 'Payroll preview review', 'Messages', 'History',
+    'Status', 'What the client sent', 'Next step', 'Payroll preview', 'Messages', 'History',
   ]);
   expect(screen.queryByLabelText('Client’s revision')).toBeNull();
+});
+
+it('names the firm the client works with and counts raises once, where they are decided', async () => {
+  const withRaises = { ...revision(2, true), changes: [
+    { kind: 'wage_change', label: 'Pay change', employee_name: 'Avery Sample', new_wage: '18.00' },
+    { kind: 'wage_change', label: 'Pay change', employee_name: 'Blake Sample', new_wage: '19.00' },
+    { kind: 'other', label: 'Something else', note: 'New address for Cam' },
+  ] as SubmissionRevision['changes'] };
+  mocks.get.mockResolvedValue({ data: period({ pay_period_id: 12, raises_waiting: 2, submissions: [withRaises] }) });
+  renderAt('staff');
+  const sent = within(await screen.findByRole('region', { name: 'What the client sent' }));
+  expect(sent.getByText('2 raises:')).toBeTruthy();
+  expect(sent.getByRole('link', { name: 'Next step' }).getAttribute('href')).toBe('#next-step');
+  expect(sent.queryByText(/Avery Sample/)).toBeNull();
+  expect(sent.getByText(/New address for Cam/)).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/Cornerstone/);
 });
 
 it('warns staff, and only staff, when the linked pay run is voided or ambiguous', async () => {
@@ -361,11 +377,11 @@ it('warns staff, and only staff, when the linked pay run is voided or ambiguous'
   expect(within(screen.getByRole('region', { name: 'Next step' })).getByRole('alert').textContent).toBe(warning);
   expect(screen.queryByRole('button', { name: /^Start the/ })).toBeNull();
   cleanup();
-  // With a run linked, the warning stays in the preview review section.
+  // With a run linked, the warning stays in the preview section.
   mocks.get.mockResolvedValue({ data: period({ pay_period_id: 12, pay_period_link_error: warning }) });
   renderAt('staff');
   expect((await screen.findByRole('alert')).textContent).toBe(warning);
-  expect(within(screen.getByRole('region', { name: 'Payroll preview review' })).getByRole('alert').textContent).toBe(warning);
+  expect(within(screen.getByRole('region', { name: 'Payroll preview' })).getByRole('alert').textContent).toBe(warning);
   cleanup();
   renderAt('client');
   await screen.findByRole('heading', { name: 'Payroll Nov 2 – 15, 2026' });

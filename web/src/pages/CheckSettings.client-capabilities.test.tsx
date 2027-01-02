@@ -39,7 +39,7 @@ describe('selected client check controls', () => {
     const user = userEvent.setup();
     mocks.next.mockResolvedValue({ check_settings: { ...settings, next_check_number: 709 } });
     render(<MemoryRouter initialEntries={['/check-settings?company_id=1&suggested_next=708']}><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     expect(number.value).toBe('708');
     expect(mocks.next).not.toHaveBeenCalled();
     await user.clear(number);
@@ -48,7 +48,7 @@ describe('selected client check controls', () => {
     await screen.findByText('Saved this client’s check settings. Pick or add a printer to keep its alignment too.');
     expect(number.value).toBe('709');
     expect(mocks.next).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
     expect(mocks.next).not.toHaveBeenCalled();
     await answerNextNumber(user);
     expect(mocks.next).toHaveBeenCalledWith(709, 1001);
@@ -60,7 +60,7 @@ describe('selected client check controls', () => {
     mocks.select.mockResolvedValue({});
     mocks.get.mockResolvedValueOnce({ check_settings: settings }).mockResolvedValue({ check_settings: { ...settings, active_printer_profile_id: 9, active_printer_profile_name: profile.name } });
     render(<MemoryRouter initialEntries={['/check-settings?company_id=1&suggested_next=708']}><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await user.clear(number);
     await user.type(number, '712');
     await user.click(screen.getByRole('button', { name: 'Use this printer' }));
@@ -79,7 +79,7 @@ describe('selected client check controls', () => {
       </>;
     }
     render(<MemoryRouter initialEntries={['/check-settings?company_id=1&suggested_next=708']}><CheckSettingsPage /><Navigation /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     expect(number.value).toBe('708');
     const bank = screen.getByLabelText(BANK_LABEL) as HTMLInputElement;
     await user.clear(bank);
@@ -95,7 +95,7 @@ describe('selected client check controls', () => {
   });
   it('ignores a check suggestion addressed to another client', async () => {
     render(<MemoryRouter initialEntries={['/check-settings?company_id=2&suggested_next=708']}><CheckSettingsPage /></MemoryRouter>);
-    expect((await screen.findByLabelText('Next Check Number') as HTMLInputElement).value).toBe('1001');
+    expect((await screen.findByLabelText('Next check number') as HTMLInputElement).value).toBe('1001');
   });
 
   it('allows a delegated accountant to save client check settings without granting printer-library management', async () => {
@@ -112,7 +112,7 @@ describe('selected client check controls', () => {
     mocks.id = 2;
     view.rerender(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
     expect(screen.queryByRole('button', { name: 'Save this client’s check settings' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Update Next Number' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update next number' })).toBeNull();
     mocks.company = { id: 2 } as CompanyListItem;
     view.rerender(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
     expect(screen.queryByRole('button', { name: 'Save this client’s check settings' })).toBeNull();
@@ -127,7 +127,7 @@ describe('selected client check controls', () => {
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
     await screen.findByRole('button', { name: 'Save as a new printer' });
     expect(screen.queryByRole('button', { name: 'Save this client’s check settings' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Update Next Number' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update next number' })).toBeNull();
   });
   it('names the two buttons for saving another copy', async () => {
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
@@ -140,7 +140,7 @@ describe('selected client check controls', () => {
     const open = (await screen.findByText(/Open the pay run and go to its/)).closest('li')!;
     expect(open.textContent).toBe('Open the pay run and go to its Paychecks tab.');
     const issued = screen.getByText(/After each check is handed over/).closest('li')!;
-    expect(issued.textContent).toBe('After each check is handed over, choose Record Issued for it on the pay run\'s Paychecks tab.');
+    expect(issued.textContent).toBe('After each check is handed over, choose Record issued for it on the pay run\'s Paychecks tab.');
     expect(document.body.textContent).not.toMatch(/Checks tab|Checks section/);
   });
 
@@ -299,7 +299,7 @@ describe('setting the next check number', () => {
 
   it('explains that it can move forward or be set back down, above every used number', async () => {
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    await screen.findByLabelText('Next Check Number');
+    await screen.findByLabelText('Next check number');
     expect(screen.getByText(/You can move it forward, or set it back down if it was moved too far by mistake\./).textContent)
       .toContain('It must stay higher than every check number this client has already issued, used, voided, or retired.');
   });
@@ -310,11 +310,11 @@ describe('setting the next check number', () => {
     mocks.get.mockResolvedValue({ check_settings: raised });
     mocks.next.mockResolvedValue({ check_settings: { ...settings, next_check_number: 1041 }, next_check_number_before: 5005, next_check_number_after: 1041 });
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await vi.waitFor(() => expect(number.value).toBe('5005'));
     await user.clear(number);
     await user.type(number, '1041');
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
 
     expect(await answerNextNumber(user)).toContain('Set the next check number back down from 5005 to 1041? Future checks will start at 1041.');
     // The app's own dialog, never the browser's.
@@ -332,12 +332,12 @@ describe('setting the next check number', () => {
       highest_used_check_number: '3000', highest_blocked_check_number: '3001', highest_used_description: null, highest_used_link: null, last_change: null,
     } } });
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await vi.waitFor(() => expect(number.value).toBe('5005'));
     for (const tooLow of ['3001', '1041']) {
       await user.clear(number);
       await user.type(number, tooLow);
-      await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+      await user.click(screen.getByRole('button', { name: 'Update next number' }));
       expect((await screen.findByRole('alert')).textContent)
         .toBe('Next check number must be higher than the highest issued, used, or retired check number (3001). Enter 3002 or higher.');
       // No confirmation is asked, and nothing is sent.
@@ -349,7 +349,7 @@ describe('setting the next check number', () => {
     // Just above it, the confirmation asks as before.
     await user.clear(number);
     await user.type(number, '3002');
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
     expect(await screen.findByRole('dialog', { name: 'Change the next check number?' })).toBeTruthy();
   });
 
@@ -358,11 +358,11 @@ describe('setting the next check number', () => {
     mocks.get.mockResolvedValue({ check_settings: raised });
     mocks.next.mockRejectedValue(new Error('Next check number must be higher than the highest issued, used, or retired check number (3001). Enter 3002 or higher.'));
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await vi.waitFor(() => expect(number.value).toBe('5005'));
     await user.clear(number);
     await user.type(number, '1041');
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
     await answerNextNumber(user);
 
     expect((await screen.findByRole('alert')).textContent)
@@ -374,10 +374,10 @@ describe('setting the next check number', () => {
     const user = userEvent.setup();
     mocks.next.mockResolvedValue({ check_settings: { ...settings, next_check_number: 1050 }, next_check_number_before: 1001, next_check_number_after: 1050 });
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await user.clear(number);
     await user.type(number, '1050');
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
     expect(await answerNextNumber(user)).toContain('Set the next check number to 1050? Future checks will start at 1050.');
     expect(await screen.findByText('Next check number changed from 1001 to 1050.')).toBeTruthy();
   });
@@ -393,11 +393,11 @@ describe('setting the next check number', () => {
   ])('keeps %j exactly as typed and says what is wrong, without saving', async (typed, message) => {
     const user = userEvent.setup();
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await vi.waitFor(() => expect(number.value).toBe('1001'));
     await user.clear(number);
     if (typed) await user.type(number, typed);
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
 
     expect((await screen.findByRole('alert')).textContent).toBe(message);
     expect(number.value).toBe(typed);
@@ -413,11 +413,11 @@ describe('setting the next check number', () => {
       status: 409, data: { code: 'next_check_number_changed', error: message, current_next_check_number: 1200 },
     }));
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await vi.waitFor(() => expect(number.value).toBe('1001'));
     await user.clear(number);
     await user.type(number, '1100');
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
     await answerNextNumber(user);
 
     expect((await screen.findByRole('alert')).textContent).toBe(message);
@@ -426,22 +426,22 @@ describe('setting the next check number', () => {
     expect(number.value).toBe('1100');
 
     // The next try starts from the number now saved, and says it moves it down. Cancel saves nothing.
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
     expect(await answerNextNumber(user, 'cancel')).toContain('Set the next check number back down from 1200 to 1100? Future checks will start at 1100.');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(mocks.next).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Update Next Number' })));
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Update next number' })));
   });
 
   it('sends one change when Set to is pressed twice before the dialog closes', async () => {
     const user = userEvent.setup();
     mocks.next.mockResolvedValue({ check_settings: { ...settings, next_check_number: 1070 }, next_check_number_before: 1001, next_check_number_after: 1070 });
     render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await vi.waitFor(() => expect(number.value).toBe('1001'));
     await user.clear(number);
     await user.type(number, '1070');
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
     const set = within(await screen.findByRole('dialog', { name: 'Change the next check number?' })).getByRole('button', { name: 'Set to 1070' });
     act(() => { set.click(); set.click(); });
     expect(await screen.findByText('Next check number changed from 1001 to 1070.')).toBeTruthy();
@@ -451,11 +451,11 @@ describe('setting the next check number', () => {
   it('closes the confirmation, saving nothing, when access to the client ends while it is open', async () => {
     const user = userEvent.setup();
     const view = render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    const number = await screen.findByLabelText('Next check number') as HTMLInputElement;
     await vi.waitFor(() => expect(number.value).toBe('1001'));
     await user.clear(number);
     await user.type(number, '1060');
-    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    await user.click(screen.getByRole('button', { name: 'Update next number' }));
     await screen.findByRole('dialog', { name: 'Change the next check number?' });
     mocks.company = { id: 1 } as CompanyListItem;
     view.rerender(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
@@ -463,7 +463,7 @@ describe('setting the next check number', () => {
     // Access coming back doesn't bring the old question back.
     mocks.company = { id: 1, client_capabilities: ['manage_client_check_settings'] } as CompanyListItem;
     view.rerender(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
-    await screen.findByRole('button', { name: 'Update Next Number' });
+    await screen.findByRole('button', { name: 'Update next number' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(mocks.next).not.toHaveBeenCalled();
   });

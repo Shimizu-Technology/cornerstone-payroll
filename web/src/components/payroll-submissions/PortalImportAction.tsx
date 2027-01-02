@@ -4,6 +4,7 @@ import { useFeedback } from '@/components/ui/action-feedback';
 import { Button, ButtonLink } from '@/components/ui/button';
 import { ClientRaises } from '@/components/payroll-submissions/ClientRaises';
 import { ImportModal } from '@/components/import/ImportModal';
+import { TipsAlreadyPaidQuestion } from '@/components/import/TipsAlreadyPaidQuestion';
 import { useOptionalWorkerStatusAccess } from '@/hooks/useSelectedCompanyCapability';
 import { useReportUnsaved } from '@/hooks/useReportUnsaved';
 import { ApiError, payPeriodsApi, type ImportPreviewResponse } from '@/services/api';
@@ -164,7 +165,7 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
   return <div className="space-y-4">{raises}<section aria-label="Portal import" className="space-y-3">
     <h3 className="font-semibold">Review the client’s payroll files</h3>
     {applied && <Button variant="ghost" onClick={() => setReviewFiles(false)}>Back to import summary</Button>}
-    <p className="text-sm text-neutral-700">Each set of files the client sent is listed by when it was sent. The import version is separate: it counts the sets of files loaded into import review.</p>
+    <p className="text-sm text-neutral-700">This opens the client’s files so you can check them. Nothing goes into the payroll until you apply it there.</p>
     {period.submissions.length > 1 && <label className="block text-sm">Files the client sent<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); }}>
       {period.submissions.map(row => <option key={row.id} value={row.id}>Sent {sentLabel(row.submitted_at)}{row.current ? ' (latest)' : ' (older, replaced by newer files)'}</option>)}
     </select></label>}
@@ -177,17 +178,17 @@ export function PortalImportAction({ period, companyId, onApplied, onStarted, on
     </div>}
     {resolve && <label className="block text-sm">Why aren’t the latest files being used?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={dispositionReason} onChange={e => setDispositionReason(e.target.value)} /></label>}
     {period.intake_descriptor?.key === 'cornerstone_workbook'
-      ? <p className="text-sm text-neutral-700">Tips: {tipsPaid ? 'already paid out (reported, not added to checks)' : 'paid in this paycheck'}, from the client’s setting. Change it in How this client runs.</p>
-      : <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={tipsPaid} onChange={e => setTipsPaid(e.target.checked)} />Imported tips were already paid out</label>}
+      ? <p className="text-sm text-neutral-700">Tips: {tipsPaid ? 'staff already have them, so they’re taxed but not paid again on the check' : 'paid on the check'}. This is the client’s setting. Change it in How this client runs.</p>
+      : <TipsAlreadyPaidQuestion name={`tips-paid-${selected.id}`} value={tipsPaid} onChange={setTipsPaid} disabled={busy} perPerson />}
     {replacement && <div className="space-y-2 rounded-lg border border-warning-200 p-3">
-      <p className="text-sm">Files from this period are already in import review{replacement.package_revision ? ` (import version ${replacement.package_revision})` : ''}. Choose “Use corrected files” to replace them with these files.</p>
+      <p className="text-sm">Other files for this period are already being reviewed. Choose “Use corrected files” to replace them with these files.</p>
       <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />Use corrected files</label>
       {replace && <label className="block text-sm">What changed?<textarea className="mt-1 block w-full rounded-md border border-neutral-300 p-2" value={replaceReason} onChange={e => setReplaceReason(e.target.value)} /></label>}
     </div>}
     {raisesWaiting > 0 && <p className="text-sm text-neutral-700">You can look through the files now. The import itself waits until {raisesWaiting === 1 ? 'the raise above is' : `all ${raisesWaiting} raises above are`} approved or declined.</p>}
     <div className="flex flex-col gap-2 sm:flex-row">
-      <Button disabled={busy || (!selected.current && !supersededReason.trim()) || (replace && !replaceReason.trim())} onClick={() => void open()}>{busy ? 'Opening…' : replace ? 'Use corrected files' : 'Use the client’s files'}</Button>
-      <Button variant="outline" disabled={busy} onClick={() => setResolve(!resolve)}>Don’t use this submission — record why</Button>
+      <Button variant={raisesWaiting > 0 || period.allowed_actions?.includes('acknowledge') ? 'outline' : 'primary'} disabled={busy || (!selected.current && !supersededReason.trim()) || (replace && !replaceReason.trim())} onClick={() => void open()}>{busy ? 'Opening…' : replace ? 'Use corrected files' : 'Use the client’s files'}</Button>
+      <Button variant="outline" disabled={busy} onClick={() => setResolve(!resolve)}>Don’t use these files</Button>
     </div>
     {resolve && <Button variant="outline" disabled={busy || !dispositionReason.trim()} onClick={() => void disposition()}>Save: don’t use the latest files</Button>}
     {preview && <ImportModal key={`${preview.import_id}-${preview.portal_source?.selection_id}`} open initialPreview={preview} payPeriodId={runId} companyId={companyId} onOpenChange={open => { if (!open) { setPreview(null); onReviewClosed?.(); } }} onImportComplete={importSaved} canReactivateWorkers={workerStatusAccess.canReactivate} canRehireWorkers={workerStatusAccess.canRehire} />}
