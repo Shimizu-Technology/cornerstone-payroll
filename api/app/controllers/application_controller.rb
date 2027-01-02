@@ -214,7 +214,7 @@ class ApplicationController < ActionController::API
   end
 
   def current_company_id
-    return Current.view_as_grant.company_id if Current.view_as_grant
+    return Current.pinned_company_id if Current.pinned_company_id
 
     @current_company_id ||= resolve_company_id
   end

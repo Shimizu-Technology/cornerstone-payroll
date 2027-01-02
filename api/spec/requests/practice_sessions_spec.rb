@@ -219,8 +219,14 @@ RSpec.describe "Practice as sessions", type: :request do
     end
 
     it "runs out after 8 hours, and the database won't hold a longer one" do
-      travel(8.hours - 1.minute) { client_home(pass); expect(response).to have_http_status(:ok), response.body }
-      travel(8.hours + 1.second) { client_home(pass); expect_practice_over }
+      # The database's clock decides, not this server's.
+      travel(9.hours) { client_home(pass); expect(response).to have_http_status(:ok), response.body }
+      session.update_columns(created_at: session.created_at - 8.hours + 1.minute, expires_at: session.expires_at - 8.hours + 1.minute)
+      client_home(pass)
+      expect(response).to have_http_status(:ok), response.body
+      session.update_columns(created_at: session.created_at - 61.seconds, expires_at: session.expires_at - 61.seconds)
+      client_home(pass)
+      expect_practice_over
       expect { ActiveRecord::Base.transaction(requires_new: true) { session.update_columns(expires_at: session.created_at + 9.hours) } }
         .to raise_error(ActiveRecord::StatementInvalid, /practice_sessions_max_lifetime/)
     end
@@ -240,12 +246,94 @@ RSpec.describe "Practice as sessions", type: :request do
       end
     end
 
-    it "never answers for another company" do
-      client_home(pass, company: real_company)
-      expect(response.status).to be_in([ 403, 404 ]), response.body
-      expect(response.body).not_to include(real_company.name)
-      get "/api/v1/companies", headers: as_manager(pass, company: real_company)
-      expect(response.body).not_to include(real_company.name)
+    it "is over for a read or a write that names another company or organization" do
+      elsewhere = create(:organization, name: "Example Other Firm")
+      wrong = [ { "X-Company-Id" => real_company.id.to_s }, { "X-Company-Id" => "" }, { "X-Company-Id" => "#{demo.id},#{real_company.id}" },
+        { "X-Organization-Id" => elsewhere.id.to_s } ]
+      wrong.each do |headers|
+        headers = as_manager(pass).merge(headers)
+        %w[client/dashboard_summary companies auth/me notification_settings auth/practice_session].each do |path|
+          get "/api/v1/#{path}", headers: headers
+          expect_practice_over
+        end
+        expect { post "/api/v1/client/departments", params: { department: { name: "Bakery" } }, headers: headers, as: :json }
+          .not_to change(Department, :count)
+        expect_practice_over
+        expect { patch "/api/v1/notification_settings", params: { preferences: { documents: "off" } }, headers: headers, as: :json }
+          .not_to change(PortalNotificationPreference, :count)
+        expect_practice_over
+      end
+      client_home(pass.dup, company: demo)
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/client/dashboard_summary", headers: as_manager(pass).merge("X-Organization-Id" => organization.id.to_s)
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    context "when the person is given another company just after the pass is checked" do
+      let!(:other) { create_live_demo_company(organization: organization, name: "Harbor Finch Annex", fixture_key: "practice-annex", subdomain_slug: "practice-annex") }
+
+      # Moved home as well, so a request that isn't pinned would prefer it.
+      before do
+        allow(PracticeSession).to receive(:admit).and_wrap_original do |admit, *args, **options|
+          CompanyAssignment.where(user: manager, company: other).destroy_all
+          User.where(id: manager.id).update_all(company_id: demo.id)
+          admit.call(*args, **options).tap do
+            CompanyAssignment.create!(user: User.find(manager.id), company: other)
+            User.where(id: manager.id).update_all(company_id: other.id)
+          end
+        end
+      end
+
+      it "still answers reads for the session's company only" do
+        client_home(pass, company: nil)
+        expect(response).to have_http_status(:ok), response.body
+        # Without a pass, the login now reaches both, and starts at the other.
+        expect(User.find(manager.id).accessible_company_ids).to contain_exactly(demo.id, other.id)
+
+        get "/api/v1/companies", headers: as_manager(pass, company: nil)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).to include("can_switch_company" => false, "current_company_id" => demo.id)
+        expect(response.parsed_body["companies"].pluck("id")).to eq([ demo.id ])
+
+        get "/api/v1/auth/me", headers: as_manager(pass, company: nil)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["user"]).to include("company_id" => demo.id, "company_name" => demo.name,
+          "home_company_id" => demo.id, "assigned_company_ids" => [ demo.id ])
+        expect(response.parsed_body.dig("user", "company_capabilities").keys).to eq([ demo.id.to_s ])
+        expect(response.body).not_to include("Annex")
+      end
+
+      it "still writes to the session's company only, and refuses the other by name" do
+        post "/api/v1/client/departments", params: { department: { name: "Bakery" } }, headers: as_manager(pass, company: nil), as: :json
+        expect(response).to have_http_status(:created), response.body
+        expect(Department.where(name: "Bakery").pluck(:company_id)).to eq([ demo.id ])
+
+        client_home(pass, company: other)
+        expect_practice_over
+        expect { post "/api/v1/client/departments", params: { department: { name: "Annex desk" } }, headers: as_manager(pass, company: other), as: :json }
+          .not_to change(Department, :count)
+        expect_practice_over
+      end
+
+      it "runs in the session's company scope, even where the page reads across companies" do
+        scopes = []
+        allow(TenantScope).to receive(:with_company).and_wrap_original do |enter, id, &block|
+          scopes << id
+          enter.call(id, &block)
+        end
+        %w[client/dashboard_summary companies auth/me notification_settings].each do |path|
+          scopes.clear
+          get "/api/v1/#{path}", headers: as_manager(pass, company: nil)
+          expect(response).to have_http_status(:ok), response.body
+          expect(scopes.uniq).to eq([ demo.id ]), "#{path} ran in #{scopes}"
+        end
+      end
+    end
+
+    it "never shows the person online" do
+      post "/api/v1/activity/heartbeat", params: { path: "/app" }, headers: as_manager(pass), as: :json
+      expect_practice_over
+      expect(manager.reload.last_active_at).to be_nil
     end
 
     it "is refused for a malformed or unknown pass, and never falls back to anyone" do
@@ -294,6 +382,45 @@ RSpec.describe "Practice as sessions", type: :request do
         user: create(:user, role: :portal_employee, company: real_company, organization: organization))
       get "/api/v1/employee/context", headers: as_worker(pass, link_id: other_link.id)
       expect(response).to have_http_status(:not_found)
+    end
+
+    it "opens only the chosen employee's link when one login holds two" do
+      twin = create(:employee, company: demo, department: nil, first_name: "Teo", last_name: "Second", email: "tomas@example.test")
+      twin_link = EmployeeAccountLink.create!(user: worker, company: demo, employee: twin, status: "active")
+      real = create(:employee, company: real_company, department: nil, first_name: "Ray", last_name: "Third")
+      real_link = nil
+      allow(PracticeSession).to receive(:admit).and_wrap_original do |admit, *args, **options|
+        TenantScope.with_company(real_company.id) { real_link&.destroy! }
+        admit.call(*args, **options).tap do
+          TenantScope.with_company(real_company.id) do
+            real_link = EmployeeAccountLink.new(user: worker, company: real_company, employee: real, status: "active").tap { |row| row.save!(validate: false) }
+          end
+        end
+      end
+
+      get "/api/v1/employee/links", headers: as_worker(pass).except("X-Employee-Link-Id")
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["links"].pluck("id")).to eq([ link.id ])
+      get "/api/v1/employee/context", headers: as_worker(pass)
+      expect(response).to have_http_status(:ok), response.body
+      [ twin_link.id, real_link.id ].each do |id|
+        get "/api/v1/employee/context", headers: as_worker(pass, link_id: id)
+        expect(response).to have_http_status(:not_found), response.body
+      end
+      patch "/api/v1/employee/kiosk_pin", params: { pin: "7391", pin_confirmation: "7391" }, headers: as_worker(pass, link_id: twin_link.id), as: :json
+      expect(response).to have_http_status(:not_found), response.body
+
+      # The login's own sign-in still opens both of its links here.
+      own = bearer(worker.clerk_id, azp: employee_site, fva: [ 0, 0 ], two_factor_enabled: true).merge("Origin" => employee_site)
+      get "/api/v1/employee/links", headers: own
+      expect(response.parsed_body["links"].pluck("id")).to contain_exactly(link.id, twin_link.id)
+    end
+
+    it "is over when the request names another company" do
+      get "/api/v1/employee/context", headers: as_worker(pass).merge("X-Company-Id" => real_company.id.to_s)
+      expect_practice_over
+      get "/api/v1/employee/context", headers: as_worker(pass).merge("X-Company-Id" => demo.id.to_s)
+      expect(response).to have_http_status(:ok), response.body
     end
 
     it "can't be used on the client site, nor a client's in the employee app" do

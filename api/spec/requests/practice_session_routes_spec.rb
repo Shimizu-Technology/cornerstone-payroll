@@ -15,7 +15,7 @@ RSpec.describe "A practice pass on every route", type: :request do
   CLIENT_EXTRAS = %w[
     api/v1/auth#me api/v1/companies#index api/v1/notification_settings#show api/v1/notification_settings#update
     api/v1/release_notes#index api/v1/release_notes#mark_read api/v1/release_notes#screenshot api/v1/release_notes#unread_count
-    api/v1/activity_heartbeats#create api/v1/practice_sessions#show api/v1/practice_sessions#destroy
+    api/v1/practice_sessions#show api/v1/practice_sessions#destroy
   ].freeze
   EMPLOYEE_EXTRAS = %w[api/v1/practice_sessions#show api/v1/practice_sessions#destroy].freeze
   # For path parts that only accept some shapes.

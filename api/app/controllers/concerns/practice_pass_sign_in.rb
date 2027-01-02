@@ -16,8 +16,7 @@ module PracticePassSignIn
     "api/v1/auth" => %w[me],
     "api/v1/companies" => %w[index],
     "api/v1/release_notes" => %w[index unread_count screenshot mark_read],
-    "api/v1/notification_settings" => %w[show update],
-    "api/v1/activity_heartbeats" => %w[create]
+    "api/v1/notification_settings" => %w[show update]
   }.freeze
   # A change to someone's sign-in, or, for the in-person W-4, one that ends a
   # real Clerk session.
@@ -41,7 +40,7 @@ module PracticePassSignIn
     return practice_pass_refused unless practice_pass_enforceable?
 
     admission = PracticeSession.admit(token, origin: request.headers["Origin"])
-    return practice_pass_refused unless admission && practice_surface?(admission.session)
+    return practice_pass_refused unless admission && practice_surface?(admission.session) && practice_company_named?(admission.session)
 
     @practice_admission = admission
     Current.practice_session = admission.session
@@ -63,6 +62,14 @@ module PracticePassSignIn
     return controller_path.start_with?("api/v1/employee_portal/") && controller_path != "api/v1/employee_portal/reactivations" if session.employee_app?
 
     controller_path.start_with?("api/v1/client/") || CLIENT_ACTIONS.fetch(controller_path, []).include?(action_name)
+  end
+
+  # admit has just proved the person reaches this company and no other, so a
+  # request naming another is never theirs. From here the request is held to
+  # the session's company by Current.pinned_company_id.
+  def practice_company_named?(session)
+    [ nil, session.company_id.to_s ].include?(request.headers["X-Company-Id"]) &&
+      [ nil, session.company.organization_id.to_s ].include?(request.headers["X-Organization-Id"])
   end
 
   def practice_pass_refused

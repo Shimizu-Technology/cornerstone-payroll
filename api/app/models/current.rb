@@ -42,6 +42,10 @@ class Current < ActiveSupport::CurrentAttributes
     raise ActiveRecord::ReadOnlyError, "Side effects are unavailable during a view-only support session" if view_as_grant
   end
 
+  # The one company a View as or practice request may answer for, whatever its
+  # headers say or the person is given while it runs. nil for everyone else.
+  def self.pinned_company_id = (view_as_grant || practice_session)&.company_id
+
   # At the end of a controller action. A rescue_from handler runs after this and
   # may write the entry for what failed, so where the request came from and what
   # it saved stay until AuditRequestContext puts them back.

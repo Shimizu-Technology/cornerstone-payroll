@@ -12,7 +12,8 @@ export const PRACTICE_OVER_EVENT = 'payroll:practice-over';
 /** Fired on window to stop practicing, for example from Sign out. */
 export const PRACTICE_STOP_EVENT = 'payroll:practice-stop';
 
-function clearTab(): void {
+/** Forgets the pass and everything the practice person left in this tab. */
+export function clearTab(): void {
   try { window.sessionStorage.clear(); } catch { /* Storage can be unavailable. */ }
 }
 
@@ -75,7 +76,7 @@ export function practiceReturnUrl(staffUrl: string | null): string | null {
   }
 }
 
-/** Forgets the pass and everything the practice person left in this tab, then goes back. */
+/** Forgets the session, then goes back. */
 export function leavePractice(destination: string): void {
   clearTab();
   window.location.replace(destination);

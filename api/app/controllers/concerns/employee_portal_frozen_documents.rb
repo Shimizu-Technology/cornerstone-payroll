@@ -24,25 +24,33 @@ module EmployeePortalFrozenDocuments
     end
   end
 
+  # Uncached: the request's query cache still holds the answers from before the
+  # storage read.
   def refreshed_document_access_context
-    return if Current.practice_session && !Current.practice_session.still_open?
+    ActiveRecord::Base.uncached do
+      next if Current.practice_session && !Current.practice_session.still_open?
 
-    if Current.view_as_grant
-      grant = ViewAsGrant.find_by(id: Current.view_as_grant.id)
-      return unless grant&.open? && ViewAsGrant.allowed_staff?(grant.staff_user) &&
-        ViewAsGrant.allowed_company?(grant.staff_user, grant.company)
-
-      context = grant.employee_context
-      original = employee_access_context
-      context if context && context.employee_id == original.employee_id &&
-        context.id == original.id && context.user&.id == original.user&.id
-    else
-      link = EmployeeAccountLink.portal_eligible.includes(company: :organization)
-        .find_by(id: @employee_link.id, company_id: @employee_link.company_id, user_id: @employee_link.user_id,
-          employee_id: @employee_link.employee_id)
-      link if link && EmployeeLinks.openable?(link.user, link, azp: @clerk_token_payload&.fetch("azp", nil),
-        origin: request.headers["Origin"])
+      Current.view_as_grant ? refreshed_view_as_context : refreshed_employee_link
     end
+  end
+
+  def refreshed_view_as_context
+    grant = ViewAsGrant.find_by(id: Current.view_as_grant.id)
+    return unless grant&.open? && ViewAsGrant.allowed_staff?(grant.staff_user) &&
+      ViewAsGrant.allowed_company?(grant.staff_user, grant.company)
+
+    context = grant.employee_context
+    original = employee_access_context
+    context if context && context.employee_id == original.employee_id &&
+      context.id == original.id && context.user&.id == original.user&.id
+  end
+
+  def refreshed_employee_link
+    link = EmployeeAccountLink.portal_eligible.includes(company: :organization)
+      .find_by(id: @employee_link.id, company_id: @employee_link.company_id, user_id: @employee_link.user_id,
+        employee_id: @employee_link.employee_id)
+    link if link && EmployeeLinks.openable?(link.user, link, azp: @clerk_token_payload&.fetch("azp", nil),
+      origin: request.headers["Origin"])
   end
 
   # The frozen bytes, or nil (reported) when storage can't return the exact

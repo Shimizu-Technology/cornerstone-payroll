@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { trackedFetch } from '@/lib/tracked-fetch';
-import { practicePass, PRACTICE_OVER_EVENT, PRACTICE_STOP_EVENT, rememberStaffSite, type PracticeDetails } from './practice';
+import { clearTab, practicePass, PRACTICE_OVER_EVENT, PRACTICE_STOP_EVENT, rememberStaffSite, type PracticeDetails } from './practice';
 
 /** ended: the server refused the pass, or its time ran out. failed: the server couldn't be asked. */
 export type PracticeProblem = 'ended' | 'failed';
@@ -10,7 +10,7 @@ export interface PracticeState {
   problem: PracticeProblem | null;
   stopping: boolean;
   stopFailed: boolean;
-  /** Ends the session on the server, then leaves. False when the server couldn't be told. */
+  /** Ends the session on the server, then leaves or says it ended. False when the server couldn't be told. */
   stop: () => Promise<boolean>;
   retry: () => void;
 }
@@ -23,8 +23,11 @@ function practiceRequest(base: string, method: 'GET' | 'DELETE', signal: AbortSi
   });
 }
 
-/** Loads this tab's practice session and ends it: on Stop, when its time runs out, or when the server says it's over. */
-export function usePractice(base: string, leave: (details: PracticeDetails | null) => void): PracticeState {
+/**
+ * Loads this tab's practice session and ends it: on Stop, when its time runs out, or when the server says it's over.
+ * leave goes back to where practicing started, or returns false when there is nowhere to go.
+ */
+export function usePractice(base: string, leave: (details: PracticeDetails | null) => boolean): PracticeState {
   const [details, setDetails] = useState<PracticeDetails | null>(null);
   const [problem, setProblem] = useState<PracticeProblem | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -86,7 +89,11 @@ export function usePractice(base: string, leave: (details: PracticeDetails | nul
       const response = await practiceRequest(base, 'DELETE', AbortSignal.timeout(15_000));
       // 401: it was already over.
       if (!response.ok && response.status !== 401) throw new Error('Practice session not stopped');
-      latest.current.leave(latest.current.details);
+      if (!latest.current.leave(latest.current.details)) {
+        clearTab();
+        setStopping(false);
+        setProblem('ended');
+      }
       return true;
     } catch {
       setStopFailed(true);

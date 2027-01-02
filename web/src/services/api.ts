@@ -238,19 +238,27 @@ globalThis.window?.addEventListener?.(MFA_REQUIRED_EVENT, forgetPrefetchedReads)
 // A support view or practice tab neither reads it nor changes it.
 const ownCompanyOnly = Boolean(supportToken || practicePass);
 
+// A support view's or practice tab's credential goes only to the API.
+function requireApiAddress(input: RequestInfo | URL, unavailable: string): void {
+  const base = new URL(API_BASE_URL, globalThis.location.origin);
+  const url = new URL(input instanceof Request ? input.url : String(input), base.origin);
+  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname.replace(/\/$/, '') + '/')) {
+    throw new ApiError(unavailable, 403);
+  }
+}
+
 /** `trackedFetch` that refuses writes in a support view and turns a lost connection into an ApiError saying what to check. */
 export async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (supportToken) {
     if (!isReadOnlyRequest(init)) throw new ApiError('This support session is view only.', 403);
 
-    const base = new URL(API_BASE_URL, globalThis.location.origin);
-    const url = new URL(String(input), base.origin);
-    if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname.replace(/\/$/, '') + '/')) {
-      throw new ApiError('This request is unavailable in a support view.', 403);
-    }
+    requireApiAddress(input, 'This request is unavailable in a support view.');
     const headers = new Headers(init?.headers);
     headers.set(SUPPORT_HEADER, supportToken);
     init = { ...init, headers, cache: 'no-store', redirect: 'error' };
+  } else if (practicePass) {
+    requireApiAddress(input, 'This request is unavailable while you’re practicing.');
+    init = { ...init, cache: 'no-store', credentials: 'omit', redirect: 'error' };
   }
   try {
     const response = await trackedFetch(input, init);

@@ -30,7 +30,7 @@ module Api
         end
 
         pass = PracticeSession.generate_pass
-        now = Time.current
+        now = ApplicationRecord.database_now
         session = PracticeSession.new(**who, staff_user: current_user, company: @demo_company, created_at: now,
           expires_at: now + PracticeSession::LIFETIME, token_digest: PracticeSession.digest(pass))
         target = session.target
@@ -55,7 +55,7 @@ module Api
         TenantScope.with_company(session.company_id) do
           session.with_lock do
             if session.ended_at.nil?
-              session.update!(ended_at: Time.current)
+              session.update!(ended_at: ApplicationRecord.database_now)
               record!(session, PracticeSession::ENDED_ACTION, nil)
             end
           end

@@ -24,7 +24,7 @@ module Api
           total = scope.count
           logs = scope
                        .newest_first
-                       .includes(:user, :company, :organization)
+                       .includes(:user, :real_user, :company, :organization)
                        .offset((page - 1) * per_page)
                        .limit(per_page)
                        .to_a

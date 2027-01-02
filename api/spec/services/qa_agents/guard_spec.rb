@@ -49,6 +49,14 @@ RSpec.describe QaAgents::Guard, :rls do
     described_class.call(pattern)
   end
 
+  it "fails closed when no login has a matching email, as a phone login never does" do
+    create(:user, role: :portal_employee, organization: organization, company: live_company, email: nil, sign_in_phone_e164: "+16715550123")
+
+    expect(guard).not_to be_ok
+    expect(guard.reasons).to eq([ "pattern matches no users" ])
+    expect(described_class.call("%")).not_to be_ok
+  end
+
   it "passes a demo-only manager with explicit assignments and a portal employee linked to a demo employee" do
     manager = demo_manager
     worker = qa_user(role: :portal_employee, name: "worker")

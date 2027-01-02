@@ -415,11 +415,14 @@ class AuditLogPresenter
   # "Marisol (practice, by Ana Cruz)". Only the firm's own view names the
   # super admin.
   def actor_name
-    name = log.actor_name.presence || log.user&.name.presence || "System"
-    return name unless log.practice_session_id
+    return plain_actor_name unless log.practice_session_id
 
     staff_name = log.real_user&.name if @staff_view
-    staff_name.present? ? "#{name} (practice, by #{staff_name})" : "#{name} (practice)"
+    "#{plain_actor_name} #{staff_name.present? ? "(practice, by #{staff_name})" : '(practice)'}"
+  end
+
+  def plain_actor_name
+    log.actor_name.presence || log.user&.name.presence || "System"
   end
 
   def verb
@@ -518,7 +521,7 @@ class AuditLogPresenter
     name = log.subject_name.presence || (company_employee_name(employee_id) if employee_id.present?)
     return assisted_w4_headline(name) if assisted_w4_signing? && name.present?
 
-    name = nil if name.present? && name == actor_name
+    name = nil if name.present? && name == plain_actor_name
     [ actor_name, verb, ("for #{name}" if name.present?) ].compact.join(" ")
   end
 

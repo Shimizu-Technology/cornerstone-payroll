@@ -19,9 +19,10 @@ function PracticeSecurityPanel(): ReactElement {
 
 export function PracticeAuthProvider({ children }: { children: ReactNode }): ReactElement {
   const [note, setNote] = useState(false);
-  const leave = useCallback((details: PracticeDetails | null): void => {
+  const leave = useCallback((details: PracticeDetails | null): boolean => {
     const home = practiceReturnUrl(details?.staff_url ?? null);
     if (home) leavePractice(home);
+    return home !== null;
   }, []);
   const { details, problem, stopping, stopFailed, stop, retry } = usePractice(API_BASE_URL, leave);
   const over = useRef(false);

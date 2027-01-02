@@ -130,6 +130,33 @@ RSpec.describe "Work done while practicing", :portal_notifications, type: :reque
       expect(AuditLogPresenter.new(started, staff_view: true).headline).to eq("Rae Root started practicing as Marisol Example")
     end
 
+    it "loads the super admins of a page of entries at once" do
+      practice_pass
+      count = lambda do |path, params|
+        loads = 0
+        counter = ->(*, payload) { loads += 1 if payload[:name] == "User Load" }
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+          get path, headers: staff_headers(fva: [ 0, 0 ]), params: params
+        end
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.body).to include("practice, by Rae Root")
+        loads
+      end
+      entry = lambda do
+        staff = create(:user, role: :super_admin, organization: organization, company: real_company, name: "Rae Root")
+        AuditLog.create!(company: demo, user: manager, action: "employees#update", record_type: "Employee", record_id: employee.id,
+          practice_session_id: session.id, real_user_id: staff.id)
+      end
+      lists = [ [ "/api/v1/admin/audit_logs", { company_id: demo.id } ], [ "/api/v1/admin/audit_logs/export", { company_id: demo.id } ],
+        [ "/api/v1/admin/record_activities/employees/#{employee.id}", {} ] ]
+      entry.call
+      # The first request also records the sign-in.
+      count.call(*lists.first)
+      before = lists.map { |list| count.call(*list) }
+      3.times { entry.call }
+      expect(lists.map { |list| count.call(*list) }).to eq(before)
+    end
+
     def practice_start_entry
       AuditLog.where(action: "practice_session#started", record_id: session.id).sole
     end
@@ -178,6 +205,22 @@ RSpec.describe "Work done while practicing", :portal_notifications, type: :reque
     expect(response).to have_http_status(:not_found)
     patch "/api/v1/client/employees/#{stranger.id}", params: { employee: { first_name: "Changed" } }, headers: as_manager(pass), as: :json
     expect(response.status).to be_in([ 403, 404 ])
+
+    # Pages that read across companies, and a save outside the client site.
+    %w[companies auth/me].each do |path|
+      get "/api/v1/#{path}", headers: as_manager(pass)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.body).not_to include(real_company.name)
+    end
+    get "/api/v1/notification_settings", headers: as_manager(pass)
+    key = response.parsed_body.dig("data", "categories").first.fetch("key")
+    patch "/api/v1/notification_settings", params: { preferences: { key => "off" } }, headers: as_manager(pass), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    saved = TenantScope.with_company(demo.id) { AuditLog.find_by!(action: "notification_settings#update", user_id: manager.id) }
+    expect(saved).to have_attributes(company_id: demo.id, organization_id: organization.id, real_user_id: root.id)
+    get "/api/v1/employee/links", headers: as_worker(practice_pass(employee)).except("X-Employee-Link-Id")
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["links"].pluck("id")).to eq([ link.id ])
 
     TenantScope.with_company(real_company.id) do
       expect(Employee.find(stranger.id).first_name).to eq("Real")

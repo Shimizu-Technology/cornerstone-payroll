@@ -99,7 +99,7 @@ async function mockStaff(page: Page, state: Practice) {
   });
 }
 
-async function mockEmployee(page: Page, state: Practice) {
+async function mockEmployee(page: Page, state: Practice, staffSite: string | null = 'http://127.0.0.1:9') {
   const link = { id: '21', company_name: company, subdomain_slug: 'harbor-finch', status: 'active', demo: true };
   await page.route('**/api/v1/**', (route) => {
     const request = route.request();
@@ -109,7 +109,7 @@ async function mockEmployee(page: Page, state: Practice) {
     expect(request.headers().authorization).toBe(`Bearer ${pass}`);
     if (state.over) return json(route, { error: 'This practice session has ended.', code: 'practice_session_ended' }, 401);
     if (path === '/auth/practice_session') {
-      if (request.method() !== 'DELETE') return json(route, details('Tomas Example', 'http://127.0.0.1:9'));
+      if (request.method() !== 'DELETE') return json(route, details('Tomas Example', staffSite));
       state.stopped = true;
       return route.fulfill({ status: 204 });
     }
@@ -209,6 +209,18 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('button', { name: 'Back to Demo access' })).toBeVisible();
       await expect(page.getByTestId('dev-preview-sign-in')).toHaveCount(0);
       await shot(page, 'employee-ended');
+    });
+
+    test('Stop in the employee app with no staff site to return to ends the tab', async ({ page }) => {
+      const state = start();
+      await mockEmployee(page, state, null);
+      await page.goto(`${employeeBase}/?${tenant}#practice=${pass}`);
+      await (await checkBar(page, 'Tomas Example')).click();
+      await expect(page.getByText('This practice session has ended.')).toBeVisible();
+      await expect(page.getByText('You can close this tab.')).toBeVisible();
+      expect(state.stopped).toBe(true);
+      expect(await page.evaluate(() => window.sessionStorage.length)).toBe(0);
+      await shot(page, 'employee-stopped');
     });
   });
 }

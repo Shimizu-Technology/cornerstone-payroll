@@ -98,7 +98,7 @@ class PracticeSession < ApplicationRecord
   # Not stopped, not run out, started by someone who may still do it, at a
   # company that is still a demo.
   def still_open?
-    open = self.class.uncached { self.class.where(id: id, ended_at: nil).exists?([ "expires_at > ?", Time.current ]) }
+    open = self.class.uncached { self.class.where(id: id, ended_at: nil).where("expires_at > clock_timestamp()").exists? }
     return false unless open && self.class.permitted_staff?(User.uncached { User.find_by(id: staff_user_id) })
 
     company = self.class.demo_company(company_id)

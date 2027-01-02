@@ -5,7 +5,10 @@ import { leavePractice, PRACTICE_HOME } from './practice';
 import { useBarHeight } from './useBarHeight';
 import { usePractice } from './usePractice';
 
-const leave = (): void => leavePractice(PRACTICE_HOME);
+const leave = (): true => {
+  leavePractice(PRACTICE_HOME);
+  return true;
+};
 
 /** A practice tab on the staff site: the bar stays over every page, and the pages go away when the session does. */
 export function StaffPractice({ children }: { children: ReactNode }): ReactElement {

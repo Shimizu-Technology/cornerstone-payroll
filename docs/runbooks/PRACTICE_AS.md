@@ -25,6 +25,10 @@ On every request the server checks again that:
 - the person's login still reaches this company and nothing else;
 - the request comes from the right web address.
 
+A session answers for its own company only. A request that names another company or organization in its headers gets a 401, and access given to the person while a request runs isn't used until the next one is checked. An employee's session opens that employee's own link, even when their login holds two at the same company.
+
+Checking what a login reaches looks for Tax portal links one organization at a time, because each organization's Tax rows can be read only in its own scope. That is one query per organization on every request made while practicing, so it gets slower as firms are added.
+
 If anything fails, the answer is 401. There is no other sign-in to fall back to.
 
 In the browser, `web/src/support/practice.ts` reads the pass from the address, clears the tab's storage, and keeps the pass there. Clerk isn't loaded in that tab, nothing is tracked, and a refused pass shows "This practice session has ended." New portal messages don't arrive live while practicing; they show when the page is opened again.
