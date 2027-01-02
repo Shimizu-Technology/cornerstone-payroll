@@ -1083,18 +1083,19 @@ module Api
             if blocker || item.voided?
               [ blocker, nil ]
             else
-              hold = source_freshness_hold(item.pay_period)
+              hold = source_freshness_hold(item.pay_period_id) { item.pay_period }
               [ hold&.fetch(:message), hold&.fetch(:code) ]
             end
           end
         end
 
-        def source_freshness_hold(pay_period)
+        # The block loads the payroll, only the first time it's needed.
+        def source_freshness_hold(pay_period_id)
           @source_freshness_holds ||= {}
-          unless @source_freshness_holds.key?(pay_period.id)
-            @source_freshness_holds[pay_period.id] = PayrollSourceFreshness.release_hold(pay_period)
+          unless @source_freshness_holds.key?(pay_period_id)
+            @source_freshness_holds[pay_period_id] = PayrollSourceFreshness.release_hold(yield)
           end
-          @source_freshness_holds[pay_period.id]
+          @source_freshness_holds[pay_period_id]
         end
 
         # The list's own word on the hold, only with the rule on. A voided
@@ -1103,7 +1104,7 @@ module Api
         def payment_hold_meta
           return {} unless PayrollSourceFreshness.rule_on?
 
-          { hold_rule: "on", payment_hold_code: source_freshness_hold(@pay_period)&.fetch(:code) }.compact
+          { hold_rule: "on", payment_hold_code: source_freshness_hold(@pay_period.id) { @pay_period }&.fetch(:code) }.compact
         end
 
         # With the rule on, a refusal that is the payroll's hold names it and
