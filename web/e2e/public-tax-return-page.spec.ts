@@ -263,7 +263,17 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const desk = new ReturnDesk({ stageId: 3 });
       for (let index = 1; index <= 3; index += 1) desk.addFile(`paper-${index}.pdf`, 'w2');
       await desk.open(page);
-      await unfold(page, 'What Tomas can see');
+      if (mobile) {
+        // Folded on a phone, so it is not on the screen, however far down the page somebody goes, until they open it.
+        await page.getByRole('heading', { name: 'What Tomas can see' }).scrollIntoViewIfNeeded();
+        await page.waitForTimeout(800);
+        expect(desk.requests.filter((item) => item.includes('client_emails'))).toEqual([]);
+        await unfold(page, 'What Tomas can see');
+        await page.getByText('Show this return to the client').scrollIntoViewIfNeeded();
+        await page.getByRole('region', { name: 'What Tomas can see' }).evaluate((card) => card.scrollIntoView({ block: 'start' }));
+        await expect.poll(() => desk.requests.some((item) => item.includes('client_emails'))).toBe(true);
+        return;
+      }
       const waiting = page.getByRole('button', { name: 'Show client emails' });
       await expect(waiting).toBeAttached();
       await page.waitForTimeout(500);
@@ -326,8 +336,11 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       desk.others.push({ ...desk.record(), id: 72, tax_year: 2025, next_step: { key: 'finished', waiting_on: 'done', text: 'Finished', detail: null } });
       await desk.open(page);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-      for (const heading of ['What Maria Concepcion can see', 'Also for Maria Concepcion', 'History']) await unfold(page, heading);
-      for (const heading of ['What Maria Concepcion can see', 'Also for Maria Concepcion', 'History']) await page.getByRole('heading', { name: heading }).scrollIntoViewIfNeeded();
+      for (const heading of ['What Maria Concepcion can see', 'Also for Maria Concepcion', 'History']) {
+        await unfold(page, heading);
+        await page.getByRole('region', { name: heading }).evaluate((card) => card.scrollIntoView({ block: 'start' }));
+        await page.waitForTimeout(400);
+      }
       await expect(page.getByRole('heading', { name: 'Signed permissions' })).toBeVisible();
       await expect(page.getByRole('link', { name: /2025 1040/ })).toBeVisible();
       await noSideScroll(page);

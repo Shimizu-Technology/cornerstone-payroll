@@ -221,12 +221,12 @@ for (const viewport of VIEWPORTS) {
       await expect(dialog.getByLabel('Answer by')).toBeInViewport({ ratio: 1 });
       await expect(dialog.getByLabel('Letter number')).toHaveValue('DEMO-TEST');
       await dialog.getByLabel('Answer by').fill('2027-01-15');
-      await dialog.getByLabel('Date on the letter').fill('0207-01-10');
+      await dialog.getByLabel('Date the letter was written').fill('0207-01-10');
       await dialog.getByRole('button', { name: 'Log the letter' }).click();
-      await expect(dialog.getByLabel('Date on the letter')).toBeFocused();
-      await expect(dialog.getByLabel('Date on the letter')).toHaveAccessibleDescription('Enter a date with a year from 1990 to 2100.');
+      await expect(dialog.getByLabel('Date the letter was written')).toBeFocused();
+      await expect(dialog.getByLabel('Date the letter was written')).toHaveAccessibleDescription('Enter a date with a year from 1990 to 2100.');
       expect(firm.starts).toHaveLength(0);
-      await dialog.getByLabel('Date on the letter').fill('2027-01-10');
+      await dialog.getByLabel('Date the letter was written').fill('2027-01-10');
       await expect(dialog.getByRole('alert')).toHaveCount(0);
       await dialog.getByLabel('Who has it?').selectOption('7');
       await dialog.getByLabel('Scan or photo').setInputFiles(PDF);

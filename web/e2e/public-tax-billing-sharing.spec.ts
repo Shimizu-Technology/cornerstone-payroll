@@ -438,7 +438,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(dialog.getByText(scenario.cue)).toBeVisible();
         await expect(dialog.getByText('$150.00')).toBeVisible();
         await expect(dialog.getByLabel('Pay by (optional)')).toHaveValue('2027-01-23');
-        if (scenario.method === 'print') await expect(dialog.getByRole('link', { name: /Add an email/ })).toHaveAttribute('href', '/tax/clients/11');
+        if (scenario.method === 'print') await expect(dialog.getByRole('link', { name: 'Or add an email first.' })).toHaveAttribute('href', '/tax/clients/11?edit=1');
         await dialog.getByRole('button', { name: scenario.action }).click();
         const card = page.getByRole('region', { name: 'Our fee' });
         await expect(card.getByText(scenario.result)).toBeVisible();
@@ -871,11 +871,11 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.goto('/tax/clients/11');
       const details = page.getByRole('region', { name: 'Private details' });
       await expect(details.getByText(/Don’t type Social Security numbers here/)).toBeVisible();
-      await details.getByRole('button', { name: 'Change birth dates' }).click();
+      await details.getByRole('button', { name: 'Add birth date' }).click();
       const dates = page.getByRole('dialog');
-      await dates.getByLabel('Date of birth', { exact: true }).fill('1960-05-04');
+      await dates.getByLabel('Birth date', { exact: true }).fill('1960-05-04');
       await dates.getByRole('button', { name: 'Save dates' }).click();
-      await expect(details.getByRole('status')).toHaveText('Saved. The date of birth is updated.');
+      await expect(details.getByRole('status')).toHaveText('Saved. The birth date is updated.');
       await shot(page, 'birth-date-saved', width, details.getByRole('status'));
       await noSidewaysScroll(page);
     });
