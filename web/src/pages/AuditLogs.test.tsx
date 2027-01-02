@@ -165,6 +165,31 @@ describe('AuditLogs pagination', () => {
     expect(screen.queryByRole('region', { name: 'What changed' })).toBeNull();
   });
 
+  it('opens a payroll calculation to every entry it changed, not only the two on the line', async () => {
+    const calculation = { ...change, id: 203, action: 'run_payroll', display_action: 'Morgan Manager calculated payroll', request_id: 'request-203',
+      detail_lines: ['Ada Example: hours 40 → 42', 'Bo Example: hours 38 → 40', 'Cy Example: bonus not set → $50.00'],
+      metadata: { input_change_count: 5 } };
+    apiMocks.list.mockResolvedValueOnce(response([calculation], 1, 1));
+    render(<MemoryRouter><AuditLogs /></MemoryRouter>);
+    const line = await screen.findByRole('button', { name: /calculated payroll/ });
+    expect(line.textContent).toContain('Ada Example: hours 40 → 42 · Bo Example: hours 38 → 40');
+    fireEvent.click(line);
+    expect([...screen.getByRole('region', { name: 'Entries that changed' }).querySelectorAll('li')].map(item => item.textContent)).toEqual([
+      ...calculation.detail_lines, 'and 2 more',
+    ]);
+  });
+
+  it('never says a value was "set to null" when that side wasn’t kept', async () => {
+    const lines = (before: string | null, after: string | null, id: number) => ({ ...change, id, request_id: `request-${id}`, display_action: `Entry ${id}`,
+      changes: { notes: [], groups: [{ record: null, event: 'Changed', changes: [{ label: 'Phone', before, after, hidden: false }] }] } });
+    apiMocks.list.mockResolvedValueOnce(response([lines('blank', null, 301), lines(null, 'blank', 302), lines('671-555-0100', null, 303)], 1, 1));
+    render(<MemoryRouter><AuditLogs /></MemoryRouter>);
+    expect((await screen.findByRole('button', { name: /Entry 301/ })).textContent).toContain('Phone: was blank');
+    expect(screen.getByRole('button', { name: /Entry 302/ }).textContent).toContain('Phone: blank');
+    expect(screen.getByRole('button', { name: /Entry 303/ }).textContent).toContain('Phone: was 671-555-0100');
+    expect(document.body.textContent).not.toContain('null');
+  });
+
   it('retries a failed page without replacing the rows already loaded', async () => {
     apiMocks.list
       .mockResolvedValueOnce(response([access], 1, 2))

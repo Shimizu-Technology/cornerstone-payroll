@@ -116,9 +116,10 @@ for (const width of [390, 1280]) {
       return element.getBoundingClientRect().top - (header?.getBoundingClientRect().bottom ?? 0);
     }, width === 1280)).toBeGreaterThan(0);
     await expect(printing.getByRole('button', { name: 'Download W-2s for employees (PDF)' })).toBeEnabled();
-    await expect(printing.getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toBeDisabled();
-    await expect(printing.getByText(/Missing firm details: contact name, contact phone/)).toBeVisible();
-    await expect(printing.getByText(/Missing firm details: Social Security BSO user ID/)).toBeVisible();
+    await expect(printing.getByRole('button', { name: 'Download draft 1099 e-file for GuamTax' })).toHaveCount(0);
+    await expect(printing.getByText('Needs your firm’s e-file details')).toHaveCount(3);
+    await expect(printing.getByText(/1099 files and Form 1096 need: Guam e-file code \(TCC\), contact name, contact phone/)).toBeVisible();
+    await expect(printing.getByText(/W-2 files need: Social Security login ID \(BSO\)/)).toBeVisible();
     await expect(printing.getByRole('button', { name: 'Download W-2 Copy 1 (PDF)' })).toHaveCount(0);
     await printing.getByText('Keep for your records').click();
     await expect(printing.getByRole('button', { name: 'Download W-2 Copy 1 (PDF)' })).toBeVisible();
@@ -135,7 +136,8 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole('button', { name: 'View details', exact: true })).toHaveCount(2);
     const taxYears = await page.getByRole('heading', { name: 'Tax years', exact: true }).boundingBox();
     const retirement = await page.getByRole('heading', { name: '401(k) limits for 2027' }).boundingBox();
-    expect(taxYears!.y).toBeLessThan(retirement!.y);
+    // The year in use comes first, then the list of every year.
+    expect(retirement!.y).toBeLessThan(taxYears!.y);
     expect(await page.evaluate(() => window.document.documentElement.scrollWidth - innerWidth)).toBe(0);
 
     await mockStaff(page, false);

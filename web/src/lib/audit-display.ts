@@ -180,9 +180,10 @@ export function auditChangeSummary(log: AuditLogEntry): string | null {
 /** One change as a sentence part: "Pay rate: $15.00 → $16.00", "Weekly alert set to 40 hours". */
 function changeText(change: AuditLogChange): string {
   if (change.hidden) return `${change.label} changed`;
+  // A side that was never kept comes first, as in AuditChangeLines: "set to null" says nothing.
+  if (change.before === null || change.after === null) return `${change.label}: ${change.before === null ? change.after : `was ${change.before}`}`;
   if (isBlank(change.before)) return `${change.label} set to ${change.after}`;
   if (isBlank(change.after)) return `${change.label} cleared, was ${change.before}`;
-  if (change.before === null || change.after === null) return `${change.label}: ${change.after ?? `was ${change.before}`}`;
   return `${change.label}: ${change.before} → ${change.after}`;
 }
 

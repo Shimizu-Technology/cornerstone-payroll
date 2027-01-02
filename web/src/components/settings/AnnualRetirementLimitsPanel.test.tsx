@@ -153,6 +153,14 @@ describe('AnnualRetirementLimitsPanel', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('reads a coming year as coming and a past one as past', async () => {
+    mocks.list.mockResolvedValue({ data: [limit, { ...limit, id: 5, tax_year: 2025 }, { ...limit, id: 6, tax_year: 2027 }] });
+    render(<AnnualRetirementLimitsPanel year={2026} />);
+    expect(await screen.findByText('Most a worker can put in during 2026')).toBeTruthy();
+    expect(screen.getByText('Most a worker can put in during 2027')).toBeTruthy();
+    expect(screen.getByText('Most a worker could put in during 2025')).toBeTruthy();
+  });
+
   it('says in red when the year in use has no limits, and starts the form on that year', async () => {
     const user = userEvent.setup();
     render(<AnnualRetirementLimitsPanel year={2027} />);

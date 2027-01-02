@@ -457,6 +457,47 @@ describe('changing a confirmed schedule', () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
+  it('previews what a save would send, without the free text people typed', async () => {
+    mocks.isSuperAdmin = true;
+    const user = userEvent.setup();
+    await openPage();
+    change('Effective date', '2099-02-02');
+    change('Days after period end', '9');
+    change('Payday exception reason', 'Funding arrives late');
+    change('Calendar days before', '3');
+    change('Who told you this?', 'The owner, by phone');
+    await waitFor(() => expect(mocks.paydayPreview).toHaveBeenLastCalledWith(expect.objectContaining({ pay_date_offset_days: 9, time_tracking_cutoff_days: 3 }), expect.anything()));
+    const [[params]] = mocks.paydayPreview.mock.calls.slice(-1) as unknown as [[Record<string, unknown>]];
+    await waitForSaveReady();
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    const { notes, payday_exception_reason: reason, ...sent } = mocks.update.mock.calls[0][0].pay_schedule as Record<string, unknown>;
+    expect([notes, reason]).toEqual(['The owner, by phone', 'Funding arrives late']);
+    // A blank end date is sent as blank, so the saved one isn't used in its place.
+    expect(params).toEqual({ ...sent, effective_on: '2099-02-02', payday_non_business_day_rule: 'keep_in_calendar_year', payday_exception_ends_on: '' });
+  });
+
+  it('shows what is wrong with the days beside their box, and clears it once they change', async () => {
+    const refusal = Object.assign(new Error('Enter a whole number of days from 0 to 7.'), { status: 422, data: { field: 'pay_date_offset_days' } });
+    mocks.paydayPreview.mockRejectedValue(refusal);
+    await openPage();
+    change('Effective date', '2099-02-02');
+    change('Days after period end', '-1');
+
+    const box = screen.getByLabelText('Days after period end');
+    await waitFor(() => expect(box.getAttribute('aria-invalid')).toBe('true'));
+    expect(box.getAttribute('aria-describedby')?.split(' ').map(id => document.getElementById(id)?.textContent)[0]).toBe('Enter a whole number of days from 0 to 7.');
+    // Said once: the preview only points back to the box.
+    expect(screen.getAllByText('Enter a whole number of days from 0 to 7.')).toHaveLength(1);
+    expect(screen.getByText('Fix the box marked in red above to see the new paydays.')).toBeTruthy();
+
+    mocks.paydayPreview.mockResolvedValue(preview);
+    change('Days after period end', '3');
+    expect(screen.queryByText('Enter a whole number of days from 0 to 7.')).toBeNull();
+    expect(box.getAttribute('aria-invalid')).toBeNull();
+    expect(await screen.findByText('These paydays will change')).toBeTruthy();
+  });
+
   it('says so when no payday moves, and says why when none can be worked out', async () => {
     mocks.paydayPreview.mockResolvedValue({ ...preview, proposed_paydays: preview.current_paydays });
     await openPage();

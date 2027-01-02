@@ -87,7 +87,7 @@ function EventLine({ group, showClient, open, onToggle }: { group: AuditEntryGro
       </button>
       {open && (
         <div id={panelId} className="space-y-3 px-4 pb-4 sm:px-5 sm:pl-29">
-          <AuditEventDetails group={group} />
+          <AuditEventDetails group={group} showDetailLines />
           <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
             <Fact label="Who" value={log.user_name || 'System'} />
             <Fact label="About" value={aboutRecord(log)} />

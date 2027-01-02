@@ -5,7 +5,7 @@ import { Button, ButtonLink } from '@/components/ui/button';
 import { ApiError, yearEndApi } from '@/services/api';
 import { saveBlob } from '@/lib/save-blob';
 import { yearEndPath } from '@/lib/routes';
-import { firmDetailsToAdd, missingFirmDetails, type ActiveYearEndStep, type YearEndChecklist, type YearEndDocument } from '@/lib/year-end';
+import { agencyFilesToUpload, canBeFiled, firmDetailsToAdd, missingFirmDetails, type ActiveYearEndStep, type YearEndChecklist, type YearEndDocument } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
 
 const handoutLabels: Record<string, string> = {
@@ -33,6 +33,7 @@ export function PrintAndFileStep({ checklist, step, onFinalFileDownloaded }: {
   const records = step.data.documents.filter((document) => !Object.hasOwn(handoutLabels, document.key) && !Object.hasOwn(agencyLabels, document.key));
   const missingDetails = records.filter((document) => missingFirmDetails(document).length > 0).length;
   const toAdd = firmDetailsToAdd(step.data.documents);
+  const canFileSome = agencyFilesToUpload(step.data.documents).ready.length > 0;
   const rows = (documents: YearEndDocument[]) => (
     <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
       {documents.map((document) => (
@@ -55,7 +56,7 @@ export function PrintAndFileStep({ checklist, step, onFinalFileDownloaded }: {
           <h3 id="year-end-agency-files" className="font-semibold text-neutral-950">Send to the agencies</h3>
           {toAdd.length > 0 && (
             <div className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
-              <p className="font-semibold">Add your firm’s e-file details first</p>
+              <p className="font-semibold">{canFileSome ? 'Some files still need your firm’s e-file details' : 'Add your firm’s e-file details first'}</p>
               <ul className="mt-1 space-y-1">
                 {toAdd.map((group) => <li key={group.files}>{group.files} need: {group.details.join(', ')}.</li>)}
               </ul>
@@ -91,8 +92,10 @@ function firmDetailsPath(taxYear: number): string {
 function UploadSteps({ agency, checklist, final }: { agency: YearEndDocument[]; checklist: YearEndChecklist; final: boolean }): ReactElement | null {
   // A practice copy files nothing.
   if (checklist.company.test_workspace) return null;
-  const w2 = agency.some((document) => document.key === 'w2_efile');
-  const form1099 = agency.some((document) => document.key === 'form_1099_pub1220');
+  // Only the files this client files: not one that isn't needed or isn't offered here.
+  const w2 = agency.some((document) => document.key === 'w2_efile' && canBeFiled(document));
+  const form1099 = agency.some((document) => document.key === 'form_1099_pub1220' && canBeFiled(document));
+  if (!w2 && !form1099) return null;
   return (
     <div className="text-sm text-neutral-800">
       <p className="font-semibold">{final ? 'How to file' : 'How to file, once the forms are marked ready'}</p>

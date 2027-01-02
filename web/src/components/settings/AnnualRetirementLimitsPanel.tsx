@@ -49,12 +49,12 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
-function YearLimits({ limit, inUse = false, onEdit, editing }: { limit: AnnualRetirementLimit; inUse?: boolean; onEdit?: () => void; editing: boolean }) {
+function YearLimits({ limit, past = false, onEdit, editing }: { limit: AnnualRetirementLimit; past?: boolean; onEdit?: () => void; editing: boolean }) {
   const sourceUrl = safeSourceUrl(limit.source_url);
   const base = Number(limit.elective_deferral_limit);
   return <div className="mt-4">
     <div className="flex items-center justify-between gap-3">
-      <h3 className="text-base font-semibold text-neutral-950">{inUse ? `Most a worker can put in during ${limit.tax_year}` : `Most a worker could put in during ${limit.tax_year}`}</h3>
+      <h3 className="text-base font-semibold text-neutral-950">Most a worker {past ? 'could' : 'can'} put in during {limit.tax_year}</h3>
       {onEdit && <Button variant="ghost" size="sm" disabled={editing} onClick={onEdit} aria-label={`Edit ${limit.tax_year} retirement limits`}>
         <Pencil aria-hidden="true" className="mr-1 h-4 w-4" />Edit
       </Button>}
@@ -210,10 +210,10 @@ export function AnnualRetirementLimitsPanel({ year = Number(guamTaxPeriod().tax_
         <p className="font-semibold">The {year} limits haven’t been added.</p>
         <p className="mt-1">A payroll paid in {year} with 401(k) can’t be worked out until they are. {canManage ? 'Add them from the IRS notice.' : 'Ask Shimizu Technology to add them.'}</p>
       </div>}
-      {inUse && <YearLimits limit={inUse} inUse onEdit={canManage ? () => startEditor(inUse) : undefined} editing={!!editor} />}
+      {inUse && <YearLimits limit={inUse} onEdit={canManage ? () => startEditor(inUse) : undefined} editing={!!editor} />}
       {others.map((limit) => <details key={limit.id} className="mt-4 border-t border-neutral-200 pt-3">
         <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold text-primary-800">{limit.tax_year} limits</summary>
-        <YearLimits limit={limit} onEdit={canManage ? () => startEditor(limit) : undefined} editing={!!editor} />
+        <YearLimits limit={limit} past={Number(limit.tax_year) < year} onEdit={canManage ? () => startEditor(limit) : undefined} editing={!!editor} />
       </details>)}
       {!canManage && <p className="mt-4 text-xs text-neutral-600">Shimizu Technology updates these for every firm when the IRS announces them.</p>}
       {editor && canManage && <form onSubmit={(event) => void save(event)} className="mt-6 border-t border-neutral-200 pt-5" aria-labelledby="retirement-limit-editor-title">

@@ -397,6 +397,26 @@ export function firmDetailsToAdd(documents: YearEndDocument[]): Array<{ files: s
   ].filter((group) => group.details.length > 0);
 }
 
+/**
+ * The final files for the agencies' own sites: the ones that can be uploaded
+ * now, and the ones waiting only for the firm's e-file details. A file that
+ * isn't needed or isn't offered is in neither.
+ */
+export function agencyFilesToUpload(documents: YearEndDocument[]): { ready: YearEndDocument[]; waiting: YearEndDocument[] } {
+  const files = documents.filter((document) => AGENCY_FILE_KEYS.includes(document.key) && !document.draft && canBeFiled(document));
+  return {
+    ready: files.filter((document) => missingFirmDetails(document).length === 0),
+    waiting: files.filter((document) => missingFirmDetails(document).length > 0),
+  };
+}
+
+const AGENCY_FILE_KEYS = ['w2_efile', 'form_1099_pub1220'];
+
+/** The file is offered, or only the firm's e-file details hold it back. */
+export function canBeFiled(document: YearEndDocument): boolean {
+  return document.available || (!document.unavailable_reason && missingFirmDetails(document).length > 0);
+}
+
 type ActiveStepStatus = Extract<YearEndStepStatus, 'done' | 'action_needed' | 'available'>;
 
 interface StepCommon<K extends YearEndStepKey> {

@@ -117,11 +117,14 @@ module Api
         # make. The change is never saved, or even added to the company.
         def payday_preview
           effective_on = Date.iso8601(params.require(:effective_on).to_s)
-          draft = CompanyPaySchedule.new(
-            params.permit(*PAYDAY_PREVIEW_SCHEDULE_FIELDS).to_h.merge(company_id: current_company_id, effective_on: effective_on)
-          )
           rule = params[:payday_non_business_day_rule].presence
           raise ArgumentError if rule && PaydayRule::RULES.exclude?(rule)
+
+          draft = PayScheduleDraft.build(company: current_company, actor: current_user, effective_on: effective_on,
+            attributes: params.permit(*SCHEDULE_FIELDS))
+          # As a save: the rule already in effect isn't written again, so each
+          # pay period keeps using the one in effect when it ends.
+          rule = nil if rule == PaydayRule.settings_for(current_company, on: effective_on).first
 
           catalog = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
           current = upcoming_entries(catalog, UPCOMING_PAYDAY_COUNT, from: effective_on)
@@ -130,14 +133,20 @@ module Api
           proposed = problem ? [] : proposed_preview_rows(catalog, draft, rule)
           render json: { current_paydays: current, proposed_paydays: proposed,
             reason: problem || (PREVIEW_MANUAL_REASON if proposed.empty?) }
+        rescue PayScheduleDraft::Invalid => e
+          render json: { error: e.message, field: e.field }, status: :unprocessable_entity
         rescue ActionController::ParameterMissing, ArgumentError, TypeError, RangeError, Date::Error
           render json: { error: "Enter a valid start date and pay schedule to see the paydays." }, status: :unprocessable_entity
         end
 
         private
 
-        PAYDAY_PREVIEW_SCHEDULE_FIELDS = %i[frequency period_rule period_start_weekday period_anchor_date
-          semimonthly_weekday semimonthly_first_ordinal semimonthly_second_ordinal pay_date_rule pay_date_offset_days].freeze
+        # What the Pay schedule form sends, for a save and for the payday preview.
+        SCHEDULE_FIELDS = %i[frequency period_rule period_start_weekday period_anchor_date
+          semimonthly_weekday semimonthly_first_ordinal semimonthly_second_ordinal pay_date_rule pay_date_offset_days
+          payroll_cutoff_days_before payroll_cutoff_at_minutes time_tracking_cutoff_rule time_tracking_cutoff_days
+          timezone notes payday_exception_reason payday_exception_ends_on
+          client_files_due_days_before_payday client_approval_due_days_before_payday].freeze
         PREVIEW_MANUAL_REASON = "With pay dates set by hand, each payday is chosen when its payroll is made."
         # The parts of an unfinished form that leave paydays impossible to work
         # out. Everything else (who confirmed it, exceptions) is checked on save.
@@ -277,12 +286,7 @@ module Api
         def settings_params
           params.require(:pay_schedule_settings).permit(
             :effective_on, :workweek_only, :payday_non_business_day_rule, :operating_profile_lock_version,
-            pay_schedule: [ :frequency, :period_rule, :period_start_weekday, :period_anchor_date,
-                            :semimonthly_weekday, :semimonthly_first_ordinal, :semimonthly_second_ordinal,
-                            :pay_date_rule, :pay_date_offset_days,
-                            :payroll_cutoff_days_before, :payroll_cutoff_at_minutes, :time_tracking_cutoff_rule,
-                            :time_tracking_cutoff_days, :timezone, :notes, :payday_exception_reason, :payday_exception_ends_on,
-                            :client_files_due_days_before_payday, :client_approval_due_days_before_payday ],
+            pay_schedule: SCHEDULE_FIELDS,
             workweek: [ :starts_on_weekday, :starts_at_minutes, :timezone, :notes,
                         :weekly_overtime_threshold_hours, :daily_overtime_threshold_hours ]
           )

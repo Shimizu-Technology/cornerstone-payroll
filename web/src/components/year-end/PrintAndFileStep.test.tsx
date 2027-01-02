@@ -127,6 +127,31 @@ describe('PrintAndFileStep', () => {
     expect(screen.queryByText(/How to file/)).toBeNull();
   });
 
+  it('leaves out of the steps a file this client doesn’t file, and keeps one that only waits for firm details', () => {
+    const w2 = document('w2_efile', { title: 'W-2 e-file', format: 'txt', draft: false });
+    const notNeeded = document('form_1099_pub1220', { title: '1099 e-file', format: 'txt', draft: false, available: false, unavailable_reason: 'No 1099s are due for 2026.' });
+    const page = (files: YearEndDocument[]) => <MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, files)} /></MemoryRouter>;
+    const { rerender } = render(page([w2, notNeeded]));
+    const steps = () => screen.getByText('How to file').parentElement!.textContent;
+    expect(steps()).toContain('Download the W-2 e-file');
+    expect(steps()).not.toContain('1099');
+
+    rerender(page([{ ...w2, available: false, unavailable_reason: 'Not available in a practice copy.' }, { ...notNeeded, unavailable_reason: null, missing_transmitter_code: true }]));
+    expect(steps()).not.toContain('W-2');
+    expect(steps()).toContain('Download the 1099 e-file');
+
+    rerender(page([{ ...w2, available: false, unavailable_reason: 'No W-2s are due for 2026.' }, notNeeded]));
+    expect(screen.queryByText('How to file')).toBeNull();
+  });
+
+  it('doesn’t say firm details come first when a file can already go', () => {
+    const w2 = document('w2_efile', { title: 'W-2 e-file', format: 'txt', draft: false });
+    const waiting = document('form_1099_pub1220', { title: '1099 e-file', format: 'txt', draft: false, available: false, missing_transmitter_code: true });
+    render(<MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, [w2, waiting])} /></MemoryRouter>);
+    expect(screen.getByText('Some files still need your firm’s e-file details')).toBeTruthy();
+    expect(screen.queryByText('Add your firm’s e-file details first')).toBeNull();
+  });
+
   it('says on the closed records section that firm details are missing, and nothing once they are in', () => {
     const totals = document('form_1096_totals', { title: '1096 totals', missing_firm_fields: ['contact_phone'] });
     const page = (entry: YearEndDocument) => <MemoryRouter><PrintAndFileStep checklist={checklist} step={step(true, [entry])} /></MemoryRouter>;

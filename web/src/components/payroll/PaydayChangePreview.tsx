@@ -4,7 +4,25 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { payScheduleSettingsApi, type PaydayPreviewParams, type PaydayPreviewResponse, type PaydayPreviewRow } from '@/services/api';
 
+/** A box in the form whose value the server can't use. */
+export interface PaydayFieldProblem {
+  field: 'pay_date_offset_days' | 'time_tracking_cutoff_days' | 'payday_exception_ends_on';
+  message: string;
+}
+
+const PROBLEM_FIELDS: readonly string[] = ['pay_date_offset_days', 'time_tracking_cutoff_days', 'payday_exception_ends_on'];
+
+function fieldProblem(failure: unknown): PaydayFieldProblem | null {
+  const data = failure instanceof Error && 'data' in failure ? failure.data : null;
+  const field = typeof data === 'object' && data !== null && 'field' in data ? data.field : null;
+  return typeof field === 'string' && PROBLEM_FIELDS.includes(field)
+    ? { field: field as PaydayFieldProblem['field'], message: (failure as Error).message }
+    : null;
+}
+
 const PREVIEW_DEBOUNCE_MS = 300;
+
+const FIX_THE_BOX = 'Fix the box marked in red above to see the new paydays.';
 
 /** The server lists this many coming paydays at most. */
 const LIST_LENGTH = 6;
@@ -43,8 +61,15 @@ function PaydayList({ title, rows, marked, mark, empty }: {
   </section>;
 }
 
-/** What the unsaved schedule does to the coming paydays, old and new side by side. Nothing here saves. */
-export function PaydayChangePreview({ params }: { params: PaydayPreviewParams }): ReactElement {
+/**
+ * What the unsaved schedule does to the coming paydays, old and new side by
+ * side. Nothing here saves. onFieldProblem (a stable function) gets what is
+ * wrong with one box, to show beside it, and null once that may have changed.
+ */
+export function PaydayChangePreview({ params, onFieldProblem }: {
+  params: PaydayPreviewParams;
+  onFieldProblem?: (problem: PaydayFieldProblem | null) => void;
+}): ReactElement {
   const [preview, setPreview] = useState<PaydayPreviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const key = JSON.stringify(params);
@@ -58,11 +83,14 @@ export function PaydayChangePreview({ params }: { params: PaydayPreviewParams })
       payScheduleSettingsApi.paydayPreview(JSON.parse(key) as PaydayPreviewParams, { signal: controller.signal })
         .then(response => { if (!controller.signal.aborted) setPreview(response); })
         .catch((failure: unknown) => {
-          if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'The new paydays didn’t load.');
+          if (controller.signal.aborted) return;
+          const problem = fieldProblem(failure);
+          onFieldProblem?.(problem);
+          setError(problem ? FIX_THE_BOX : failure instanceof Error ? failure.message : 'The new paydays didn’t load.');
         });
     }, PREVIEW_DEBOUNCE_MS);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [key]);
+    return () => { window.clearTimeout(timer); controller.abort(); onFieldProblem?.(null); };
+  }, [key, onFieldProblem]);
 
   const gone = preview ? onlyIn(preview.current_paydays, preview.proposed_paydays) : new Set<string>();
   const added = preview ? onlyIn(preview.proposed_paydays, preview.current_paydays) : new Set<string>();
@@ -79,7 +107,7 @@ export function PaydayChangePreview({ params }: { params: PaydayPreviewParams })
       {preview ? <div className="grid min-w-0 gap-5 sm:grid-cols-2">
         <PaydayList title="Paydays now" rows={preview.current_paydays} marked={gone} mark="gone" empty="No paydays are set from this date." />
         <PaydayList title="Paydays if you save" rows={preview.proposed_paydays} marked={added} mark="new" empty={preview.reason ?? 'This schedule doesn’t make any paydays yet.'} />
-      </div> : <p role={error ? 'alert' : undefined} className="text-sm leading-6 text-neutral-600">{error ?? 'Working out the new paydays…'}</p>}
+      </div> : <p role={error && error !== FIX_THE_BOX ? 'alert' : undefined} className="text-sm leading-6 text-neutral-600">{error ?? 'Working out the new paydays…'}</p>}
     </CardContent>
   </Card>;
 }

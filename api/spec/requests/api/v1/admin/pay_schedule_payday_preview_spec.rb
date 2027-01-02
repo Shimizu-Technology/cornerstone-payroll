@@ -119,6 +119,176 @@ RSpec.describe "GET /api/v1/admin/pay_schedule_settings/payday_preview", type: :
     end
   end
 
+  # The preview is only worth showing if it is what a save does, so these save
+  # the same values for real and compare.
+  describe "matches the paydays after really saving" do
+    let(:boss) { create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_pp_super") }
+
+    def headers_for(user)
+      bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+        .merge("X-Company-Id" => company.id.to_s, "X-Organization-Id" => organization.id.to_s)
+    end
+
+    # Time locks two days before payday: not the default of seven.
+    def saved_schedule!(attributes = {})
+      company.company_pay_schedules.create!({ frequency: "biweekly", period_rule: "biweekly", period_start_weekday: 0,
+        period_anchor_date: Date.new(2026, 11, 1), pay_date_rule: "days_after_period_end", pay_date_offset_days: 5,
+        time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 2,
+        timezone: "Pacific/Guam", effective_on: Date.new(2026, 11, 1) }.merge(attributes))
+    end
+
+    # Weekly, paid on the Saturday a week after the period ends: Dec 26 is the
+    # day after Christmas, and Jan 2 has its last business day in 2026.
+    def weekly_saturdays(overrides = {})
+      { effective_on: "2026-12-13", frequency: "weekly", period_rule: "weekly", period_start_weekday: 0,
+        pay_date_rule: "days_after_period_end", pay_date_offset_days: 7,
+        time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 2,
+        payday_non_business_day_rule: "previous_business_day" }.merge(overrides)
+    end
+
+    # Paid on Fridays, one of them New Year's Day.
+    def biweekly_fridays(overrides = {})
+      change(pay_date_offset_days: 6, time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 2).merge(overrides)
+    end
+
+    def expect_same_after_saving(values, as: admin)
+      preview(values, as: as)
+      expect(response).to have_http_status(:ok), response.body
+      proposed = response.parsed_body.fetch("proposed_paydays").pluck("start_date", "end_date", "pay_date")
+      expect(proposed).not_to be_empty
+
+      get "/api/v1/admin/pay_schedule_settings", headers: headers_for(as)
+      lock_version = response.parsed_body.dig("pay_schedule_settings", "operating_profile_lock_version")
+      put "/api/v1/admin/pay_schedule_settings", headers: headers_for(as), as: :json, params: { pay_schedule_settings: {
+        effective_on: values[:effective_on], payday_non_business_day_rule: values[:payday_non_business_day_rule],
+        operating_profile_lock_version: lock_version,
+        pay_schedule: values.except(:effective_on, :payday_non_business_day_rule).merge(timezone: "Pacific/Guam", notes: "Confirmed by the owner"),
+        workweek: { starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", notes: "Confirmed by the owner" }
+      } }
+      expect(response).to have_http_status(:ok), response.body
+
+      get "/api/v1/admin/pay_schedule_settings/upcoming_paydays", params: { count: 12 }, headers: headers_for(as)
+      saved = response.parsed_body.fetch("upcoming_paydays").pluck("start_date", "end_date", "pay_date")
+        .select { |start_date, _, _| start_date >= values[:effective_on] }
+      expect(proposed).to eq(saved.first(proposed.size))
+      proposed.map(&:last)
+    end
+
+    { "no time source" => nil, "a time source" => "custom", "AIRE" => "aire_services" }.each do |label, source_type|
+      PaydayRule::RULES.each do |rule|
+        it "with #{label}, and #{rule}" do
+          saved_schedule!
+          create(:time_tracking_source, company: company, source_type: source_type) if source_type
+          expect_same_after_saving(weekly_saturdays(payday_non_business_day_rule: rule))
+        end
+
+        it "with #{label}, and #{rule}, over a New Year's Day payday" do
+          saved_schedule!
+          create(:time_tracking_source, company: company, source_type: source_type) if source_type
+          expect_same_after_saving(biweekly_fridays(payday_non_business_day_rule: rule))
+        end
+      end
+    end
+
+    it "moves a Saturday payday back when the typed cutoff leaves room, and not when it doesn't" do
+      saved_schedule!
+      create(:time_tracking_source, company: company, source_type: "custom")
+
+      expect(body_for(weekly_saturdays)["proposed_paydays"].pluck("pay_date").third).to eq("2027-01-08")
+      expect(body_for(weekly_saturdays(time_tracking_cutoff_days: 6))["proposed_paydays"].third)
+        .to include("pay_date" => "2027-01-09", "needs_decision" => true)
+      expect(expect_same_after_saving(weekly_saturdays(time_tracking_cutoff_days: 6)).third).to eq("2027-01-09")
+    end
+
+    it "uses the saved cutoff when none is sent" do
+      saved_schedule!
+      create(:time_tracking_source, company: company, source_type: "custom")
+      unsent = weekly_saturdays.except(:time_tracking_cutoff_rule, :time_tracking_cutoff_days)
+      expect(body_for(unsent)["proposed_paydays"]).to eq(body_for(weekly_saturdays)["proposed_paydays"])
+    end
+
+    it "with an approved payday more than seven days out, with and without an end date" do
+      saved_schedule!
+      create(:time_tracking_source, company: company, source_type: "custom")
+      # Paid nine days after the period ends: Mondays, one of them a bank holiday.
+      late = weekly_saturdays(pay_date_offset_days: 9, payday_exception_reason: "Funding arrives late", payday_exception_ends_on: "2027-01-09")
+      expect(expect_same_after_saving(late, as: boss)).to include("2027-01-15")
+    end
+
+    it "with the exception the client already has" do
+      saved_schedule!(pay_date_offset_days: 9, payday_exception_reason: "Funding arrives late", confirmation_status: "confirmed",
+        confirmed_by: boss, confirmed_at: Time.current, notes: "Confirmed by the owner")
+      values = weekly_saturdays(pay_date_offset_days: 10, payday_exception_reason: "Funding arrives late", payday_exception_ends_on: "")
+      without_reason = values.except(:payday_exception_reason, :payday_exception_ends_on)
+
+      preview(without_reason, as: boss)
+      dates = response.parsed_body.fetch("proposed_paydays").pluck("pay_date")
+      expect(expect_same_after_saving(values, as: boss)).to eq(dates)
+    end
+
+    it "shows the paydays of a late schedule before its reason is typed" do
+      saved_schedule!
+      preview(weekly_saturdays(pay_date_offset_days: 9, payday_exception_ends_on: ""), as: boss)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["proposed_paydays"].size).to eq(6)
+    end
+  end
+
+  describe "a number of days it can't use" do
+    def refusal(params, as: admin)
+      preview(params, as: as)
+      expect(response).to have_http_status(:unprocessable_entity), "#{params}: #{response.status} #{response.body}"
+      expect(response.parsed_body).not_to have_key("proposed_paydays")
+      response.parsed_body.values_at("field", "error")
+    end
+
+    before { biweekly! }
+
+    it "names the box and the numbers that work" do
+      [ -1, 8, 31, 400, "abc", "3.5", "3 days", "1e1" ].each do |days|
+        expect(refusal(change(pay_date_offset_days: days)))
+          .to eq([ "pay_date_offset_days", "Enter a whole number of days from 0 to 7." ]), days.inspect
+      end
+      [ "", " " ].each do |days|
+        expect(refusal(change(pay_date_offset_days: days)))
+          .to eq([ "pay_date_offset_days", "Enter how many days after the pay period ends people are paid." ])
+      end
+      expect(refusal(change.except(:pay_date_offset_days)).first).to eq("pay_date_offset_days")
+    end
+
+    it "takes zero and the limit" do
+      [ 0, 7, "7" ].each { |days| expect(body_for(change(pay_date_offset_days: days))["proposed_paydays"]).not_to be_empty }
+    end
+
+    it "goes by what this person may save, and by what AIRE needs" do
+      boss = create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_pp_super")
+      preview(change(pay_date_offset_days: 31), as: boss)
+      expect(response).to have_http_status(:ok), response.body
+      expect(refusal(change(pay_date_offset_days: 32), as: boss).last).to eq("Enter a whole number of days from 0 to 31.")
+
+      create(:time_tracking_source, company: company, source_type: "aire_services")
+      expect(refusal(change(pay_date_offset_days: 1)).last).to eq("Enter a whole number of days from 2 to 7.")
+    end
+
+    it "checks the cutoff and the exception's end date the same way" do
+      [ "", "-1", "32", "soon" ].each do |days|
+        expect(refusal(change(time_tracking_cutoff_days: days)))
+          .to eq([ "time_tracking_cutoff_days", "Enter a whole number of days from 0 to 31." ])
+      end
+
+      boss = create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_pp_super")
+      late = change(pay_date_offset_days: 9)
+      expect(refusal(late.merge(payday_exception_ends_on: "soon"), as: boss))
+        .to eq([ "payday_exception_ends_on", "Enter a valid date, or leave it blank." ])
+      expect(refusal(late.merge(payday_exception_ends_on: "2026-12-01"), as: boss))
+        .to eq([ "payday_exception_ends_on", "Choose a date on or after the day this schedule starts." ])
+    end
+
+    it "doesn't ask for days when pay dates are set by hand" do
+      expect(body_for(change(pay_date_rule: "manual", pay_date_offset_days: ""))["reason"]).to include("set by hand")
+    end
+  end
+
   describe "who can read it" do
     before do
       biweekly!

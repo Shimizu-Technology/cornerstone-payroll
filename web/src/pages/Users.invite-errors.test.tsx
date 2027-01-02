@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -106,6 +106,25 @@ describe('Invite User field errors', () => {
       email: 'portal@example.test', name: 'portal', role: 'client', client_access_level: 'manager', company_ids: [1],
     }));
     expect((await screen.findByRole('status')).textContent).toMatch(/Account created\./);
+  });
+
+  it('clears a search and filter that would hide the new person', async () => {
+    const before = { id: 41, name: 'Mina Example', email: 'mina@example.test', role: 'client', active: true, assigned_companies: [] } as never;
+    const invited = { id: 42, name: null, email: 'newhire@example.test', role: 'accountant', active: true, assigned_companies: [] } as never;
+    apiMocks.users.list.mockResolvedValue({ data: [before] });
+    apiMocks.users.create.mockResolvedValue({ data: invited, invitation_delivery_status: 'queued', invitation_sent: false });
+    const user = await openInvite();
+    await user.type(screen.getByRole('searchbox', { name: 'Find a person' }), 'mina');
+    await user.click(screen.getByRole('button', { name: /^Client logins/ }));
+    apiMocks.users.list.mockResolvedValue({ data: [before, invited] });
+    await user.type(screen.getByLabelText('Email address'), 'newhire@example.test');
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
+    await waitFor(() => expect(document.getElementById('user-row-42')).toBeTruthy());
+    expect((screen.getByRole('searchbox', { name: 'Find a person' }) as HTMLInputElement).value).toBe('');
+
+    // A person with no name yet opens with an empty name, not a broken box.
+    await user.click(within(document.getElementById('user-row-42')!).getByRole('button', { name: 'Edit' }));
+    expect(screen.getAllByDisplayValue('').length).toBeGreaterThan(0);
   });
 
   it('puts server refusals that name a field under that field', async () => {

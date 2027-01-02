@@ -514,6 +514,9 @@ export function Users() {
       }
 
       handleCancelAddNew();
+      // A search or filter could leave the new person out of the list.
+      setPeopleSearch('');
+      setPeopleFilter('all');
       await fetchUsers();
     } catch (err) {
       if (isReverificationCancelledError(err)) {
@@ -557,7 +560,7 @@ export function Users() {
     setClientSearch('');
     const activeGrant = user.active_tax_staff_access_grant ?? null;
     setEditingId(user.id);
-    setEditName(user.name);
+    setEditName(user.name ?? '');
     setEditRole(user.role);
     setEditClientAccess(user.client_access_level ?? 'manager');
     setEditOpenedAccess(user.client_access_level ?? 'manager');

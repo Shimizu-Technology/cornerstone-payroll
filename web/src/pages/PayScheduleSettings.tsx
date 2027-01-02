@@ -20,7 +20,7 @@ import { AlertTriangle, CalendarClock, CheckCircle2, Scale } from 'lucide-react'
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
 import { CLIENT_DEADLINES_ANCHOR, ClientDeadlinesCard, ComingPaydaysCard, ScrollToHash } from '@/components/payroll/ClientDeadlines';
 import { PaydayCalendarCard } from '@/components/payroll/PaydayCalendarCard';
-import { PaydayChangePreview } from '@/components/payroll/PaydayChangePreview';
+import { PaydayChangePreview, type PaydayFieldProblem } from '@/components/payroll/PaydayChangePreview';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -30,7 +30,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { payScheduleSettingsApi, type CompanyPayScheduleSetting, type OpenCalculatedHistoryRun, type PaydayPreviewParams, type PaydayRuleKey, type PayScheduleSettingsResponse } from '@/services/api';
+import { payScheduleSettingsApi, type CompanyPayScheduleSetting, type OpenCalculatedHistoryRun, type PaydayPreviewParams, type PaydayRuleKey, type PayScheduleChange, type PayScheduleSettingsResponse } from '@/services/api';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -152,6 +152,11 @@ function AppLink({ to, className, children }: { to: string; className: string; c
     : <a href={to} className={className}>{children}</a>;
 }
 
+/** Why the box above can't be used. */
+function FieldProblem({ id, message }: { id: string; message: string | null }) {
+  return message ? <p id={id} role="alert" className="text-sm font-medium text-danger-700">{message}</p> : null;
+}
+
 /** ⌘K lands on a section (#client-deadlines, #coming-paydays); only inside a router. */
 function HashLanding({ ready, formOpen, onOpenForm }: { ready: boolean; formOpen: boolean; onOpenForm: () => void }) {
   return useInRouterContext() ? <RoutedHashLanding ready={ready} formOpen={formOpen} onOpenForm={onOpenForm} /> : null;
@@ -178,24 +183,52 @@ function setPaydayWeekday(schedule: PaydayShape): number | null {
   return (((schedule.period_start_weekday + 6 + schedule.pay_date_offset_days) % 7) + 7) % 7;
 }
 
-/** The schedule on screen, with only the fields its own rules use, as a save would send it. */
-function paydayPreviewParams(form: FormState): PaydayPreviewParams {
+/** The schedule fields a save sends. The payday preview is made from the same ones. */
+function scheduleChange(form: FormState, { firmOps }: { firmOps: boolean }): PayScheduleChange {
   const weeks = form.period_rule === 'weekly' || form.period_rule === 'biweekly';
-  const setWeekdays = form.period_rule === 'semimonthly_nth_weekdays';
+  const afterPeriodEnd = form.pay_date_rule === 'days_after_period_end';
   return {
-    effective_on: form.effective_on,
     frequency: form.frequency,
     period_rule: form.period_rule,
-    pay_date_rule: form.pay_date_rule,
-    ...(form.pay_date_rule !== 'manual' ? { payday_non_business_day_rule: form.payday_non_business_day_rule } : {}),
-    ...(form.pay_date_rule === 'days_after_period_end' ? { pay_date_offset_days: form.pay_date_offset_days } : {}),
-    ...(weeks ? { period_start_weekday: form.period_start_weekday } : {}),
-    ...(form.period_rule === 'biweekly' && form.period_anchor_date ? { period_anchor_date: form.period_anchor_date } : {}),
-    ...(setWeekdays ? {
+    period_start_weekday: weeks ? form.period_start_weekday : null,
+    period_anchor_date: form.period_rule === 'biweekly' ? form.period_anchor_date : null,
+    ...(form.period_rule === 'semimonthly_nth_weekdays' ? {
       semimonthly_weekday: form.semimonthly_weekday,
       semimonthly_first_ordinal: form.semimonthly_first_ordinal,
       semimonthly_second_ordinal: form.semimonthly_second_ordinal,
     } : {}),
+    pay_date_rule: form.pay_date_rule,
+    pay_date_offset_days: afterPeriodEnd ? form.pay_date_offset_days : null,
+    ...(afterPeriodEnd && form.pay_date_offset_days > MAX_PAY_DATE_OFFSET_DAYS ? {
+      payday_exception_reason: form.payday_exception_reason.trim(),
+      payday_exception_ends_on: form.payday_exception_ends_on || null,
+    } : {}),
+    payroll_cutoff_days_before: form.payroll_cutoff_days_before,
+    time_tracking_cutoff_rule: form.time_tracking_cutoff_rule,
+    time_tracking_cutoff_days: form.time_tracking_cutoff_days,
+    payroll_cutoff_at_minutes: timeToMinutes(form.payroll_cutoff_time),
+    timezone: 'Pacific/Guam',
+    notes: form.notes,
+    ...(firmOps ? {
+      client_files_due_days_before_payday: form.client_files_due_days_before_payday,
+      client_approval_due_days_before_payday: form.client_approval_due_days_before_payday,
+    } : {}),
+  };
+}
+
+// What people wrote stays out of the web address. A save needs the exception's
+// reason, but no payday depends on it.
+const PREVIEW_LEAVES_OUT = new Set(['notes', 'payday_exception_reason']);
+
+/** What a save would send, so a field added to it later counts in the preview too. */
+function paydayPreviewParams(form: FormState): PaydayPreviewParams {
+  const schedule = scheduleChange(form, { firmOps: false });
+  return {
+    effective_on: form.effective_on,
+    ...(form.pay_date_rule !== 'manual' ? { payday_non_business_day_rule: form.payday_non_business_day_rule } : {}),
+    ...Object.fromEntries(Object.entries(schedule).filter(([field, value]) => value != null && value !== '' && !PREVIEW_LEAVES_OUT.has(field))),
+    // Sent blank too: an exception without an end date isn't the same as the saved one's.
+    ...('payday_exception_ends_on' in schedule ? { payday_exception_ends_on: schedule.payday_exception_ends_on ?? '' } : {}),
   };
 }
 
@@ -590,6 +623,12 @@ export function PayScheduleSettings() {
   const aireConnected = current?.aire_connected === true;
   const minimumOffset = aireConnected ? 2 : 0;
   const maximumOffset = isSuperAdmin ? 31 : MAX_PAY_DATE_OFFSET_DAYS;
+  // What the payday preview refused, shown beside the box it came from.
+  const [previewProblem, setPreviewProblem] = useState<PaydayFieldProblem | null>(null);
+  const problemWith = (field: PaydayFieldProblem['field']) => previewProblem?.field === field ? previewProblem.message : null;
+  const offsetProblem = problemWith('pay_date_offset_days');
+  const cutoffProblem = problemWith('time_tracking_cutoff_days');
+  const exceptionEndProblem = problemWith('payday_exception_ends_on');
   const requiresException = form?.pay_date_rule === 'days_after_period_end' && form.pay_date_offset_days > MAX_PAY_DATE_OFFSET_DAYS;
   const savedExceptions = [current?.pay_schedule, current?.upcoming_pay_schedule].filter(schedule => schedule?.payday_exception_reason);
   const firmOps = current?.firm_ops_enabled === true;
@@ -906,7 +945,6 @@ export function PayScheduleSettings() {
       setErrorConflict(false);
       setConflictReloadSummary(null);
       setSuccess(null);
-      const isSetWeekdays = form.period_rule === 'semimonthly_nth_weekdays';
       const baselineHolidayRule = hasBaselineForEffectiveOn
         ? effectiveDateRuleBaseline.rule
         : (current?.payday_rule?.rule ?? 'keep_in_calendar_year');
@@ -922,33 +960,7 @@ export function PayScheduleSettings() {
           payday_non_business_day_rule: form.payday_non_business_day_rule,
           operating_profile_lock_version: current?.operating_profile_lock_version ?? 0,
         } : {}),
-        pay_schedule: {
-          frequency: form.frequency,
-          period_rule: form.period_rule,
-          period_start_weekday: form.period_rule === 'weekly' || form.period_rule === 'biweekly' ? form.period_start_weekday : null,
-          period_anchor_date: form.period_rule === 'biweekly' ? form.period_anchor_date : null,
-          ...(isSetWeekdays ? {
-            semimonthly_weekday: form.semimonthly_weekday,
-            semimonthly_first_ordinal: form.semimonthly_first_ordinal,
-            semimonthly_second_ordinal: form.semimonthly_second_ordinal,
-          } : {}),
-          pay_date_rule: form.pay_date_rule,
-          pay_date_offset_days: form.pay_date_rule === 'days_after_period_end' ? form.pay_date_offset_days : null,
-          ...(requiresException ? {
-            payday_exception_reason: form.payday_exception_reason.trim(),
-            payday_exception_ends_on: form.payday_exception_ends_on || null,
-          } : {}),
-          payroll_cutoff_days_before: form.payroll_cutoff_days_before,
-          time_tracking_cutoff_rule: form.time_tracking_cutoff_rule,
-          time_tracking_cutoff_days: form.time_tracking_cutoff_days,
-          payroll_cutoff_at_minutes: cutoffMinutes,
-          timezone: 'Pacific/Guam',
-          notes: form.notes,
-          ...(firmOps ? {
-            client_files_due_days_before_payday: form.client_files_due_days_before_payday,
-            client_approval_due_days_before_payday: form.client_approval_due_days_before_payday,
-          } : {}),
-        },
+        pay_schedule: scheduleChange(form, { firmOps }),
         workweek: {
           starts_on_weekday: form.workweek_start_weekday,
           starts_at_minutes: 0,
@@ -1472,7 +1484,8 @@ export function PayScheduleSettings() {
                     id="pay-date-offset"
                     inputMode="numeric"
                     className="min-h-11"
-                    aria-describedby="pay-date-offset-help"
+                    aria-invalid={offsetProblem ? true : undefined}
+                    aria-describedby={offsetProblem ? 'pay-date-offset-problem pay-date-offset-help' : 'pay-date-offset-help'}
                     value={form.pay_date_offset_days}
                     restoreOnEmpty
                     onValueChange={(days) => {
@@ -1492,6 +1505,7 @@ export function PayScheduleSettings() {
                       });
                     }}
                   />
+                  <FieldProblem id="pay-date-offset-problem" message={offsetProblem} />
                   <p id="pay-date-offset-help" className="text-xs leading-5 text-neutral-600">
                     Enter {minimumOffset}–{maximumOffset} calendar days.
                     {minimumOffset === 0 && ' Enter 0 if payday is the last day of the pay period.'}
@@ -1548,12 +1562,13 @@ export function PayScheduleSettings() {
                 </div>
                 <div className="min-w-0 space-y-2 sm:col-span-2">
                   <Label htmlFor="payday-exception-ends-on">Exception end date (optional)</Label>
-                  <Input id="payday-exception-ends-on" type="date" className="min-h-11" min={form.effective_on} value={form.payday_exception_ends_on} onChange={(event) => setForm({ ...form, payday_exception_ends_on: event.target.value })} />
+                  <Input id="payday-exception-ends-on" type="date" className="min-h-11" aria-invalid={exceptionEndProblem ? true : undefined} aria-describedby={exceptionEndProblem ? 'payday-exception-ends-on-problem' : undefined} min={form.effective_on} value={form.payday_exception_ends_on} onChange={(event) => setForm({ ...form, payday_exception_ends_on: event.target.value })} />
+                  <FieldProblem id="payday-exception-ends-on-problem" message={exceptionEndProblem} />
                   <p className="text-xs text-neutral-600">Periods ending after this date need a new approval or a schedule of 7 days or fewer.</p>
                 </div>
               </>}
               <div className="min-w-0 space-y-2 sm:col-span-2"><Label htmlFor="time-cutoff-rule">Last day to send hours</Label><Select id="time-cutoff-rule" className="min-h-11 w-full max-w-full" value={form.time_tracking_cutoff_rule} onChange={(event) => setForm({ ...form, time_tracking_cutoff_rule: event.target.value as FormState['time_tracking_cutoff_rule'] })}><option value="before_pay_date">Before this payroll's pay date</option><option value="after_previous_regular_payday">After the previous regular payday</option></Select><p className="text-xs leading-5 text-neutral-500">Hours from the time clock that come in after this wait for a later payroll. Adjustment payrolls and check delivery dates don’t move it.</p></div>
-              <div className="min-w-0 space-y-2"><Label htmlFor="time-cutoff-days">Calendar days {form.time_tracking_cutoff_rule === 'before_pay_date' ? 'before' : 'after'}</Label><NumericInput id="time-cutoff-days" inputMode="numeric" className="min-h-11" min={0} value={form.time_tracking_cutoff_days} restoreOnEmpty onValueChange={(days) => setForm({ ...form, time_tracking_cutoff_days: days ?? form.time_tracking_cutoff_days })} /></div>
+              <div className="min-w-0 space-y-2"><Label htmlFor="time-cutoff-days">Calendar days {form.time_tracking_cutoff_rule === 'before_pay_date' ? 'before' : 'after'}</Label><NumericInput id="time-cutoff-days" inputMode="numeric" className="min-h-11" min={0} aria-invalid={cutoffProblem ? true : undefined} aria-describedby={cutoffProblem ? 'time-cutoff-days-problem' : undefined} value={form.time_tracking_cutoff_days} restoreOnEmpty onValueChange={(days) => setForm({ ...form, time_tracking_cutoff_days: days ?? form.time_tracking_cutoff_days })} /><FieldProblem id="time-cutoff-days-problem" message={cutoffProblem} /></div>
               <div className="min-w-0 space-y-2"><Label htmlFor="cutoff-time">Time of day (Guam)</Label><Input id="cutoff-time" type="time" className="min-h-11" value={form.payroll_cutoff_time} onChange={(event) => setForm({ ...form, payroll_cutoff_time: event.target.value })} />{aireConnected && <p className="text-xs leading-5 text-neutral-600">The connected time clock uses this same day and time.</p>}</div>
             </CardContent>
           </Card>
@@ -1582,7 +1597,7 @@ export function PayScheduleSettings() {
             </CardContent>
           </Card>
         </fieldset>
-        {showPaydayPreview && <PaydayChangePreview params={paydayPreviewParams(form)} />}
+        {showPaydayPreview && <PaydayChangePreview params={paydayPreviewParams(form)} onFieldProblem={setPreviewProblem} />}
         </>}
 
         {paydayCalendar}

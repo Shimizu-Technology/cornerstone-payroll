@@ -678,6 +678,35 @@ describe('Year-end checklist', () => {
     expect(screen.getByText('Ready')).toBeTruthy();
   });
 
+  it('says which file can go now and which waits when only the 1099 code is missing', async () => {
+    const file = (key: string, more: Record<string, unknown>) => ({
+      key, title: key, description: '', detail: '', format: 'txt', contains_full_ssn: true, draft: false, available: true, unavailable_reason: null,
+      download: { path: `/admin/reports/${key}`, params: { year: 2026 } }, ...more,
+    });
+    const printing = (documents: unknown[]) => step('print_and_file', 8, 'Print and file', 'available', { data: { final: true, documents } } as never);
+    const show = (documents: unknown[]) => {
+      cleanup();
+      mocks.checklist.mockResolvedValue(checklist([...working(), printing(documents)], { status: 'ready', issue_count: 0, next_step: null }));
+      renderPage();
+    };
+    const waiting = file('form_1099_pub1220', { available: false, missing_transmitter_code: true });
+
+    show([file('w2_efile', {}), waiting]);
+    expect(await screen.findByText('You can file the W-2s now. The 1099 file still needs: Guam e-file code (TCC).')).toBeTruthy();
+    expect(screen.queryByText(/To file, add your firm’s e-file details first/)).toBeNull();
+    const jump = screen.getByRole('link', { name: 'Print and file' });
+    expect(jump.getAttribute('href')).toBe('#step-print_and_file');
+    // One blue button: the one that files something now.
+    expect(jump.className).toContain('bg-primary-700');
+    const add = screen.getAllByRole('link', { name: 'Add e-file details' });
+    expect(add.every((link) => !link.className.includes('bg-primary-700'))).toBe(true);
+
+    show([file('w2_efile', { missing_firm_fields: ['ein'] }), waiting]);
+    expect(await screen.findByText(/To file, add your firm’s e-file details first\./)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Print and file' }).className).not.toContain('bg-primary-700');
+    expect(screen.getAllByRole('link', { name: 'Add e-file details' })[0].className).toContain('bg-primary-700');
+  });
+
   it('opens print and file when marking ready on this page makes the copies final, and keeps a later collapse', async () => {
     const markedReady = step('mark_ready', 7, 'Mark W-2s ready', 'done', { data: { filing: { status: 'filing_ready', stale: false, marked_ready_at: '2026-11-19T02:00:00Z', notes: null }, can_mark_ready: true, remaining_before_ready: 0 } });
     mocks.checklist
