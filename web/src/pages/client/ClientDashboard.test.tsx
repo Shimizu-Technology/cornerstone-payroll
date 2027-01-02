@@ -5,9 +5,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clientDashboardApi, clientPayPeriodsApi, clientReportsApi } from '@/services/api';
 import { ClientDashboard } from './ClientDashboard';
 
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Cornerstone' }) }));
+const mocks = vi.hoisted(() => ({ filesOn: false }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2, activeOrganizationName: 'Cornerstone', activeCompany: { id: 2, portal_payroll_files_enabled: mocks.filesOn } }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
-vi.mock('@/components/payroll-submissions/PayrollFilesEntry', () => ({ PayrollFilesEntry: () => null }));
+vi.mock('@/components/payroll-submissions/PayrollFilesEntry', () => ({ PayrollFilesEntry: () => (mocks.filesOn ? <p>Files card</p> : null) }));
 vi.mock('@/services/api', () => ({
   // payroll.firm_ops off: the existing dashboard (ClientDashboard.firm-ops.test.tsx covers on).
   clientDashboardApi: { summary: vi.fn().mockResolvedValue({ data: { enabled: false } }) },
@@ -21,7 +22,7 @@ const emptyPayroll = {
   meta: { current_page: 1, per_page: 100, total_count: 0, total_pages: 0, statuses: {}, sources: {}, years: [] },
 };
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); mocks.filesOn = false; });
 
 it.each([true, false])('offers a dashboard approval link only when decision access is %s', async canDecide => {
   const payroll = {
@@ -140,7 +141,7 @@ it('formats the pay period and payday in Recent payrolls', async () => {
   expect(await screen.findByRole('button', { name: /Oct 26 – Nov 8, 2026.*Nov 11, 2026/ })).toBeTruthy();
 });
 
-it('clarifies the recent payroll count against YTD total and uses a 3-column grid for quick links', async () => {
+it('shows two useful numbers and uses a 3-column grid for quick links', async () => {
   vi.mocked(clientPayPeriodsApi.list).mockResolvedValueOnce(emptyPayroll);
   vi.mocked(clientReportsApi.dashboard).mockResolvedValueOnce({
     stats: {
@@ -161,7 +162,9 @@ it('clarifies the recent payroll count against YTD total and uses a 3-column gri
 
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
 
-  expect(await screen.findByText('Shown below · 22 this year')).toBeTruthy();
+  expect(await screen.findByText('10 on file in all')).toBeTruthy();
+  // Tiles that only repeated the list below or counted files are gone.
+  expect(screen.queryByText(/Shown below|Uploaded documents/)).toBeNull();
   const quickLinksGrid = screen.getByRole('button', { name: /Employees/ }).closest('.grid');
   expect(quickLinksGrid?.className).toContain('lg:grid-cols-3');
   expect(quickLinksGrid?.className).not.toContain('xl:grid-cols-4');
@@ -261,4 +264,36 @@ it('labels take-home pay and shows the payday’s total cost beside it, only whe
   expect(without.textContent).toContain('Take-home pay');
   expect(without.textContent).not.toContain('Total cost');
   expect(screen.getByText(/Total cost is pay before taxes plus the taxes and benefits your business pays\./)).toBeTruthy();
+});
+
+it('puts the files to send first and says the job once, unless a payroll needs approval', async () => {
+  mocks.filesOn = true;
+  const open = { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: 'waiting_for_files' };
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValueOnce({ ...emptyPayroll, open_period: open } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+  const view = render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  expect(await screen.findByText('Files card')).toBeTruthy();
+  await screen.findByText('Active employees');
+  await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'Needs your attention' })).toBeNull());
+  expect(screen.queryByText('No payroll needs your approval right now.')).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Open pay period files' })).toBeNull();
+  view.unmount();
+
+  const waiting = { id: 19, start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', status: 'approved', client_review_status: 'pending', can_decide_payroll_review: true };
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValueOnce({ ...emptyPayroll, pay_periods: [waiting] } as unknown as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  const approve = await screen.findByRole('link', { name: 'Open payroll preview' });
+  expect(approve.compareDocumentPosition(screen.getByText('Files card')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it.each([
+  [{ year: 2027, payroll_count: 0, total_payroll_cost: 0 }, '2027, no finished paydays yet'],
+  [{ year: 2027, payroll_count: 2, total_payroll_cost: 3000.5 }, '2027 so far'],
+  [{ year: 2026, payroll_count: 0, total_payroll_cost: 900.25 }, '2026, from earlier records'],
+])('names the year beside the payroll cost: %j', async (totals, says) => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValueOnce(emptyPayroll);
+  vi.mocked(clientReportsApi.dashboard).mockResolvedValueOnce({
+    stats: { active_employees: 3, total_employees: 3, ytd_totals: totals, recent_payrolls: [] },
+  } as unknown as Awaited<ReturnType<typeof clientReportsApi.dashboard>>);
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  expect(await screen.findByText(says)).toBeTruthy();
 });

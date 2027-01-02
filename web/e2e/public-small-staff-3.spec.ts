@@ -462,7 +462,7 @@ for (const viewport of VIEWPORTS) {
     test('Documents points to the W-2 card on Reports', async ({ page }) => {
       await clientRoutes(page);
       await page.goto('/documents');
-      await expect(page.getByText('No uploaded documents yet')).toBeVisible();
+      await expect(page.getByText(/^No (uploaded )?documents yet/)).toBeVisible();
       await check(page.getByRole('link', { name: 'Your staff’s W-2s on Reports' })).toHaveAttribute('href', '/reports#staff-w2s');
       await page.getByText('Looking for your staff’s W-2s?').scrollIntoViewIfNeeded();
       await shot(page, 'documents-w2', width);

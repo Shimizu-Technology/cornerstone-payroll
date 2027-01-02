@@ -293,7 +293,7 @@ describe('#4 and #10 Log completed work keeps the job on another date and confir
     await user.click(within(card).getByRole('button', { name: 'Log completed work' }));
     const form = within(card).getByTestId('completed-work-form');
     await user.selectOptions(within(form).getByLabelText('Completed work site'), '102');
-    await user.selectOptions(within(form).getByLabelText('Completed work category'), '201');
+    await user.selectOptions(within(form).getByLabelText('Job for completed work'), '201');
     return { user, card, form };
   }
 
@@ -304,7 +304,7 @@ describe('#4 and #10 Log completed work keeps the job on another date and confir
     await user.type(within(form).getByLabelText('Start time'), '09:00');
     await user.type(within(form).getByLabelText('End time'), '12:00');
     expect((within(form).getByLabelText('Completed work site') as HTMLSelectElement).value).toBe('102');
-    expect((within(form).getByLabelText('Completed work category') as HTMLSelectElement).value).toBe('201');
+    expect((within(form).getByLabelText('Job for completed work') as HTMLSelectElement).value).toBe('201');
     await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
 
     await waitFor(() => expect(posts).toHaveLength(1));
@@ -334,7 +334,7 @@ describe('#4 and #10 Log completed work keeps the job on another date and confir
     fireEvent.change(within(form).getByLabelText('Date (Guam time)'), { target: { value: '2026-12-07' } });
     await waitFor(() => expect(within(form).queryByTestId('recovery-choices-refresh-warning')).toBeNull());
     expect((within(form).getByLabelText('Completed work site') as HTMLSelectElement).value).toBe('102');
-    expect((within(form).getByLabelText('Completed work category') as HTMLSelectElement).value).toBe('201');
+    expect((within(form).getByLabelText('Job for completed work') as HTMLSelectElement).value).toBe('201');
   });
 
   it('sends without a job only after Continue without site & category', async () => {
@@ -496,7 +496,7 @@ describe('review follow-ups', () => {
     await user.click(within(await logCard()).getByRole('button', { name: 'Log completed work' }));
     const form = within(await logCard()).getByTestId('completed-work-form');
     const siteSelect = (): HTMLSelectElement => within(form).getByLabelText('Completed work site') as HTMLSelectElement;
-    const categorySelect = (): HTMLSelectElement => within(form).getByLabelText('Completed work category') as HTMLSelectElement;
+    const categorySelect = (): HTMLSelectElement => within(form).getByLabelText('Job for completed work') as HTMLSelectElement;
     await user.selectOptions(siteSelect(), '102');
     await user.selectOptions(categorySelect(), '201');
     await user.type(within(form).getByLabelText('Start time'), '06:00');

@@ -109,7 +109,7 @@ describe('a contractor on Home', () => {
     expect(within(card).getByRole('button', { name: /Clock in/ })).toBeTruthy();
 
     await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/schedule'))).toBe(true));
-    expect(screen.queryByRole('heading', { name: 'Schedule & work choices' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'My schedule' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Open schedule' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Time off' })).toBeNull();
   });
@@ -145,8 +145,8 @@ describe('the contractor schedule card', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
     fireEvent.click(await screen.findByRole('link', { name: 'Open schedule' }));
-    await screen.findByRole('heading', { level: 1, name: 'Schedule & work choices' });
-    await screen.findByRole('heading', { name: 'My upcoming shifts' });
+    await screen.findByRole('heading', { level: 1, name: 'My schedule' });
+    await screen.findByText(/Your week|My upcoming shifts/);
     const before = scheduleCalls(fetchMock);
     hang = true;
     fireEvent.click(screen.getAllByRole('link', { name: 'Home' })[0]);
@@ -168,6 +168,10 @@ describe('a W-2 employee on Home', () => {
     expect(within(card).getByTestId('clock-location-notice').textContent).toMatch(/^Your employer checks/);
     expect(await screen.findByRole('link', { name: 'Open schedule' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Time off' })).toBeTruthy();
+    // Right under the clock: the schedule isn't in the bottom bar (round 2, point 9).
+    const schedule = screen.getByRole('region', { name: 'My schedule' });
+    const cards = Array.from(document.querySelectorAll('.emp-card'));
+    expect(cards.indexOf(schedule)).toBe(cards.indexOf(card) + 1);
     // The schedule card makes no read of its own for an employee.
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/schedule'))).toBe(false);
   });

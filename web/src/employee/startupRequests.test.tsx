@@ -70,7 +70,7 @@ describe('opening the employee app', () => {
     expect(requests.filter((request) => request === 'GET /employee/context')).toHaveLength(1);
     const firstPayRead = requests.findIndex((request) => PAY_READS.test(request));
     expect(firstPayRead).toBeGreaterThan(requests.indexOf('GET /employee/context'));
-    expect(screen.getByRole('link', { name: 'Open Withholding' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Go to your W-4' })).toBeTruthy();
   });
 
   it('still refreshes the W-4 task when Home opens again later in the visit', async () => {

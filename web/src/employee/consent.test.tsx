@@ -130,7 +130,7 @@ describe('employee electronic-delivery consent screens', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByRole('heading', { level: 1, name: 'My info' })).toBeTruthy();
-    expect(screen.queryByRole('region', { name: 'Electronic pay statements' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'How you get pay stubs' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Electronic Form W-2GU' })).toBeNull();
 
     // Also hidden on Tax forms
@@ -154,7 +154,7 @@ describe('employee electronic-delivery consent screens', () => {
     }));
     render(<EmployeeApp />);
 
-    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const payCard = await screen.findByRole('region', { name: 'How you get pay stubs' });
     const toggle = within(payCard).getByRole('button', { name: 'Read the disclosure' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(within(payCard).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).not.toBeNull();
@@ -176,7 +176,7 @@ describe('employee electronic-delivery consent screens', () => {
       'GET /employee/delivery_consents': () => Response.json(payload),
     }));
     render(<EmployeeApp />);
-    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const payCard = await screen.findByRole('region', { name: 'How you get pay stubs' });
     expect(within(payCard).getByText('Yours come only in this app. No paper copy is sent.')).toBeTruthy();
     expect(payCard.textContent).not.toContain('Today, choosing only saves your answer');
   });
@@ -195,11 +195,14 @@ describe('employee electronic-delivery consent screens', () => {
     }));
     const first = render(<EmployeeApp />);
 
-    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const payCard = await screen.findByRole('region', { name: 'How you get pay stubs' });
     expect(within(payCard).getByText('Paper delivery')).toBeTruthy();
     expect(payCard.textContent).not.toMatch(/\bpilot\b/i);
     expect(within(payCard).getByText(/^Today, choosing only saves your answer, and paper copies still come\. When paperless delivery starts, saying yes means you get yours only in this app\.$/)).toBeTruthy();
-    // Consent can't be given with the disclosure folded away.
+    // The long terms wait until someone wants to choose, and consent can't be given without them.
+    expect(within(payCard).queryByRole('checkbox')).toBeNull();
+    expect(within(payCard).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).toBeTruthy();
+    await userEvent.click(within(payCard).getByRole('button', { name: 'Choose paper or paperless' }));
     expect(within(payCard).queryByRole('button', { name: 'Read the disclosure' })).toBeNull();
     expect(within(payCard).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).toBeNull();
     expect(within(payCard).getByRole('checkbox')).toBeTruthy();
@@ -219,7 +222,7 @@ describe('employee electronic-delivery consent screens', () => {
     }));
     render(<EmployeeApp />);
 
-    expect(await screen.findByRole('region', { name: 'Electronic pay statements' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'How you get pay stubs' })).toBeTruthy();
     expect(screen.getAllByTestId('draft-wording-marker')).toHaveLength(2);
   });
 
@@ -268,6 +271,7 @@ describe('employee electronic-delivery consent screens', () => {
     render(<EmployeeApp />);
 
     const card = await screen.findByRole('region', { name: 'Electronic Form W-2GU' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose paper or electronic W-2GU' }));
     const submitBtn = within(card).getByRole('button', { name: 'Consent to electronic Form W-2GU' });
     expect((submitBtn as HTMLButtonElement).disabled).toBe(true);
 
@@ -284,7 +288,12 @@ describe('employee electronic-delivery consent screens', () => {
     const dialog = await screen.findByTestId('dev-preview-step-up');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
 
-    expect(await screen.findByText(/Consent recorded for electronic Form W-2GU\. Paper copies still continue for now\./)).toBeTruthy();
+    // The card folds back, says what was saved where the form was, and focus is there.
+    const agreed = await within(card).findByTestId('consent-saved');
+    expect(agreed.textContent).toContain('Consent recorded for electronic Form W-2GU. Paper copies still continue for now.');
+    expect(document.activeElement).toBe(agreed);
+    expect(within(card).queryByRole('checkbox')).toBeNull();
+    expect(within(card).getByText(/You get paper Form W-2GU unless you consent\./).closest('[hidden]')).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/\bpilot\b/i);
     expect(lastConsentBody).toMatchObject({
       kind: 'w2gu',
@@ -301,7 +310,11 @@ describe('employee electronic-delivery consent screens', () => {
     const confirmRegion = within(card).getByRole('region', { name: 'Confirm paper delivery' });
     expect(confirmRegion.textContent).not.toMatch(/Cornerstone/i);
     await userEvent.click(within(confirmRegion).getByRole('button', { name: 'Confirm paper delivery' }));
-    expect(await screen.findByText("Saved. You'll get paper copies.")).toBeTruthy();
+    const switchedBack = await within(card).findByTestId('consent-saved');
+    expect(switchedBack.textContent).toContain("Saved. You'll get paper copies.");
+    expect(document.activeElement).toBe(switchedBack);
+    expect(within(card).queryByRole('checkbox')).toBeNull();
+    expect(within(card).getByText(/You get paper Form W-2GU unless you consent\./).closest('[hidden]')).toBeTruthy();
     expect(screen.queryByTestId('dev-preview-step-up')).toBeNull();
   });
 
@@ -327,7 +340,7 @@ describe('employee electronic-delivery consent screens', () => {
     }));
     render(<EmployeeApp />);
 
-    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const payCard = await screen.findByRole('region', { name: 'How you get pay stubs' });
     const w2Card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
     // Former employees cannot give new consent
     expect(within(w2Card).queryByRole('button', { name: /Consent to electronic/ })).toBeNull();
@@ -364,7 +377,7 @@ describe('employee electronic-delivery consent screens', () => {
     }));
     render(<EmployeeApp />);
 
-    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const payCard = await screen.findByRole('region', { name: 'How you get pay stubs' });
     const w2Card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
     expect(within(payCard).getByText('We emailed you a confirmation of this change.')).toBeTruthy();
     expect(within(w2Card).queryByText(/written confirmation/)).toBeNull();
@@ -392,7 +405,7 @@ describe('employee electronic-delivery consent screens', () => {
     }));
     render(<EmployeeApp />);
 
-    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const payCard = await screen.findByRole('region', { name: 'How you get pay stubs' });
     const w2Card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
 
     await userEvent.click(within(w2Card).getByRole('button', { name: 'Print' }));
@@ -429,7 +442,7 @@ describe('employee electronic-delivery consent screens', () => {
     }));
     render(<EmployeeApp />);
 
-    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const payCard = await screen.findByRole('region', { name: 'How you get pay stubs' });
     const w2Card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
     expect(payCard.textContent).toContain('Nov 26, 2026');
     expect(payCard.textContent).not.toContain('Nov 25, 2026');

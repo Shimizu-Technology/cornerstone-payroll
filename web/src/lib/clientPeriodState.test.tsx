@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -90,7 +90,13 @@ function show(place: Screen, row: Row, changes: object = {}): void {
 }
 
 async function region(place: Screen): Promise<HTMLElement> {
-  if (place === 'dashboard') return (await screen.findByText(/^Next payroll ·/)).parentElement as HTMLElement;
+  // The files card covers a period with files to send; the Next payroll card says the rest.
+  if (place === 'dashboard') return waitFor(() => {
+    const text = document.body.textContent ?? '';
+    expect(text).toMatch(/Dec 7 – 20, 2026/);
+    expect(text).not.toContain('Checking for payroll approvals');
+    return document.body;
+  });
   if (place === 'dashboard with firm dates') return (await screen.findByText('Payroll Dec 7 – 20, 2026')).closest('[role="region"]') as HTMLElement;
   if (place === 'Pay periods') return (await screen.findByRole('heading', { name: 'Dec 7 – 20, 2026' })).parentElement as HTMLElement;
   if (place === 'files card') return (await screen.findByText('Payroll Dec 7 – 20, 2026')).closest('[role="region"]') as HTMLElement;
@@ -128,7 +134,8 @@ describe.each(rows)('$name', row => {
     expect(new Set(labels)).toEqual(new Set([row.expected ? 'Expected pay date' : 'Pay date']));
 
     // The sentence. The list and the card show the badge alone; the firm card asks for what to do instead.
-    if (['dashboard', 'Pay periods', 'files page'].includes(place)) expect(text).toContain(row.sentence);
+    const filesCardAlone = place === 'dashboard' && !screen.queryByRole('heading', { name: 'Next payroll' });
+    if (['dashboard', 'Pay periods', 'files page'].includes(place) && !filesCardAlone) expect(text).toContain(row.sentence);
     if (place === 'dashboard with firm dates' && row.action?.kind === 'waiting_on_cornerstone') expect(text).toContain(row.sentence);
     const contradictions = rows.filter(other => other.state !== row.state && !row.sentence.startsWith(other.sentence.replace(/\.$/, ''))).map(other => other.sentence);
     for (const sentence of contradictions) expect(text).not.toContain(sentence);

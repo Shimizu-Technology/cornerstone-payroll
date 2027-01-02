@@ -29,10 +29,15 @@ function downloadProblem(error: unknown): string {
   return "We couldn't download this summary. Try again.";
 }
 
-/** The amounts by status that aren't zero, for one row: "1.00 Approved · 0.50 Pending review". */
+/** Time clock says "Waiting for approval" for the same hours, so this page does too. The PDF and CSV keep the API's label. */
+function statusLabel(status: WorkSummaryState['statuses'][number]): string {
+  return status.key === 'pending' ? 'Waiting for approval' : status.label;
+}
+
+/** The amounts by status that aren't zero, for one row: "1.00 Approved · 0.50 Waiting for approval". */
 function statusLine(byStatus: Record<string, WorkSummaryAmount>, statuses: WorkSummaryState['statuses']): string | null {
   if (statuses.length < 2) return null;
-  const parts = statuses.filter((status) => byStatus[status.key]?.minutes).map((status) => `${byStatus[status.key].hours} ${status.label}`);
+  const parts = statuses.filter((status) => byStatus[status.key]?.minutes).map((status) => `${byStatus[status.key].hours} ${statusLabel(status)}`);
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -134,6 +139,9 @@ function WorkSummaryView({ state, period, onSelectPeriod, onRetry, download, onS
 }): ReactElement {
   const data = state.status === 'ready' ? state.data : null;
   const selected = data?.period.key ?? period ?? '';
+  // Where the hours came from, only when they came from more than one place.
+  const sources = data?.sources.filter((source) => data.totals.bySource[source.key].minutes !== 0) ?? [];
+  const earlier = data?.periods.filter((row) => row.startDate < data.period.startDate).sort((a, b) => b.startDate.localeCompare(a.startDate))[0];
   const downloadPeriod = useCallback((format: WorkSummaryFormat) => download(selected, format), [download, selected]);
 
   return (
@@ -151,12 +159,12 @@ function WorkSummaryView({ state, period, onSelectPeriod, onRetry, download, onS
         </div>
       </Card>
 
-      {state.status === 'loading' && <Card><SkeletonRows rows={4} label="Loading your work summary" /></Card>}
-      {state.status === 'error' && <Card><LoadProblem kind={state.kind} onRetry={onRetry} what="your work summary" /></Card>}
+      {state.status === 'loading' && <Card><SkeletonRows rows={4} label="Loading your hours" /></Card>}
+      {state.status === 'error' && <Card><LoadProblem kind={state.kind} onRetry={onRetry} what="your hours" /></Card>}
       {state.status === 'unavailable' && (
         <Card>
           <div className="flex flex-col items-start gap-2" role="alert">
-            <p className="text-neutral-700">Your work summary isn&apos;t available right now.</p>
+            <p className="text-neutral-700">Your hours can&apos;t be shown right now.</p>
             <EmpButton variant="secondary" className="emp-btn-small" onClick={onRetry}>Try again</EmpButton>
           </div>
         </Card>
@@ -165,19 +173,24 @@ function WorkSummaryView({ state, period, onSelectPeriod, onRetry, download, onS
       {data && (
         <>
           <Card title="Total">
+            {data.totals.minutes === 0 ? (
+              <div className="space-y-2">
+                <p className="font-semibold text-neutral-900">No hours yet for {data.period.label}.</p>
+                {earlier && <EmpButton variant="secondary" onClick={() => onSelectPeriod(earlier.key)}>See {earlier.label}</EmpButton>}
+              </div>
+            ) : <>
             <p className="emp-summary-total">
               <span className="font-display text-3xl font-extrabold tabular-nums">{data.totals.hours}</span>
               <span className="text-neutral-600"> hours · {durationLabel(data.totals.minutes)}</span>
             </p>
-            <p className="mb-3 text-sm text-neutral-600">{data.period.sourceLabel}: {data.period.label}</p>
             <dl className="emp-summary-breakdown">
-              {data.statuses.map((status) => (
+              {data.statuses.filter((status) => data.totals.byStatus[status.key].minutes !== 0).map((status) => (
                 <div key={status.key}>
-                  <dt>{status.label}</dt>
+                  <dt>{statusLabel(status)}</dt>
                   <dd>{data.totals.byStatus[status.key].hours} h</dd>
                 </div>
               ))}
-              {data.sources.length > 1 && data.sources.map((source) => (
+              {sources.length > 1 && sources.map((source) => (
                 <div key={source.key}>
                   <dt>{source.key === 'clock' ? 'Time clock shifts' : source.label}</dt>
                   <dd>{data.totals.bySource[source.key].hours} h</dd>
@@ -185,10 +198,11 @@ function WorkSummaryView({ state, period, onSelectPeriod, onRetry, download, onS
               ))}
             </dl>
             <Downloads data={data} download={downloadPeriod} onSessionError={onSessionError} />
+            </>}
           </Card>
-          <Card title="By client, category and task">
+          {data.totals.minutes !== 0 && <Card title="By client, category and task">
             <Breakdown data={data} />
-          </Card>
+          </Card>}
           <Card title="What's included">
             <ul className="emp-summary-notes">
               {data.notes.map((note) => <li key={note}>{note}</li>)}
@@ -239,14 +253,14 @@ export function WorkSummaryScreen(): ReactElement {
 
   if (!enabled) {
     return (
-      <Page title="Work summary" before={back}>
-        <Card><Placeholder icon={ChartColumn} title="Work summary is not available"><p>Time clock is not turned on for this employer.</p></Placeholder></Card>
+      <Page title="My hours" before={back}>
+        <Card><Placeholder icon={ChartColumn} title="Your hours aren't shown here"><p>Time clock is not turned on for this employer.</p></Placeholder></Card>
       </Page>
     );
   }
 
   return (
-    <Page title="Work summary" before={back}>
+    <Page title="My hours" before={back}>
       <WorkSummaryView
         state={state}
         period={period}

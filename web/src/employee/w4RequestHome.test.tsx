@@ -85,7 +85,7 @@ describe('the W-4 request prompt on Home', () => {
     });
     render(<EmployeeApp />);
 
-    expect(await screen.findByRole('link', { name: 'Open Withholding' })).toBeTruthy();
+    expect(await screen.findByRole('link', { name: 'Go to your W-4' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: PROMPT })).toBeNull();
   });
 

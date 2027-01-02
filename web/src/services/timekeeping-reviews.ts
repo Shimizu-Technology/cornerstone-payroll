@@ -331,6 +331,8 @@ export interface TimekeepingShiftReviewItem {
   current_review_status: ShiftReviewStatus;
   auto_approved?: boolean;
   has_exceptions: boolean;
+  /** The server's answer for the card's color and the "Needs attention" list. */
+  needs_attention?: boolean;
   /** Attendance evidence from clock-in (p2.08); absent for older shifts. */
   attendance?: AttendanceSummary | null;
   location_flagged?: boolean;
@@ -439,9 +441,12 @@ export interface TimekeepingReviewWorkspace {
     /** Shifts still clocked in or on a break. */
     open_count?: number;
     approved_count: number;
+    /** Approved shifts whose overtime still waits for a yes or no. They are in "To do" as well as Approved. */
+    overtime_waiting_count?: number;
     denied_count: number;
     needs_correction_count: number;
     exceptions_count: number;
+    needs_attention_count?: number;
     overtime_flagged_count: number;
     auto_closed_count?: number;
     stuck_count?: number;
@@ -650,6 +655,7 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
       employee_id?: number | string;
       status?: string;
       exceptions_only?: boolean;
+      needs_attention?: boolean;
       flag?: ReviewQueueFlag;
       sort?: ReviewQueueSort;
       work_date_from?: string;
@@ -661,6 +667,7 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
       if (filters?.employee_id) query.set('employee_id', String(filters.employee_id));
       if (filters?.status && filters.status !== 'all') query.set('status', filters.status);
       if (filters?.exceptions_only) query.set('exceptions_only', 'true');
+      if (filters?.needs_attention) query.set('needs_attention', 'true');
       if (filters?.flag && filters.flag !== 'all') query.set('flag', filters.flag);
       if (filters?.sort && filters.sort !== 'newest') query.set('sort', filters.sort);
       if (filters?.work_date_from) query.set('work_date_from', filters.work_date_from);

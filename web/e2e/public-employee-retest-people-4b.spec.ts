@@ -124,6 +124,34 @@ for (const width of [390, 1280]) {
       });
     });
 
+    test('the pay stub card is at the top once the cards above it load, until the person scrolls', async ({ page }) => {
+      await open(page, '/taxes', 'keep_paper');
+      const line = page.getByTestId('pay-stub-delivery');
+      await expect(line).toContainText('You chose paper.');
+      const aboveLoads = Promise.withResolvers<void>();
+      await page.route(/\/api\/v1\/employee\/(profile|job)(\?|$)/, async (route: Route) => {
+        await aboveLoads.promise;
+        await route.fallback();
+      });
+      await line.getByRole('link', { name: 'Change how you get pay stubs' }).click();
+      const card = page.locator('#delivery-pay_statements');
+      await expect(card).toBeFocused();
+      const top = async (): Promise<number> => Math.round((await card.boundingBox())!.y);
+      aboveLoads.resolve();
+      await expect(page.getByRole('region', { name: 'Contact details' })).toBeAttached();
+      await expect(page.getByText('Loading your job')).toHaveCount(0);
+      await page.waitForTimeout(300);
+      const settled = await top();
+      expect(settled).toBeGreaterThanOrEqual(0);
+      expect(settled).toBeLessThanOrEqual(120);
+      // Scrolling away is the person's choice: nothing pulls them back.
+      await page.mouse.move(200, 400);
+      await page.mouse.wheel(0, -300);
+      await expect.poll(top).toBeGreaterThan(settled + 50);
+      await page.waitForTimeout(300);
+      expect(await top()).toBeGreaterThan(settled + 50);
+    });
+
     test('a link straight to My info\'s pay stub card still lands there when the answers load slowly', async ({ page }) => {
       await open(page, '/pay', 'keep_paper');
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();

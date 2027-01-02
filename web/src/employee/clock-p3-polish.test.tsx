@@ -161,6 +161,25 @@ describe('where the next clock-in starts', () => {
     await starts({ site: '101', category: 'Dish station' });
   });
 
+  it('puts Clock in above the pickers once a job is picked, and below them when one still has to be chosen', async () => {
+    const buttonFirst = async (): Promise<boolean> => {
+      const chips = await screen.findByTestId('clock-work-chips');
+      const button = screen.getByRole('button', { name: 'Clock in' });
+      return Boolean(button.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING);
+    };
+    show([shift({ work_choice: workChoice, work_category_switches: [toDish] })]);
+    await starts({ site: '101', category: 'Dish station' });
+    expect(await buttonFirst()).toBe(true);
+    // Changing the pick never moves the button under the finger.
+    await userEvent.setup().click(within(screen.getByTestId('clock-work-chips')).getAllByRole('button')[0]);
+    expect(await buttonFirst()).toBe(true);
+    cleanup();
+
+    show([shift({ work_choice: workChoice, work_category_switches: [{ ...toDish, to_work_category_id: '299', to_work_category_name: 'Night bake' }] })]);
+    await starts({ site: '102', category: null });
+    expect(await buttonFirst()).toBe(false);
+  });
+
   it('falls back to the usual site when the last job is no longer theirs, rather than an earlier job', async () => {
     show([shift({ work_choice: workChoice, work_category_switches: [{ ...toDish, to_work_category_id: '299', to_work_category_name: 'Night bake' }] })]);
     await starts({ site: '102', category: null });

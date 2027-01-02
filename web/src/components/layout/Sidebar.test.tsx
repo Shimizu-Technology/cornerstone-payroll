@@ -462,20 +462,20 @@ it('shows Team Access navigation only to client managers when payroll.firm_ops i
   actor.access = 'manager';
   actor.firmOpsEnabled = false;
   const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Who can sign in' })).toBeNull();
 
   actor.firmOpsEnabled = true;
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-  expect(screen.getByRole('link', { name: 'Team Access' }).getAttribute('href')).toBe('/team-access');
+  expect(screen.getByRole('link', { name: 'Who can sign in' }).getAttribute('href')).toBe('/team-access');
 
   actor.access = 'viewer';
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Who can sign in' })).toBeNull();
 
   actor.access = 'manager';
   actor.practicePortal = true;
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Who can sign in' })).toBeNull();
 });
 
 it('keeps Updates to verify dormant and exposes it to payroll operators when a client is active or has open work', () => {

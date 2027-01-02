@@ -132,7 +132,8 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     const alert = await within(clockCard).findByTestId('hours-alert');
     expect(alert.textContent).toContain('Hours so far');
     expect(alert.textContent).toContain('Today 2.5 h of 8 h · This week 2.5 h of 40 h');
-    expect(alert.textContent).toContain("they don't change your pay");
+    // Nothing has been passed yet, so nothing explains what an alert is.
+    expect(alert.textContent).not.toContain("they don't change your pay");
     expect(within(clockCard).getByText(/this company needs one to clock in/)).toBeTruthy();
     expect(within(clockCard).getByText('No shift scheduled today')).toBeTruthy();
 
@@ -142,6 +143,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
     await waitFor(() => expect(within(card).getByTestId('hours-alert').textContent).toContain("Hours alert: you passed today's hours alert"));
     expect(within(card).getByTestId('hours-alert').textContent).toContain('Today 8.5 h of 8 h');
+    expect(within(card).getByTestId('hours-alert').textContent).toMatch(/heads-up.*pay/);
   });
 
   it('switches work category mid-shift with one action key and shows a refused switch plainly', async () => {
@@ -183,7 +185,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     expect(await within(clockCard).findByText('Harbor Yard · Kitchen')).toBeTruthy();
     expect(within(clockCard).queryByTestId('hours-alert')).toBeNull();
 
-    const picker = within(clockCard).getByRole('combobox', { name: 'Switch to work category' });
+    const picker = within(clockCard).getByRole('combobox', { name: 'Switch to job' });
     expect(within(picker).queryByRole('option', { name: 'Kitchen' })).toBeNull();
     await userEvent.selectOptions(picker, '2');
     await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
@@ -195,7 +197,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     expect(typeof switchBodies[0].action_key).toBe('string');
 
     refuseNext = true;
-    await userEvent.selectOptions(within(clockCard).getByRole('combobox', { name: 'Switch to work category' }), '1');
+    await userEvent.selectOptions(within(clockCard).getByRole('combobox', { name: 'Switch to job' }), '1');
     await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
     expect(await within(clockCard).findByText(/less than a minute after your last change/)).toBeTruthy();
     expect(switchBodies[1]).toMatchObject({ work_category_id: '1' });
@@ -224,9 +226,9 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     render(<EmployeeApp />);
     const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
     const switcher = await within(clockCard).findByTestId('work-category-switch');
-    const picker = within(switcher).getByRole<HTMLSelectElement>('combobox', { name: 'Switch to work category' });
+    const picker = within(switcher).getByRole<HTMLSelectElement>('combobox', { name: 'Switch to job' });
     expect(picker.disabled).toBe(true);
-    expect(within(picker).getByRole('option', { name: 'Choose a category' })).toBeTruthy();
+    expect(within(picker).getByRole('option', { name: 'Choose a job' })).toBeTruthy();
     const waitButton = within(switcher).getByRole<HTMLButtonElement>('button', { name: 'You can switch in a moment' });
     expect(waitButton.disabled).toBe(true);
     expect(within(switcher).queryByRole('button', { name: 'Switch work' })).toBeNull();
@@ -266,13 +268,13 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     render(<EmployeeApp />);
     const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
     // Two hours into the shift, so the switcher is open.
-    await userEvent.selectOptions(await within(clockCard).findByRole('combobox', { name: 'Switch to work category' }), '2');
+    await userEvent.selectOptions(await within(clockCard).findByRole('combobox', { name: 'Switch to job' }), '2');
     await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
 
     expect(await within(clockCard).findByText('Harbor Yard · Prep')).toBeTruthy();
     const switcher = within(clockCard).getByTestId('work-category-switch');
     expect(within(switcher).getByText('Switched to Prep.')).toBeTruthy();
-    expect(within(switcher).getByRole<HTMLSelectElement>('combobox', { name: 'Switch to work category' }).disabled).toBe(true);
+    expect(within(switcher).getByRole<HTMLSelectElement>('combobox', { name: 'Switch to job' }).disabled).toBe(true);
     expect(within(switcher).getByRole<HTMLButtonElement>('button', { name: 'You can switch in a moment' }).disabled).toBe(true);
   });
 
@@ -305,7 +307,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     render(<EmployeeApp />);
     const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
     expect(await within(clockCard).findByText('Harbor Yard · Kitchen')).toBeTruthy();
-    await userEvent.selectOptions(within(clockCard).getByRole('combobox', { name: 'Switch to work category' }), '2');
+    await userEvent.selectOptions(within(clockCard).getByRole('combobox', { name: 'Switch to job' }), '2');
     await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
 
     expect(await within(clockCard).findByText('Harbor Yard · Prep')).toBeTruthy();
@@ -353,7 +355,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     expect(within(switcher).getByText('Switched to Prep.')).toBeTruthy();
     expect(within(switcher).getByRole('alert').textContent).toMatch(/couldn.t be refreshed just now/);
     // Nothing else is assigned, so the switch button is gone too.
-    expect(within(switcher).queryByRole('combobox', { name: 'Switch to work category' })).toBeNull();
+    expect(within(switcher).queryByRole('combobox', { name: 'Switch to job' })).toBeNull();
     expect(within(switcher).queryByRole('button')).toBeNull();
   });
 
@@ -372,7 +374,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     render(<EmployeeApp />);
     const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
     expect(await within(clockCard).findByText('Harbor Yard · Kitchen')).toBeTruthy();
-    expect(within(clockCard).queryByRole('combobox', { name: 'Switch to work category' })).toBeNull();
+    expect(within(clockCard).queryByRole('combobox', { name: 'Switch to job' })).toBeNull();
     expect(within(clockCard).queryByTestId('work-category-switch')).toBeNull();
     expect(within(clockCard).queryByTestId('hours-alert')).toBeNull();
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/clock/category_switches'))).toBe(false);
@@ -521,8 +523,8 @@ describe('switching work on the phone clock with one other job', () => {
 
   it('keeps the picker with two or more other jobs', async () => {
     const { switcher, bodies } = await openSwitcher({ choices: threeWorkChoices });
-    const picker = switcher.getByRole('combobox', { name: 'Switch to work category' });
-    expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual(['Choose a category', 'Prep', 'Front counter']);
+    const picker = switcher.getByRole('combobox', { name: 'Switch to job' });
+    expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual(['Choose a job', 'Prep', 'Front counter']);
     expect(switcher.queryByRole('button', { name: /^Switch to/ })).toBeNull();
     await userEvent.selectOptions(picker, '2');
     await userEvent.click(switcher.getByRole('button', { name: 'Switch work' }));

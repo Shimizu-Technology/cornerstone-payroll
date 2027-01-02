@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { ActionFeedback } from '@/components/ui/action-feedback';
+import { Alert } from '@/components/ui/alert';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { AskFirm } from '@/components/client-portal/AskFirm';
@@ -34,9 +35,9 @@ const SKIP_REASONS: Record<string, string> = {
   recipient_removed: 'You were removed from this client’s alert list.',
   access_revoked: 'Your access changed before it was sent.',
   resource_unavailable: 'The item is no longer available.',
-  email_delivery_disabled: 'Email delivery is off for now.',
+  email_delivery_disabled: 'Emails were off.',
   email_not_configured: 'Email is not set up yet.',
-  staging_contained: 'Held in the staging environment.',
+  staging_contained: 'This is a practice copy of the app, so nothing was emailed.',
 };
 
 export function NotificationSettings(): ReactElement {
@@ -111,47 +112,36 @@ export function NotificationSettings(): ReactElement {
   return (
     <div>
       {/* "Ask" and any other way out ask first when choices aren't saved. */}
-      <UnsavedPayrollChangesGuard dirty={dirty} message="You haven’t saved your notification choices. Leave without saving them?" />
-      <Header organizationWide title="Notifications" description="Choose when you get emails about portal activity." mobileSticky={false} />
+      <UnsavedPayrollChangesGuard dirty={dirty} message="You haven’t saved your email choices. Leave without saving them?" />
+      <Header organizationWide={!isClient} title="Notifications" description={isClient ? `Choose which emails you get from ${firm}.` : 'Choose which emails you get about your clients.'} mobileSticky={false} />
       <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6 lg:p-8">
         {loadError && (
           <div className="space-y-3">
-            <ActionFeedback tone="error" message={`Notification settings unavailable. ${loadError}`} />
+            <ActionFeedback tone="error" message={`Your email choices didn’t load. ${loadError}`} />
             <Button variant="outline" onClick={() => void load()}>Retry</Button>
           </div>
         )}
-        {!settings && !loadError && <p className="text-sm text-neutral-500">Loading notification settings…</p>}
+        {!settings && !loadError && <p className="text-sm text-neutral-500">Loading your email choices…</p>}
 
         {settings && (
           <>
             {!settings.email_delivery_enabled && (
-              <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm leading-6 text-blue-900">
-                Email delivery is off for now. Your choices are saved and alerts are recorded, but no email is sent until email sending is turned on for the app.
-              </p>
-            )}
-
-            {showReminder && (
-              // Payroll reminders are the firm's setting, and this page can't read who is on them.
-              <Card>
-                <CardHeader>
-                  <CardTitle>Reminder before files are due</CardTitle>
-                  <CardDescription>
-                    Only {firm} can set up a reminder email before your payroll files are due. This page can’t show whether one is on for you, so ask {firm} to turn one on or check.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <AskFirm question="Want a reminder before files are due?" subject="Reminder before payroll files are due"
-                    body="Can you send me a reminder email before our payroll files are due? If one is already on for me, please let me know." />
-                </CardContent>
-              </Card>
+              <Alert tone="warning">
+                <p className="font-semibold">Emails are off right now, so none of these are being sent.</p>
+                <p className="mt-1">
+                  {isClient
+                    ? <>Only {firm} can get them turned on. Until then, look for new messages and payrolls here in the app. What you choose below is kept for when emails are on.</>
+                    : <>They’re off for everyone, clients included, until the people who run this app turn them on. What you choose below is kept for then.</>}
+                </p>
+              </Alert>
             )}
 
             <Card>
               <CardHeader>
-                <CardTitle>Email alerts</CardTitle>
+                <CardTitle>When to email you</CardTitle>
                 <CardDescription>
-                  Emails never include pay amounts, employee names, messages or file details, only a link to sign in.
-                  Daily digests arrive at {settings.digest_time_label.replace(/Chamorro Time$/i, 'Guam time')}. Unread counts in the app stay on either way.
+                  Emails never show pay, names or messages, only a link to sign in. The morning email comes at{' '}
+                  {settings.digest_time_label.replace(/Chamorro Time$/i, 'Guam time')}.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -170,27 +160,43 @@ export function NotificationSettings(): ReactElement {
                           disabled={saving}
                           onChange={(event) => { setSaved(false); setModes((current) => ({ ...current, [category.key]: event.target.value as NotificationDeliveryMode })); }}
                         >
-                          <option value="immediate">Immediately{category.default_mode === 'immediate' ? ' (recommended)' : ''}</option>
-                          <option value="digest">Daily digest{category.default_mode === 'digest' ? ' (recommended)' : ''}</option>
-                          <option value="off">Off</option>
+                          <option value="immediate">Right away{category.default_mode === 'immediate' ? ' (recommended)' : ''}</option>
+                          <option value="digest">One email each morning{category.default_mode === 'digest' ? ' (recommended)' : ''}</option>
+                          <option value="off">Don’t email me</option>
                         </Select>
                       </div>
                     </li>
                   ))}
                 </ul>
-                {saved && <ActionFeedback tone="success" message="Notification settings saved." />}
+                {saved && <ActionFeedback tone="success" message="Email choices saved." />}
               </CardContent>
             </Card>
+
+            {showReminder && (
+              // Payroll reminders are the firm's setting, and this page can't read who is on them.
+              <Card>
+                <CardHeader>
+                  <CardTitle>Reminder before files are due</CardTitle>
+                  <CardDescription>
+                    Only {firm} can set up a reminder email before your payroll files are due. This page can’t show whether one is on for you, so ask {firm} to turn one on or check.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <AskFirm question="Want a reminder before files are due?" subject="Reminder before payroll files are due"
+                    body="Can you send me a reminder email before our payroll files are due? If one is already on for me, please let me know." />
+                </CardContent>
+              </Card>
+            )}
 
             {settings.administration && (
               <Card>
                 <CardHeader>
                   <CardTitle>Clients with no account team</CardTitle>
-                  <CardDescription>Portal work from the last 30 days that nobody on staff was assigned to hear about.</CardDescription>
+                  <CardDescription>Client activity from the last 30 days that nobody on staff was told about.</CardDescription>
                 </CardHeader>
                 <CardContent>
                   {settings.administration.clients_without_recipients.length === 0
-                    ? <p className="text-sm text-neutral-600">Every client with recent portal activity has an account team.</p>
+                    ? <p className="text-sm text-neutral-600">Every client with recent activity has an account team.</p>
                     : (
                       <ul className="divide-y divide-neutral-100">
                         {settings.administration.clients_without_recipients.map((client) => (
@@ -210,14 +216,13 @@ export function NotificationSettings(): ReactElement {
               </Card>
             )}
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Recent alerts</CardTitle>
-                <CardDescription>Your last {settings.recent_alerts.length || 20} portal alerts and what happened to each email.</CardDescription>
-              </CardHeader>
-              <CardContent>
+            <details className="rounded-2xl border border-neutral-200 bg-white">
+              <summary className="flex min-h-11 cursor-pointer items-center px-4 py-3 text-sm font-semibold text-neutral-900 sm:px-6">
+                Recent alerts and what happened to each email
+              </summary>
+              <div className="px-4 pb-4 sm:px-6">
                 {settings.recent_alerts.length === 0
-                  ? <p className="text-sm text-neutral-600">No portal alerts yet.</p>
+                  ? <p className="text-sm text-neutral-600">No alerts yet.</p>
                   : (
                     <ul className="divide-y divide-neutral-100">
                       {settings.recent_alerts.map((alert) => {
@@ -234,26 +239,26 @@ export function NotificationSettings(): ReactElement {
                               )}
                               {alert.status === 'pending' && (
                                 <p className="text-xs text-neutral-600">
-                                  {alert.delivery_mode === 'digest' ? 'In the next daily digest' : 'Sending shortly'} · after {formatGuamDateTime(alert.deliver_after)}
+                                  {alert.delivery_mode === 'digest' ? 'In the next morning email' : 'Sending shortly'} · after {formatGuamDateTime(alert.deliver_after)}
                                 </p>
                               )}
                             </div>
-                            <Badge variant={status.variant}>{status.label}</Badge>
+                            <Badge variant={status.variant} className="w-fit shrink-0">{status.label}</Badge>
                           </li>
                         );
                       })}
                     </ul>
                   )}
-              </CardContent>
-            </Card>
+              </div>
+            </details>
           </>
         )}
       </div>
-      {settings && (
-        <div className={`border-t border-neutral-200 bg-white px-4 py-3 sm:px-6 ${dirty ? 'sticky bottom-(--app-sticky-bottom) z-20 pb-[max(0.75rem,env(safe-area-inset-bottom))]' : ''}`}>
+      {settings && (dirty || saving || saveError) && (
+        <div className="sticky bottom-(--app-sticky-bottom) z-20 border-t border-neutral-200 bg-white px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
           <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3">
-            {dirty && <p className="text-sm font-medium text-neutral-700">Unsaved notification settings</p>}
-            <Button onClick={() => void save()} disabled={!dirty || saving} loading={saving} loadingLabel="Saving…">Save settings</Button>
+            {dirty && <p className="text-sm font-medium text-neutral-700">Not saved yet</p>}
+            <Button onClick={() => void save()} disabled={!dirty || saving} loading={saving} loadingLabel="Saving…">Save changes</Button>
           </div>
           {saveError && <ActionFeedback tone="error" message={saveError} />}
         </div>

@@ -543,7 +543,7 @@ export function TimeOnlyScreen(): ReactElement {
                 <EntryList entries={state.time.entries} />
               </Card>
               <section aria-labelledby="emp-time-summary-heading" className="space-y-4">
-                <h2 id="emp-time-summary-heading" className="emp-h2">Work summary</h2>
+                <h2 id="emp-time-summary-heading" className="emp-h2">My hours</h2>
                 <TimeOnlySummary
                   key={state.time.grant.id}
                   api={api}

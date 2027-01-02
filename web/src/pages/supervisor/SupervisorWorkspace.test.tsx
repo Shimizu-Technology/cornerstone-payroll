@@ -211,7 +211,7 @@ describe('SupervisorWorkspace', () => {
       viewer: { role: 'time_supervisor', review_groups: [{ id: 3, name: 'North' }], employee_view_available: true },
     });
     renderAt('/supervisor/roles-access');
-    expect(await screen.findByText('Review groups: North.')).toBeTruthy();
+    expect(await screen.findByText('You approve time for: North.')).toBeTruthy();
     expect(screen.getByText('You also have an employee view here, with the same sign-in.')).toBeTruthy();
     expect(timekeepingRolesAccessApi.getAdminGuide).not.toHaveBeenCalled();
   });

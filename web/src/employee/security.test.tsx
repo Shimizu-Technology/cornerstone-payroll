@@ -32,6 +32,12 @@ describe('Sign-in & security', () => {
     expect(screen.getByTestId('recovery').textContent).toBe('Lost your phone? Use a backup code or ask Harbor Finch Kitchen.');
   });
 
+  it('keeps the company name and a way back at the top, like the rest of the app', () => {
+    renderSecurity(false);
+    expect(screen.getByText('Harbor Finch Kitchen')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Back' }).getAttribute('href')).toBe('/');
+  });
+
   it('keeps "your manager" for an employee', () => {
     renderSecurity(false);
     expect(screen.getByTestId('recovery').textContent).toBe('Lost your phone? Use a backup code or ask your manager at Harbor Finch Kitchen.');

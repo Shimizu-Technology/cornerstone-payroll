@@ -175,6 +175,25 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
   </>;
 }
 
+/** What the form asks for, in its own order, before the first page is filled in. The form's own words start below it. */
+function W4Before(): ReactElement {
+  return <Card title="Before you start">
+    <div className="space-y-3" data-testid="w4-before">
+      <p>It takes about 10 minutes. Each page is saved when you continue, so you can stop and come back. In order, you’ll need:</p>
+      <ol className="list-decimal space-y-1 pl-6">
+        <li>Your name, mailing address and Social Security number, and whether you’re a nonresident alien for tax purposes</li>
+        <li>Your filing status, like single or married</li>
+        <li>Whether you have another job, or your spouse works</li>
+        <li>Your children and other people you support, if any</li>
+        <li>Other income, deductions, or extra tax you want taken out, if any</li>
+        <li>Whether you claim exemption from withholding. The page gives the form’s conditions.</li>
+        <li>A last look, then a code to confirm it’s you, and your signature</li>
+      </ol>
+      <p>Pages 2 to 6 have the official instructions under the questions.</p>
+    </div>
+  </Card>;
+}
+
 function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => void }): ReactElement {
   const { api, state, memory, reportError } = useReadySession();
   const firm = usePayrollFirmName();
@@ -364,6 +383,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
           `It should apply no later than the first payroll paid on or after ${longDate(receipt.due_on)}.`}</p>
         <W4Download id={receipt.id} year={receipt.year} receivedOn={receipt.received_on} />
       </div></Card>}
+      {screen === 'identity' && !draft && <W4Before />}
       {screen !== 'receipt' && <Card>
         <form id="employee-w4-step" aria-label={heading} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
           {error !== null && <div ref={errorContainer} className="scroll-mt-4">

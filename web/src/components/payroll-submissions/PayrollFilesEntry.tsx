@@ -40,7 +40,7 @@ function detailLine(period: PeriodSummary, firm: string): string {
   return parts.join(' · ');
 }
 
-/** The client Home entry to Pay Period Files: the current period, its status, and how it differs from Pay Periods. */
+/** The client Home entry to Pay Period Files: the current period, its status and the one thing to do. */
 export function PayrollFilesEntry(): ReactElement | null {
   const { activeCompany } = useCompany();
   return hasPortalSubmittableAdapter(activeCompany) && activeCompany
@@ -91,8 +91,7 @@ function EnabledPayrollFilesEntry({ sourcePhrase }: { sourcePhrase: string }): R
               </div>
             )}
             <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-700">
-              <span className="font-semibold">Pay period files</span> is where {viewOnly ? `client managers send ${firm} ${sourcePhrase} and report changes for a pay period.` : `you send ${firm} ${sourcePhrase} and report changes for a pay period.`}
-              {' '}<span className="font-semibold">Pay periods</span> shows open payrolls, published previews and payroll history.
+              {viewOnly ? `Client managers send ${firm} ${sourcePhrase} and report changes for a pay period here.` : `Send ${firm} ${sourcePhrase} and report changes for a pay period here.`}
             </p>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row lg:flex-col lg:items-stretch">

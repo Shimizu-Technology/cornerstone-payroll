@@ -395,12 +395,13 @@ describe('when the disclosure changes while agreeing', () => {
     }));
     render(<EmployeeApp />);
 
-    const card = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose paper or paperless' }));
     await userEvent.click(within(card).getByRole('checkbox'));
     await userEvent.click(within(card).getByRole('button', { name: 'Consent to electronic pay statements' }));
     await userEvent.click(within(await screen.findByTestId('dev-preview-step-up')).getByRole('button', { name: 'Confirm' }));
 
-    const refreshed = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const refreshed = await screen.findByRole('region', { name: 'How you get pay stubs' });
     expect(await within(refreshed).findByText('Updated wording for electronic pay statements.')).toBeTruthy();
     expect(within(refreshed).getByRole('alert').textContent).toContain('check the box again to agree');
     expect((within(refreshed).getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
@@ -612,13 +613,48 @@ describe('Keep paper on the consent cards', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
 
-    const card = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
+    // Reading the terms first doesn't leave them open after the answer.
+    await userEvent.click(within(card).getByRole('button', { name: 'Read the disclosure' }));
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose paper or paperless' }));
     await userEvent.click(within(card).getByRole('button', { name: 'Keep paper pay statements' }));
-    expect(await screen.findByText("Saved. You'll keep getting paper pay statements.")).toBeTruthy();
+    const saved = await within(card).findByTestId('consent-saved');
+    expect(saved.textContent).toContain("Saved. You'll keep getting paper pay statements.");
+    expect(document.activeElement).toBe(saved);
     expect(within(card).getByText('Paper delivery (your choice)')).toBeTruthy();
+    // The long terms fold away again.
     expect(within(card).queryByRole('button', { name: 'Keep paper pay statements' })).toBeNull();
-    // Consent is still there for later.
+    expect(within(card).queryByRole('checkbox')).toBeNull();
+    expect(within(card).getByText('Electronic pay statements under Guam UETA.').closest('[hidden]')).toBeTruthy();
+    // Consent is still there for later, and what was saved leaves while they choose again.
+    await userEvent.click(within(card).getByRole('button', { name: 'Change to paperless' }));
     expect(within(card).getByRole('button', { name: 'Consent to electronic pay statements' })).toBeTruthy();
+    expect(within(card).queryByTestId('consent-saved')).toBeNull();
+  });
+
+  it('folds the card the link opened once the answer is saved, and opens it again from the link', async () => {
+    openAt('/my-info#delivery-pay_statements');
+    let answer: Answer = 'not_answered';
+    vi.stubGlobal('fetch', respond({
+      ...session(),
+      '/employee/profile': () => Response.json({ legal_name: 'Jordan Reyes', email: 'jordan@example.test' }),
+      'GET /employee/delivery_consents': () => Response.json(consents({ pay: answer })),
+      'POST /employee/delivery_consents/keep_paper': () => {
+        answer = 'keep_paper';
+        return Response.json(consents({ pay: 'keep_paper' }));
+      },
+    }));
+    render(<EmployeeApp />);
+    const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Keep paper pay statements' }));
+    expect(await within(card).findByTestId('consent-saved')).toBeTruthy();
+    expect(within(card).queryByRole('checkbox')).toBeNull();
+
+    await userEvent.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'Tax forms' }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Change how you get pay stubs' }));
+    const again = await screen.findByRole('region', { name: 'How you get pay stubs' });
+    expect(window.location.pathname).toBe('/my-info');
+    expect(within(again).getByRole('checkbox')).toBeTruthy();
   });
 });
 
@@ -652,7 +688,7 @@ describe('Pay and Tax forms', () => {
     const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
     expect(card.textContent).toContain('You chose paper. Today, choosing only saves your answer');
     await userEvent.click(within(card).getByRole('link', { name: 'Change how you get pay stubs' }));
-    const payStubs = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const payStubs = await screen.findByRole('region', { name: 'How you get pay stubs' });
     expect(window.location.pathname).toBe('/my-info');
     expect(document.activeElement).toBe(payStubs);
   });

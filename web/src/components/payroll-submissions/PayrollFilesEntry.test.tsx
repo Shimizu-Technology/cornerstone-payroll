@@ -34,7 +34,7 @@ const period = (overrides: Partial<PeriodSummary>): PeriodSummary => ({
 });
 const renderEntry = () => render(<MemoryRouter><PayrollFilesEntry /></MemoryRouter>);
 
-it('leads the client Home to the current period with its status and the Pay Periods difference', async () => {
+it('leads the client Home to the current period with its status and one button', async () => {
   mocks.list.mockResolvedValue({ data: [
     period({ ref: '2026-11-16_2026-11-29', label: 'Nov 16 – Nov 29, 2026', open_for_files: false, opens_on: '2026-11-29', pay_date: '2026-12-03' }),
     period({}),
@@ -45,7 +45,8 @@ it('leads the client Home to the current period with its status and the Pay Peri
   expect(screen.getByText(/Pay date Nov 5, 2026/)).toBeTruthy();
   const send = screen.getByRole('link', { name: 'Send payroll files' });
   expect(send.getAttribute('href')).toBe('/payroll-files/2026-10-19_2026-11-01');
-  expect(screen.getByText(/shows open payrolls, published previews and payroll history/)).toBeTruthy();
+  // No lesson about two menu names: one line says what this card is for.
+  expect(screen.getByText('Send your payroll firm the Revel payroll and report changes for a pay period here.')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'See all pay periods for files' }).getAttribute('href')).toBe('/payroll-files');
 });
 

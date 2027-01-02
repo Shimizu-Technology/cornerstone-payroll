@@ -722,11 +722,11 @@ export function WorkLinesScreen(): ReactElement {
         </Card>
       )}
 
-      <Card title="Work summary">
+      <Card title="My hours">
         <p className="text-sm text-neutral-700">See your hours for a pay period by client and task, and download them as CSV or PDF.</p>
         <Link to={WORK_SUMMARY_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
           <ChartColumn aria-hidden="true" className="size-4" />
-          View work summary
+          See my hours
         </Link>
       </Card>
     </Page>

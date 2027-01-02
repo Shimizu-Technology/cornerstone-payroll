@@ -18,9 +18,9 @@ export function RolesAccessGuidePanel({ guide }: { guide: RolesAccessGuide }): R
             You are signed in as <span className="font-semibold text-neutral-950">{viewerRole?.name ?? 'a user'}</span>.
           </p>
           {guide.viewer.review_groups.length > 0 ? (
-            <p>Review groups: {guide.viewer.review_groups.map((group) => group.name).join(', ')}.</p>
+            <p>You approve time for: {guide.viewer.review_groups.map((group) => group.name).join(', ')}.</p>
           ) : (
-            <p>You are not assigned to a review group here yet. An organization admin assigns review groups.</p>
+            <p>You don&apos;t approve anyone&apos;s time here yet. An organization admin can add you as a reviewer.</p>
           )}
           {guide.viewer.employee_view_available && <p>You also have an employee view here, with the same sign-in.</p>}
         </CardContent>

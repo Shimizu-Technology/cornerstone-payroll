@@ -409,15 +409,16 @@ export function HomeTab(): ReactElement {
           <ClockHomeCard key={`clock:${session.link.id}`} />
         </Suspense>
       )}
-      {/* What they asked for, only while it waits or was just answered. Nothing holds its place: most days there is nothing. */}
-      <Suspense fallback={null}><AskedForHomeLine key={`asked:${session.link.id}`} /></Suspense>
-      <NextPayday />
-      <JobLine />
+      {/* The schedule isn't in the bottom bar, so it sits right under the clock (round 2, point 9). */}
       {session.info.features.phoneClock && (
         <Suspense fallback={null}>
           <ScheduleHomeCard key={`schedule:${session.link.id}`} />
         </Suspense>
       )}
+      {/* What they asked for, only while it waits or was just answered. Nothing holds its place: most days there is nothing. */}
+      <Suspense fallback={null}><AskedForHomeLine key={`asked:${session.link.id}`} /></Suspense>
+      <NextPayday />
+      <JobLine />
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info} />}
       {/* A contractor's W-9, in the same place as the W-4 prompt (piece 3b). */}
       {session.info.workerType === '1099' && <W9RequestCard key={`w9:${session.link.id}`} />}
@@ -508,7 +509,7 @@ function W4HomeTask({ initial }: { initial: W4HomeState }): ReactElement | null 
               ? `This was due ${longDate(task.dueOn)}. Complete it as soon as you can.`
               : `Please complete it by ${longDate(task.dueOn)}.`)
             : 'Your employer asked you to fill out this form.'}</p>
-          <EmpButtonLink to="/taxes/withholding">Open Withholding</EmpButtonLink>
+          <EmpButtonLink to="/taxes/withholding">Go to your W-4</EmpButtonLink>
         </>
       )}
     </Card>
@@ -1149,6 +1150,7 @@ export function StubDetailView({
   );
   const period = formatDateRange(stub.periodStart, stub.periodEnd);
   const hours = stubHoursLabel(stub.totalHours, { contractor });
+  const problemId = `emp-stub-problem-${stub.id}`;
   const quickbooks = stub.source === 'quickbooks';
   const hasOnlyYtdEarnings = stub.earnings.length > 0 && stub.earnings.every(isYtdOnlyEarning);
   return (
@@ -1163,6 +1165,14 @@ export function StubDetailView({
         <PaidLine statement={stub} />
         {stub.notice && <p role="status">{stub.notice}</p>}
         {!stub.withdrawn && hours && <p className="text-neutral-700">{hours}</p>}
+        {/* The contacts are at the end of a long stub: this goes straight to them. */}
+        {!stub.withdrawn && (
+          <button type="button" className="emp-link" data-testid="stub-problem-link" onClick={() => {
+            const contacts = document.getElementById(problemId);
+            contacts?.scrollIntoView?.({ block: 'start' });
+            contacts?.focus({ preventScroll: true });
+          }}>Something looks wrong? See who to tell</button>
+        )}
       </header>
 
       {!stub.withdrawn && <>
@@ -1248,7 +1258,9 @@ export function StubDetailView({
           <p className="emp-hint">This PDF is the original QuickBooks stub from before the recorded adjustment, so its amounts differ from the ones above.</p>
         )}
       </>}
-      <Suspense fallback={null}><SomethingLooksWrong payDate={stub.payDate} /></Suspense>
+      <div id={problemId} tabIndex={-1} className="scroll-mt-4">
+        <Suspense fallback={null}><SomethingLooksWrong payDate={stub.payDate} /></Suspense>
+      </div>
       <PrevNext siblings={siblings} id={stub.id} linkSuffix={linkSuffix} className="emp-prevnext-bottom" newScreen={newScreen} />
     </article>
   );

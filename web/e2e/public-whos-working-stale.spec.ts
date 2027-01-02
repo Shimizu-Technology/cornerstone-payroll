@@ -107,7 +107,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await expect(normal).toContainText('since 12:05 AM');
     await expect(warned).toContainText('since yesterday 1:00 PM · 11h 20m worked');
     await expect(warned.getByText('Automatic clock-out due soon')).toBeVisible();
-    await expect(warned.getByText('No set schedule')).toBeVisible();
+    await expect(warned.getByText('No set schedule')).toHaveCount(0);
     await expect(onBreak).toContainText('since Sat, Dec 26, 1:00 PM · 2h worked');
     await expect(onBreak).toContainText('(since yesterday 11:50 PM)');
     await expect(onBreak.getByTestId('forgotten-clock-out')).toContainText('Started Sat, Dec 26 at 1:00 PM. May have forgotten to clock out.');
@@ -144,7 +144,7 @@ test('Today uses the same Guam days and clock-out warning wording', async ({ pag
   await expect(today.getByText('Late or not in only counts people whose time you review.')).toBeVisible();
   await expect(today.getByText('In since yesterday 1:00 PM')).toBeVisible();
   await expect(today.getByText('Automatic clock-out due soon')).toBeVisible();
-  await expect(today.getByText('No set schedule')).toBeVisible();
+  await expect(today.getByText('No set schedule')).toHaveCount(0);
   await expect(today.getByText('Lunch since yesterday 11:50 PM')).toBeVisible();
   await expect(today.getByText('In since Sat, Dec 26, 1:00 PM')).toBeVisible();
   await expect(today.getByText('May have forgotten to clock out.')).toHaveCount(2);

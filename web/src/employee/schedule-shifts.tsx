@@ -64,7 +64,7 @@ export function UpcomingShiftsCard({ shifts }: { shifts: WorkerScheduledShift[] 
   return (
     <Card title="My upcoming shifts">
       {shifts.length > 0 ? (
-        <ul className="divide-y divide-[var(--border)]">
+        <ul className="divide-y divide-neutral-200">
           {shifts.map((shift) => <ShiftLine key={shift.id} shift={shift} showDay />)}
         </ul>
       ) : (
@@ -73,6 +73,22 @@ export function UpcomingShiftsCard({ shifts }: { shifts: WorkerScheduledShift[] 
         </Placeholder>
       )}
     </Card>
+  );
+}
+
+/** The next shift when it falls after the week on screen and that week has none left to work. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function nextShiftAfter(week: MyScheduleWeek, upcoming: WorkerScheduledShift[]): WorkerScheduledShift | null {
+  const showingThisWeek = week.today >= week.weekStart && week.today <= week.weekEnd;
+  const next = upcoming[0];
+  return showingThisWeek && next && next.workDate > week.weekEnd ? next : null;
+}
+
+export function NextShiftLine({ shift }: { shift: WorkerScheduledShift }): ReactElement {
+  return (
+    <FormMessage tone="info">
+      <span className="font-semibold">Next shift:</span>{` ${dayLabel(shift.workDate, { weekday: 'long', month: 'short', day: 'numeric' })}, ${clockTime(shift.startsAt)} – ${clockTime(shift.endsAt)}`}
+    </FormMessage>
   );
 }
 
@@ -100,7 +116,7 @@ export function MyScheduleCard({
     if (!loading) onWeekChange(target);
   };
   return (
-    <Card title="My schedule">
+    <Card title="Your week">
       <div className="mb-2 flex items-center justify-between gap-2">
         <EmpButton variant="quiet" aria-label="Previous week" aria-disabled={loading || undefined} onClick={() => go(week.previousWeekStart)}>
           <ChevronLeft aria-hidden="true" className="size-5" />
@@ -128,7 +144,7 @@ export function MyScheduleCard({
           <EmpButton variant="quiet" onClick={() => go(undefined)}>Back to this week</EmpButton>
         </div>
       )}
-      <ul className="divide-y divide-[var(--border)]">
+      <ul className="divide-y divide-neutral-200">
         {week.days.map((day) => (
           <li key={day.date} className="py-2">
             <p className="text-sm font-semibold">
@@ -172,7 +188,8 @@ export function ScheduleWindowNote({ window }: { window: ClockScheduleWindow }):
   return (
     <FormMessage tone="info">
       <span className="block font-semibold">{windowHeading(window)}</span>
-      <span className="block">{window.message}</span>
+      {/* "Your shift runs 11:30 AM to 8:00 PM." repeats the heading. */}
+      {!(window.matchedShift && window.message.startsWith('Your shift runs ')) && <span className="block">{window.message}</span>}
     </FormMessage>
   );
 }

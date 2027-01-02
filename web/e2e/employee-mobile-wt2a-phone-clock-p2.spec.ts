@@ -205,14 +205,14 @@ for (const width of [390, 1280]) {
       await page.getByRole('button', { name: 'Log completed work' }).click();
       const form = page.getByTestId('completed-work-form');
       await form.getByLabel('Completed work site').selectOption('102');
-      await form.getByLabel('Completed work category').selectOption('201');
+      await form.getByLabel('Job for completed work').selectOption('201');
       await form.getByLabel('Date (Guam time)').fill('2026-12-06');
       await form.getByLabel('Start time').fill('09:00');
       await form.getByLabel('End time').fill('12:00');
       await form.getByLabel('Note (optional)').fill('Prep for the lunch rush');
       await expect(form.getByLabel('Completed work site')).toHaveValue('102');
-      await expect(form.getByLabel('Completed work category')).toHaveValue('201');
-      await form.getByLabel('Completed work category').scrollIntoViewIfNeeded();
+      await expect(form.getByLabel('Job for completed work')).toHaveValue('201');
+      await form.getByLabel('Job for completed work').scrollIntoViewIfNeeded();
       await shot(page, 'wt2a-03-log-work-yesterday-keeps-job');
       await form.getByRole('button', { name: 'Send for approval' }).click();
       const saved = page.getByTestId('completed-work-saved');

@@ -73,7 +73,7 @@ function makePayload(overrides: Partial<TimekeepingTodayPayload> = {}): Timekeep
     },
     {
       category: 'statement_requests',
-      title: 'Statement requests',
+      title: 'Pay stub requests',
       count: 1,
       severity: 'warning',
       summary: '1 pay stub request from the kiosk waiting to be sent',
@@ -201,7 +201,7 @@ describe('TimekeepingToday', () => {
     expect(within(list).getByText('Missing work categories')).toBeTruthy();
     expect(within(list).getByText('Locked PINs')).toBeTruthy();
     expect(within(list).getByText('Leave requests')).toBeTruthy();
-    expect(within(list).getByText('Statement requests')).toBeTruthy();
+    expect(within(list).getByText('Pay stub requests')).toBeTruthy();
 
     expect(within(list).getByRole('link', { name: /Review work details/ }).getAttribute('href')).toBe('/companies/14/timekeeping-work-details');
     expect(within(list).getByRole('link', { name: /Unlock PINs/ }).getAttribute('href')).toBe('/companies/14/timekeeping-kiosks');
@@ -224,14 +224,14 @@ describe('TimekeepingToday', () => {
   });
 
   it.each([
-    ['a firm owner', true, "You can see who's working. To approve hours, you need to be added as a reviewer."],
+    ['a firm owner', true, "To approve hours here, ask another owner or admin at your firm to add you."],
     ['other staff', false, "To see who's working and approve hours here, ask a firm owner or admin to add you as a reviewer."],
   ])('tells %s in no review group what they can see and who can add them', async (_who, wholeTeam, says) => {
     const payload = makePayload({ scope: 'staff', review_groups_assigned: false });
     payload.whos_working = { ...payload.whos_working, review_groups_assigned: false, whole_team: wholeTeam,
       working: wholeTeam ? payload.whos_working.working.map((row) => ({ ...row, view_only: true })) : [] };
     render(<MemoryRouter><TimekeepingToday audience="staff" todayApi={{ getToday: vi.fn().mockResolvedValue(payload), getWhosWorking: vi.fn() }} /></MemoryRouter>);
-    expect(await screen.findByText(says)).toBeTruthy();
+    expect(await screen.findByText((text) => text.trim() === says)).toBeTruthy();
     expect(Boolean(screen.queryByRole('link', { name: 'See where reviewers are added' }))).toBe(wholeTeam);
     expect(Boolean(screen.queryByText('Ana Cruz'))).toBe(wholeTeam);
     expect(screen.queryByRole('button', { name: /clock out/i })).toBeNull();
@@ -250,7 +250,7 @@ describe('TimekeepingToday', () => {
     expect(within(breakList).getByText(/^Dinner since /)).toBeTruthy();
   });
 
-  it('puts who’s working first, then needs your attention, then the checked areas', async () => {
+  it('puts who’s working first, then needs your attention, then what else was checked', async () => {
     const payload = makePayload({ scope: 'supervisor' });
     // People simply being clocked in is the board's news: it stays out of "Needs your attention".
     const openClocks = { ...payload.categories[1], severity: 'info' as const, summary: '2 workers currently clocked in' };
@@ -263,12 +263,14 @@ describe('TimekeepingToday', () => {
     );
     const board = await screen.findByTestId('whos-working-board');
     const attention = screen.getByTestId('today-attention');
-    const areas = screen.getByRole('region', { name: 'Checked areas' });
+    const areas = screen.getByRole('region', { name: 'Also checked' });
     expect(board.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(attention.compareDocumentPosition(areas) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(attention).queryByText('Open clocks')).toBeNull();
     expect(within(attention).getByText('6 areas')).toBeTruthy();
     expect(within(areas).getByText('Open clocks')).toBeTruthy();
+    // Nothing listed above is listed again.
+    expect(within(areas).queryByText('Cutoff problems')).toBeNull();
   });
 
   it('counts late and missing people apart from later shifts, and shows a long group five at a time', async () => {
@@ -668,7 +670,7 @@ describe('TimekeepingToday', () => {
         />
       </MemoryRouter>,
     );
-    expect(await screen.findByText(/not authorized to view Today attention/)).toBeTruthy();
+    expect(await screen.findByText(/You can’t see who’s working for this company/)).toBeTruthy();
   });
 
   it('displays projected overtime hours cleanly alongside the item count when complete and omits them when null or zero', async () => {
@@ -692,7 +694,6 @@ describe('TimekeepingToday', () => {
 
     const list = await screen.findByRole('list', { name: 'Today attention items' });
     expect(within(list).getByTestId('today-projected-overtime-hours').textContent).toBe('2.5h projected OT');
-    expect(screen.getByText('2.5h OT')).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/\$|pay_rate|wage/i);
 
     // Incomplete calculation (null) omits the projected OT pill without breaking the item count

@@ -724,7 +724,7 @@ export default function TimekeepingHoursReport() {
           <PeriodPicker workspace={workspace} choice={choice} onChoose={choose} onRefresh={() => { void load(); }} refreshing={loading} />
           <p className="text-sm text-neutral-600">{workspace.period.source_label}: {dayLabel(workspace.period.start_date)} – {dayLabel(workspace.period.end_date)}</p>
           {!workspace.reviewer_scope && (
-            <Alert tone="info">You aren&apos;t assigned to a timekeeping review group here, so no employee time is shown{workspace.time_only_included ? ', only time for costing' : ''}.</Alert>
+            <Alert tone="info">You don&apos;t approve anyone&apos;s time here yet, so no employee time is shown{workspace.time_only_included ? ', only time for costing' : ''}.</Alert>
           )}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <Metric label="Total hours" value={report.totals.hours} detail={`${report.totals.people_count} ${report.totals.people_count === 1 ? 'person' : 'people'}`} />

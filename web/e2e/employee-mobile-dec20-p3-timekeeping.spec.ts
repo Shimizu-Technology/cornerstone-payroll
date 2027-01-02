@@ -67,6 +67,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await page.screenshot({ path: nodePath.join(EVIDENCE_DIR, `${viewport.width}-${name}.png`) });
     };
     await shot('01-phone-approved-change');
+    await rows.nth(0).getByText('See details', { exact: true }).click();
     const summary = rows.nth(0).getByText('Original punches (before change)');
     expect((await summary.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await summary.click();

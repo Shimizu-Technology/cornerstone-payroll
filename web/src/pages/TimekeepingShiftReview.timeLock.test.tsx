@@ -108,7 +108,7 @@ describe('Review shifts for someone outside every review group (WG-Fix-2)', () =
     await waitFor(() => expect(timekeepingPeriodLocksApi.unlock).toHaveBeenCalledWith('31', expect.objectContaining({ reason: 'Late fix' }), expect.any(Function)));
 
     // Shifts stay hidden: no queue, no shift opened.
-    expect(screen.queryByRole('region', { name: 'Shift summary' })).toBeNull();
+    expect(screen.queryByTestId('review-filter-chips')).toBeNull();
     expect(timekeepingReviewsApi.getShiftDetail).not.toHaveBeenCalled();
   });
 

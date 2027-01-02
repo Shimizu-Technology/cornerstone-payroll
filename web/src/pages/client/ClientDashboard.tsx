@@ -1,15 +1,16 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useEffect, useState, type ReactElement } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { CalendarDays, FileBarChart2, FolderOpen, Users } from 'lucide-react';
+import { CalendarDays, FolderOpen, Users } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ListRowsSkeleton, LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { PayrollFilesEntry } from '@/components/payroll-submissions/PayrollFilesEntry';
-import { clientDashboardApi, clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientDashboardSummary, type ClientPayrollHistoryResponse } from '@/services/api';
+import { clientDashboardApi, clientPayPeriodsApi, clientReportsApi, type ClientDashboardSummary, type ClientPayrollHistoryResponse } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
+import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useCompany } from '@/contexts/CompanyContext';
 import { OpenPeriodStatus } from '@/components/payroll/OpenPeriodStatus';
@@ -30,7 +31,6 @@ const withoutRecentPayrolls = new Set<number | null>();
 interface ClientDashboardPayload {
   companyId: number | null;
   stats: ClientDashboardStats;
-  documentCount: number;
 }
 
 // summary null: the request failed, so the existing dashboard shows.
@@ -77,12 +77,11 @@ function hasRenderablePayroll(payroll: ClientPayrollHistoryResponse): boolean {
 export function ClientDashboard(): ReactElement {
   const navigate = useNavigate();
   const viewOnly = useClientViewOnly();
-  const { activeCompanyId } = useCompany();
+  const { activeCompany, activeCompanyId } = useCompany();
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [dashboardPayload, setDashboardPayload] = useState<ClientDashboardPayload | null>(null);
   const stats = dashboardPayload?.companyId === activeCompanyId ? dashboardPayload.stats : null;
-  const documentCount = dashboardPayload?.companyId === activeCompanyId ? dashboardPayload.documentCount : 0;
   const [payrollAttempt, setPayrollAttempt] = useState(0);
   const [payrollResult, setPayrollResult] = useState<PayrollResult | null>(null);
   const currentPayroll = payrollResult?.companyId === activeCompanyId && payrollResult.attempt === payrollAttempt
@@ -96,6 +95,11 @@ export function ClientDashboard(): ReactElement {
   const firmOps = currentSummary?.summary?.enabled === true ? currentSummary.summary : null;
   const summaryPending = activeCompanyId != null && !currentSummary;
   const nextPayday = currentSummary?.summary?.enabled === false ? currentSummary.summary.next_payday ?? null : null;
+  // January's $0.00 says which year it is, and that no payday has finished in it yet.
+  const totals = stats?.ytd_totals;
+  const yearSoFar = totals?.year
+    ? totals.payroll_count > 0 ? `${totals.year} so far` : totals.total_payroll_cost ? `${totals.year}, from earlier records` : `${totals.year}, no finished paydays yet`
+    : null;
   const attention = payroll?.pay_periods.filter(period => period.can_decide_payroll_review === true) ?? [];
   const open = payroll?.open_period;
   const openReview = payroll?.pay_periods.find(period => period.id === open?.review_pay_period_id);
@@ -115,17 +119,13 @@ export function ClientDashboard(): ReactElement {
       setError(null);
       setDashboardPayload(null);
       try {
-        const [dashboard, documents] = await Promise.all([
-          clientReportsApi.dashboard(),
-          clientDocumentsApi.list({ per_page: 1 }),
-        ]);
+        const dashboard = await clientReportsApi.dashboard();
         if (cancelled) return;
         if (dashboard.stats?.recent_payrolls?.length) withoutRecentPayrolls.delete(requestedCompanyId);
         else withoutRecentPayrolls.add(requestedCompanyId);
         setDashboardPayload({
           companyId: requestedCompanyId,
           stats: dashboard.stats,
-          documentCount: documents.meta.total_count,
         });
       } catch (err) {
         if (!cancelled) {
@@ -188,6 +188,71 @@ export function ClientDashboard(): ReactElement {
     };
   }, [activeCompanyId]);
 
+  // The job waiting comes first. With nothing to approve that's the files card, and a payroll the
+  // files card already covers isn't listed a second time under it.
+  const usesFilesCard = hasPortalSubmittableAdapter(activeCompany);
+  const filesFirst = usesFilesCard && attention.length === 0;
+  const filesCardCoversIt = filesFirst && Boolean(payroll) && (open ? !open.review_pay_period_id : !nextPayday);
+  const attentionCard = filesCardCoversIt ? null : (
+    <Card key="attention">
+      <CardHeader>
+        <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">{payroll && filesFirst && !attention.length ? 'Next payroll' : 'Needs your attention'}</h2>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {!currentPayroll && <LoadingRegion label="Checking for payroll approvals…" className="space-y-2">
+          <Skeleton className="h-4 w-3/4" /><Skeleton className="h-4 w-1/2" />
+        </LoadingRegion>}
+        {currentPayroll && !payroll && (
+          <div>
+            <p role="alert">Couldn't check for payroll approvals.</p>
+            <Button variant="outline" size="sm" className="mt-2 min-h-11 sm:min-h-11" onClick={() => setPayrollAttempt(attempt => attempt + 1)}>
+              Try again
+            </Button>
+          </div>
+        )}
+        {payroll && (
+          attention.length ? (
+            <ul className="space-y-3">
+              {attention.map(period => {
+                const purposeLabel = clientRunPurposeLabel(period);
+                return (
+                <li key={period.id}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-medium">Payroll for {formatDateRange(period.start_date, period.end_date)} is ready for your approval.</p>
+                    {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                  </div>
+                  <p>Pay date {formatDate(period.pay_date)} · {clientPayRunStatus(period)}</p>
+                  <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunHref(period.id)}>
+                    Open payroll preview
+                  </Link>
+                </li>
+                );
+              })}
+            </ul>
+          ) : filesFirst || open?.client_state === 'changes_requested'
+            // The files card above, or the Next payroll line below, already says what's happening.
+            ? null
+            : <p>No payroll needs your approval right now.</p>
+        )}
+        {open && openReview?.can_decide_payroll_review !== true && (
+          <div className={filesFirst && !attention.length ? undefined : 'border-t border-neutral-200 pt-3'}>
+            <p className="font-medium">{filesFirst && !attention.length ? '' : 'Next payroll · '}{formatDateRange(open.start_date, open.end_date)}</p>
+            <OpenPeriodStatus period={open} />
+            <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={open.review_pay_period_id ? payRunHref(open.review_pay_period_id) : `/payroll-files/${encodeURIComponent(open.ref)}`}>
+              {open.review_pay_period_id ? 'Open payroll preview' : 'Open pay period files'}
+            </Link>
+          </div>
+        )}
+        {!open && nextPayday && (
+          <div className={filesFirst && !attention.length ? undefined : 'border-t border-neutral-200 pt-3'}>
+            <p className="font-medium">Next payday {formatDate(nextPayday.date)}</p>
+            {nextPayday.expected && <p>Expected, from your pay schedule. The date is set when payroll for this period starts.</p>}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+
   return (
     <div>
       <Header
@@ -196,7 +261,7 @@ export function ClientDashboard(): ReactElement {
         mobileSticky={false}
         actions={!supportToken && !viewOnly && (
           <div className="hidden sm:block">
-            <Button onClick={() => navigate(newEmployeeHref)}>Add employee</Button>
+            <Button variant="outline" onClick={() => navigate(newEmployeeHref)}>Add employee</Button>
           </div>
         )}
       />
@@ -231,107 +296,29 @@ export function ClientDashboard(): ReactElement {
             </div>
           </div>
         ) : (<>
-        <Card>
-          <CardHeader>
-            <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
-          </CardHeader>
-          <CardContent className="space-y-3 text-sm">
-            {!currentPayroll && <LoadingRegion label="Checking for payroll approvals…" className="space-y-2">
-              <Skeleton className="h-4 w-3/4" /><Skeleton className="h-4 w-1/2" />
-            </LoadingRegion>}
-            {currentPayroll && !payroll && (
-              <div>
-                <p role="alert">Couldn't check for payroll approvals.</p>
-                <Button variant="outline" size="sm" className="mt-2 min-h-11 sm:min-h-11" onClick={() => setPayrollAttempt(attempt => attempt + 1)}>
-                  Try again
-                </Button>
-              </div>
-            )}
-            {payroll && (
-              attention.length ? (
-                <ul className="space-y-3">
-                  {attention.map(period => {
-                    const purposeLabel = clientRunPurposeLabel(period);
-                    return (
-                    <li key={period.id}>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-medium">Payroll for {formatDateRange(period.start_date, period.end_date)} is ready for your approval.</p>
-                        {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
-                      </div>
-                      <p>Pay date {formatDate(period.pay_date)} · {clientPayRunStatus(period)}</p>
-                      <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunHref(period.id)}>
-                        Open payroll preview
-                      </Link>
-                    </li>
-                    );
-                  })}
-                </ul>
-              ) : open?.client_state === 'changes_requested'
-                // The Next payroll line below says the firm is working on the change.
-                ? null
-                : <p>No payroll needs your approval right now.</p>
-            )}
-            {open && openReview?.can_decide_payroll_review !== true && (
-              <div className="border-t border-neutral-200 pt-3">
-                <p className="font-medium">Next payroll · {formatDateRange(open.start_date, open.end_date)}</p>
-                <OpenPeriodStatus period={open} />
-                <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={open.review_pay_period_id ? payRunHref(open.review_pay_period_id) : `/payroll-files/${encodeURIComponent(open.ref)}`}>
-                  {open.review_pay_period_id ? 'Open payroll preview' : 'Open pay period files'}
-                </Link>
-              </div>
-            )}
-            {!open && nextPayday && (
-              <div className="border-t border-neutral-200 pt-3">
-                <p className="font-medium">Next payday {formatDate(nextPayday.date)}</p>
-                {nextPayday.expected && <p>Expected, from your pay schedule. The date is set when payroll for this period starts.</p>}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <PayrollFilesEntry />
+        {/* Keyed, so a card that moves keeps what it loaded: an approval goes first, else the files to send. */}
+        {filesFirst ? [<PayrollFilesEntry key="files" />, attentionCard] : [attentionCard, <PayrollFilesEntry key="files" />]}
         {/* Firm tools off, so the firm's send-by and approve-by days aren't here. */}
         {currentSummary?.summary?.enabled === false && <NoSendByDaysNote />}
         </>)}
 
-        {!supportToken && !viewOnly && (
-          <div className="sm:hidden">
-            <Button className="w-full" onClick={() => navigate(newEmployeeHref)}>Add employee</Button>
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-6">
           <PortalStat
             label="Active employees"
             loading={loading}
             value={String(stats?.active_employees ?? 0)}
-            sublabel={loading ? undefined : `${stats?.total_employees ?? 0} total records`}
+            sublabel={loading ? undefined : `${stats?.total_employees ?? 0} on file in all`}
             icon={<Users className="h-5 w-5" />}
           />
           <PortalStat
             label="This year's payroll cost"
             loading={loading}
             value={stats?.ytd_totals?.total_payroll_cost == null ? '—' : formatCurrency(stats.ytd_totals.total_payroll_cost)}
-            sublabel={loading ? undefined : <Link to={`/reports#${YEAR_COST_ANCHOR}`} className="font-medium text-primary-800 underline underline-offset-2">What's in it</Link>}
+            sublabel={loading ? undefined : <>
+              {yearSoFar && <span className="block">{yearSoFar}</span>}
+              <Link to={`/reports#${YEAR_COST_ANCHOR}`} className="font-medium text-primary-800 underline underline-offset-2">What's in it</Link>
+            </>}
             icon={<CalendarDays className="h-5 w-5" />}
-          />
-          <PortalStat
-            label="Uploaded documents"
-            loading={loading}
-            value={String(documentCount)}
-            sublabel="Stored for payroll review"
-            icon={<FolderOpen className="h-5 w-5" />}
-          />
-          <PortalStat
-            label="Recent payrolls"
-            loading={loading}
-            value={String(stats?.recent_payrolls?.length ?? 0)}
-            sublabel={loading
-              ? undefined
-              : stats?.ytd_totals?.payroll_count && stats.ytd_totals.payroll_count > (stats?.recent_payrolls?.length ?? 0)
-                ? `Shown below · ${stats.ytd_totals.payroll_count} this year`
-                : 'Shown below'}
-            icon={<FileBarChart2 className="h-5 w-5" />}
           />
         </div>
 
@@ -355,6 +342,12 @@ export function ClientDashboard(): ReactElement {
             onClick={() => navigate('/documents')}
           />
         </div>
+
+        {!supportToken && !viewOnly && (
+          <div className="sm:hidden">
+            <Button variant="outline" className="w-full" onClick={() => navigate(newEmployeeHref)}>Add employee</Button>
+          </div>
+        )}
 
         {loading && !withoutRecentPayrolls.has(activeCompanyId) ? (
           <Card>

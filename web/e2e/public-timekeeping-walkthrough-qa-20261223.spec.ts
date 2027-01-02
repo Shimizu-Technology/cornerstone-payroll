@@ -51,7 +51,7 @@ async function openReview(page: Page, name: string): Promise<ReturnType<typeof f
       : body.shifts;
     return route.fulfill(json({ ...body, shifts }));
   });
-  await page.goto('/companies/1/timekeeping-review');
+  await page.goto('/companies/1/timekeeping-review?status=all');
   await expect(page.getByTestId(`shift-row-${body.shifts[0].id}`)).toBeVisible();
   return body;
 }

@@ -15,9 +15,9 @@ module Timekeeping
         "A different authorized reviewer must act, and switching to the employee view does not change this."
     }.freeze
 
-    BATCH_REVIEW_ITEM = "Review team shifts in their review groups: approve, deny, ask for a correction, " \
+    BATCH_REVIEW_ITEM = "Review shifts for the people whose time they approve: approve, deny, ask for a correction, " \
       "bulk approve and undo approval batches, or correct the times"
-    BULK_REVIEW_ITEM = "Review team shifts in their review groups: approve, deny, ask for a correction, bulk approve, or correct the times"
+    BULK_REVIEW_ITEM = "Review shifts for the people whose time they approve: approve, deny, ask for a correction, bulk approve, or correct the times"
 
     ROLES = [
       {
@@ -39,15 +39,15 @@ module Timekeeping
       {
         key: "time_supervisor",
         name: "Time supervisor",
-        scope: "Assigned review groups at assigned companies",
+        scope: "The people whose time they approve, at assigned companies",
         can: [
           BATCH_REVIEW_ITEM,
           "See hours and break details for those shifts",
-          "Clock out a team member in those review groups who forgot, at the time they stopped and with a reason",
-          "Approve or decline leave requests from workers in their review groups, undo their own decision " \
+          "Clock out someone whose time they approve, if they forgot, at the time they stopped and with a reason",
+          "Approve or decline leave requests from those people, undo their own decision " \
             "within 15 minutes, or change a decision with a reason",
           "See the company's site location rules for phone clock-ins, and the location result on each shift they review",
-          "Download team hours (PDF and CSV, with no pay data) and see team shift activity for those review groups",
+          "Download team hours (PDF and CSV, with no pay data) and see shift activity for those people",
           "Unlock a team member's time clock number, or give them a new time clock PIN",
           "Send a current team member a link to their own pay stub, only to the email on that person's record, " \
             "and close their pay stub requests from the kiosk with a reason",
@@ -64,9 +64,9 @@ module Timekeeping
           "Open any other company",
           "Change the weekly schedule or clear scheduled shifts",
           "Approve, deny or correct their own shifts, or decide their own leave requests (another authorized reviewer handles those)",
-          "See or reset anyone's time clock PIN outside their review groups, or reset their own here",
+          "See or reset anyone's time clock PIN when they don't approve that person's time, or reset their own here",
           "See the pay stub, its amounts or the link they send, choose or change where it goes, " \
-            "or send pay stubs to anyone outside their review groups or to themselves"
+            "or send pay stubs to anyone whose time they don't approve, or to themselves"
         ]
       },
       {
@@ -89,8 +89,8 @@ module Timekeeping
         scope: "Companies the firm assigns them",
         can: [
           "Run payroll and manage employee records for assigned companies",
-          "Review team shifts in review groups they are assigned to",
-          "Download hours exports and see timekeeping activity history for the whole company, including shifts with no review group",
+          "Review shifts for the people whose time they approve",
+          "Download hours exports and see timekeeping activity history for the whole company, including shifts nobody is set to approve",
           "Decide leave requests for any worker at companies they configure, and build the weekly schedule " \
             "where they administer the company"
         ],
@@ -106,7 +106,7 @@ module Timekeeping
         scope: "Every company in the firm",
         can: [
           "Everything firm payroll staff can do, in every company",
-          "Invite time supervisors and assign reviewers to review groups",
+          "Invite time supervisors and choose whose time each reviewer approves",
           "Manage firm users, plans and switches"
         ],
         cannot: [

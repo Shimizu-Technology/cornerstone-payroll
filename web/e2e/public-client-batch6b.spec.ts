@@ -156,10 +156,10 @@ for (const viewport of VIEWPORTS) {
     test('Documents keeps Upload in view once a file is picked', async ({ page }) => {
       await mockClient(page);
       await page.goto('/documents');
-      await expect(page.getByRole('heading', { name: 'Upload document' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: after ? `Send a file to ${FIRM}` : 'Upload document' })).toBeVisible();
       await page.locator('input[type="file"]').setInputFiles({ name: 'signed-w4-rowan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 sample') });
       await expect(page.getByText('signed-w4-rowan.pdf')).toBeVisible();
-      const upload = page.getByRole('button', { name: /Upload Document/ });
+      const upload = page.getByRole('button', { name: /Upload document/ });
       // The page scrolls smoothly; wait for it to settle (main has no such scroll).
       if (after) await expect(upload).toBeInViewport({ ratio: 1 });
       else await page.waitForTimeout(800);

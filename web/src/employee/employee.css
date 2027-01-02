@@ -462,6 +462,11 @@ html:has(.emp-shell) {
 }
 
 @media (max-width: 599px) {
+  /* A field or button focus moves to stops above the fixed tabs, not behind them. */
+  html:has(.emp-shell) {
+    scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  }
+
   .emp-shell {
     --emp-tabbar-space: var(--emp-tabbar-reserve, calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px)));
   }
@@ -1719,25 +1724,6 @@ select.emp-input {
   color: #475569;
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-
-.emp-compare-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.emp-compare-grid > div {
-  padding: 12px;
-  border-radius: 12px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  overflow-wrap: anywhere;
-}
-
-.emp-compare-grid > div:last-child {
-  background: var(--color-warning-50);
-  border-color: var(--color-warning-200);
 }
 
 .emp-bullets {

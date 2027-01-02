@@ -45,9 +45,9 @@ function isModuleSwitchedOff(err: unknown): boolean {
 function accessMessage(err: unknown): string {
   const code = errorCode(err);
   if (code === 'today_unauthorized' || code === 'review_unauthorized') {
-    return 'You are not authorized to view Today attention for this company.';
+    return 'You can’t see who’s working for this company. Ask an organization admin to add you.';
   }
-  return err instanceof Error ? err.message : 'Unable to load Today attention.';
+  return err instanceof Error ? err.message : 'This page didn’t load. Try again.';
 }
 
 interface TimekeepingTodayProps {
@@ -183,7 +183,7 @@ export default function TimekeepingToday({
   if (loading && !data) {
     return (
       <div className={audience === 'staff' ? 'p-6 text-sm text-neutral-600' : 'text-sm text-neutral-600'} role="status">
-        Loading Today attention and Who&apos;s Working…
+        Loading who&apos;s in and what needs you…
       </div>
     );
   }
@@ -199,7 +199,7 @@ export default function TimekeepingToday({
   if (!data) {
     return (
       <div className={audience === 'staff' ? 'p-6' : ''}>
-        <Alert tone="error">{attentionError || whosWorkingError || 'Unable to load Today attention.'}</Alert>
+        <Alert tone="error">{attentionError || whosWorkingError || 'This page didn’t load. Try again.'}</Alert>
       </div>
     );
   }
@@ -211,14 +211,18 @@ export default function TimekeepingToday({
     setClockOutTarget(clockOutTargetFrom(row, data.whos_working));
   };
 
-  // People simply being clocked in is the board's news, not a problem: an "info" row stays in Checked areas.
+  // People simply being clocked in is the board's news, not a problem: an "info" row stays in Also checked.
   const needsAttention = data.attention_items.filter((item) => item.severity !== 'info');
+  // What's already listed above isn't listed again.
+  const alsoChecked = data.categories.filter((cat) => !needsAttention.some((item) => item.category === cat.category));
+  // An owner in no review group still sees the board, so the names come first and the note after them.
+  const seesTeamAnyway = data.whos_working.whole_team === true;
 
   return (
     <div className={audience === 'staff' ? 'space-y-6 p-4 sm:p-6' : 'space-y-6'}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold text-neutral-950">Today &amp; Who&apos;s Working</h1>
+          <h1 className="text-2xl font-semibold text-neutral-950">Today &amp; who&apos;s working</h1>
           <p className="mt-1 text-sm text-neutral-600">Who&apos;s in right now, then what needs you.</p>
         </div>
         <Button
@@ -233,7 +237,7 @@ export default function TimekeepingToday({
         </Button>
       </div>
 
-      {!data.review_groups_assigned && <ReviewerNeeded canSeeTeam={data.whos_working.whole_team === true} companyId={data.company_id} />}
+      {!data.review_groups_assigned && !seesTeamAnyway && <ReviewerNeeded />}
 
       <WhosWorkingBoard
         data={data.whos_working}
@@ -254,6 +258,8 @@ export default function TimekeepingToday({
           void load(true);
         }}
       />
+
+      {!data.review_groups_assigned && seesTeamAnyway && <ReviewerNeeded canSeeTeam companyId={data.company_id} />}
 
       {attentionError && <Alert tone="error">{attentionError}</Alert>}
 
@@ -320,12 +326,11 @@ export default function TimekeepingToday({
         </CardContent>
       </Card>
 
-      {data.categories.length > 0 && (
+      {alsoChecked.length > 0 && (
         <section aria-labelledby="today-checked-areas">
-          <h2 id="today-checked-areas" className="mb-2 text-sm font-semibold text-neutral-900">Checked areas</h2>
+          <h2 id="today-checked-areas" className="mb-2 text-sm font-semibold text-neutral-900">Also checked</h2>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {data.categories.map((cat) => {
-              const catProjectedOtHours = getProjectedOvertimeHours(cat);
+            {alsoChecked.map((cat) => {
               return (
                 <Link
                   key={cat.category}
@@ -335,11 +340,6 @@ export default function TimekeepingToday({
                 >
                   <span className="min-w-0 font-medium text-neutral-800">{cat.title}</span>
                   <span className="flex shrink-0 items-center gap-1.5">
-                    {catProjectedOtHours !== null && catProjectedOtHours > 0 && (
-                      <span className="rounded-full bg-warning-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-warning-900 ring-1 ring-inset ring-warning-200">
-                        {formatProjectedOvertimeHours(catProjectedOtHours)} OT
-                      </span>
-                    )}
                     <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-neutral-700">
                       {cat.count}
                     </span>

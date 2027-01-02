@@ -200,11 +200,11 @@ describe('My Schedule and My Upcoming Shifts', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('My upcoming shifts')).toBeTruthy();
-    expect(screen.getByText('Monday, Dec 7')).toBeTruthy();
-    expect(screen.getByText('Monday, Dec 14')).toBeTruthy();
+    expect(await screen.findByText('Your week')).toBeTruthy();
+    // The week is listed once, not again as "My upcoming shifts" (round 2).
+    expect(screen.queryByText('My upcoming shifts')).toBeNull();
+    expect(screen.getByText('Mon, Dec 7')).toBeTruthy();
     expect(screen.getAllByText(/clock in from 8:55 AM/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/10:00 PM – 6:00 AM \(next day\)/)).toBeTruthy();
     expect(screen.getByText('Clocked in late')).toBeTruthy();
     expect(screen.getByText('Dec 6 – Dec 12')).toBeTruthy();
     expect(screen.getAllByText('Off').length).toBe(5);
@@ -213,11 +213,25 @@ describe('My Schedule and My Upcoming Shifts', () => {
     expect(next.className).toContain('emp-btn');
     await user.click(next);
     expect(await screen.findByText('Dec 13 – Dec 19')).toBeTruthy();
+    expect(screen.getByText(/10:00 PM – 6:00 AM \(next day\)/)).toBeTruthy();
     expect(schedule).toHaveBeenLastCalledWith('1', { page: 1, weekStart: '2026-12-13' }, expect.anything());
     expect(container.textContent).not.toMatch(/Cornerstone/i);
   });
 
-  it('shows an empty upcoming list without inventing shifts', async () => {
+  it('names the next shift when it is after this week and none are left', async () => {
+    const nextMonday = makeShift({ id: '803', workDate: '2026-12-14', startsAt: '2026-12-14T09:00:00+10:00', endsAt: '2026-12-14T17:00:00+10:00' });
+    const api = { schedule: vi.fn().mockResolvedValue(makeScheduleState({ upcomingShifts: [nextMonday], mySchedule: weekOf('2026-12-06', []) })) } as unknown as EmployeeApi;
+    render(
+      <MemoryRouter initialEntries={['/schedule']}>
+        <EmployeeSessionContext.Provider value={makeSession(api)}>
+          <ScheduleScreen />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+    expect((await screen.findByText('Next shift:')).parentElement?.textContent).toBe('Next shift: Monday, Dec 14, 9:00 AM – 5:00 PM');
+  });
+
+  it('shows an empty week without inventing shifts', async () => {
     const api = { schedule: vi.fn().mockResolvedValue(makeScheduleState({ mySchedule: weekOf('2026-12-06', []) })) } as unknown as EmployeeApi;
     render(
       <MemoryRouter initialEntries={['/schedule']}>
@@ -226,7 +240,7 @@ describe('My Schedule and My Upcoming Shifts', () => {
         </EmployeeSessionContext.Provider>
       </MemoryRouter>,
     );
-    expect(await screen.findByText('No upcoming shifts')).toBeTruthy();
+    expect(await screen.findByText('Your week')).toBeTruthy();
     expect(screen.getAllByText('Off')).toHaveLength(7);
   });
 
@@ -275,7 +289,7 @@ describe('My Schedule week navigation', () => {
     // Still showing this week, with an inline note, and the arrow keeps focus.
     expect(screen.getByText('Dec 6 – Dec 12')).toBeTruthy();
     expect(screen.getByText('Loading that week…')).toBeTruthy();
-    expect(screen.getByText('My upcoming shifts')).toBeTruthy();
+    expect(screen.getByText('Your week')).toBeTruthy();
     expect(screen.queryByText('Loading your schedule')).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Next week' }));
     expect(screen.getByRole('button', { name: 'Next week' }).getAttribute('aria-disabled')).toBe('true');
@@ -371,8 +385,8 @@ describe('ScheduleScreen', () => {
     expect(await screen.findByText('Weekday Day Shift')).toBeTruthy();
     expect(screen.getAllByText(/Field Crew A/).length).toBeGreaterThan(0);
     expect(screen.getByText('Old Depot · Legacy Survey')).toBeTruthy();
-    expect(screen.getByText('Site archived')).toBeTruthy();
-    expect(screen.getByText('Category archived')).toBeTruthy();
+    expect(screen.getByText('Site no longer used')).toBeTruthy();
+    expect(screen.getByText('Job no longer used')).toBeTruthy();
     expect(screen.getByText('Page 1 of 2 (55 total)')).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'Next' }));

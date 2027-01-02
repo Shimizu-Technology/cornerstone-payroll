@@ -112,14 +112,15 @@ for (const viewport of VIEWPORTS) {
 
     await page.goto('/companies/1/timekeeping-review');
     const cutoff = page.getByTestId('cutoff-pending');
-    const waitingTile = page.getByRole('region', { name: 'Shift summary' }).getByText('Waiting', { exact: true }).locator('xpath=following-sibling::p[1]');
+    // Waiting lists the one still clocked in too; its line says how many can be checked now.
+    const readyLine = page.getByTestId('review-filter-help');
     await expect(cutoff).toHaveText('3 shifts in your review scope still need approval.');
-    await expect(waitingTile).toHaveText('3');
+    await expect(readyLine).toContainText('3 ready to check, 1 still clocked in.');
     await check(page, '02-review-3-waiting-1-clocked-in', viewport.width);
 
     await page.getByRole('button', { name: "Approve Ben Santos's shift" }).click();
     await expect(cutoff).toHaveText('2 shifts in your review scope still need approval.');
-    await expect(waitingTile).toHaveText('2');
+    await expect(readyLine).toContainText('2 ready to check, 1 still clocked in.');
     await check(page, '03-after-approval-2-waiting', viewport.width);
 
     const notice = page.getByTestId('single-undo-notice');
@@ -127,7 +128,7 @@ for (const viewport of VIEWPORTS) {
     await notice.getByLabel('Undo approval reason').fill('Approved the wrong day');
     await notice.getByRole('button', { name: 'Confirm undo' }).click();
     await expect(cutoff).toHaveText('3 shifts in your review scope still need approval.');
-    await expect(waitingTile).toHaveText('3');
+    await expect(readyLine).toContainText('3 ready to check, 1 still clocked in.');
     await check(page, '04-after-undo-3-waiting', viewport.width);
   });
 }

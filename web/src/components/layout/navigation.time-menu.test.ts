@@ -170,9 +170,9 @@ describe('Time & shifts for staff', () => {
       .not.toContain('timekeeping-leave');
   });
 
-  it("offers Today & Who's Working to an active real client with only the phone clock on", () => {
+  it("offers Today & who's working to an active real client with only the phone clock on", () => {
     const real = { id: 9, demo: false, active: true, timekeeping_used: true, phone_clock_on: true, cutoff_controls_on: false, aire_source_active: false };
-    const label = "Today & Who's Working";
+    const label = "Today & who's working";
     expect(timeLabels(real)).toContain(label);
     expect(timeLabels(real)).not.toContain('Leave requests');
     expect(timeLabels({ ...real, phone_clock_on: false })).not.toContain(label);

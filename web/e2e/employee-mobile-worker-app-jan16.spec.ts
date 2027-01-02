@@ -280,7 +280,7 @@ for (const width of [390, 1280]) {
       await page.getByLabel('Type of leave').selectOption('vacation');
       await page.getByLabel('First day').fill('2026-12-21');
       await page.getByRole('button', { name: 'Send request' }).click();
-      const sent = page.getByText(/is waiting for review/);
+      const sent = page.getByText(before ? /is waiting for review/ : /^Sent: Vacation/);
       await expect(sent).toBeVisible();
       await snap(page, 'time-off-sent');
       await check(async () => {
