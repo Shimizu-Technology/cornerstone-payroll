@@ -103,7 +103,7 @@ for (const size of SIZES) {
       const sent = await openClock(page, JOBS);
       const switcher = page.getByTestId('work-category-switch');
       const picker = switcher.getByRole('combobox', { name: 'Switch to job' });
-      await expect(picker.locator('option')).toHaveText(['Choose a category', 'Front counter', 'Dish station']);
+      await expect(picker.locator('option')).toHaveText(['Choose a job', 'Front counter', 'Dish station']);
       await expect(switcher.getByRole('button')).toHaveText(['Switch work']);
       await shot(page, size.name, '04-three-jobs-picker');
       await picker.selectOption('203');
