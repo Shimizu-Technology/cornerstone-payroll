@@ -15,6 +15,8 @@ interface TaxSensitivePanelProps {
   onUpdated: (client: TaxClientDetail) => void;
 }
 
+const LIST = new Intl.ListFormat('en-US', { type: 'conjunction' });
+
 type Editing = 'bank' | 'dates' | null;
 
 /**
@@ -119,11 +121,17 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
     event.preventDefault();
     if (!dob && !spouseDob) return setFailure('Enter a date to save, or cancel.');
     void save({ ...(dob ? { date_of_birth: dob } : {}), ...(spouseDob ? { spouse_dob: spouseDob } : {}) },
-      dob && spouseDob ? 'Saved. Both dates of birth are updated.' : 'Saved. The date of birth is updated.', () => setEditing(null));
+      dob && spouseDob ? 'Saved. Both birth dates are updated.' : 'Saved. The birth date is updated.', () => setEditing(null));
   }
 
-  const shown = (value: string | null | undefined, masked: string | null, has: boolean) =>
-    revealed ? (value || 'Not on file') : has ? masked ?? '••••' : 'Not on file';
+  const shown = (value: string | null | undefined, masked: string | null) => (revealed ? value || 'Not on file' : masked ?? '••••');
+  const datesMissing = individual ? [
+    !client.has_date_of_birth && 'the birth date', !client.has_spouse_dob && client.spouse_name && 'the spouse’s birth date',
+  ].filter(Boolean) : [];
+  const missing = [...datesMissing, !client.has_bank_details && 'refund bank details'].filter(Boolean);
+  const hasDates = client.has_date_of_birth || client.has_spouse_dob;
+  const anyBank = Boolean(client.has_bank_details || client.bank_routing_number || client.bank_account_number || client.bank_account_type || client.wants_direct_deposit);
+  const anything = (individual && hasDates) || anyBank || client.dependents.some((dependent) => dependent.has_date_of_birth);
 
   return (
     <section aria-labelledby="tax-private-title" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
@@ -132,31 +140,34 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
           <h2 id="tax-private-title" className="flex items-center gap-2 text-base font-bold text-neutral-950">
             <ShieldCheck aria-hidden="true" className="h-4 w-4 text-primary-700" />Private details
           </h2>
-          <p className="mt-1 text-sm leading-6 text-neutral-600">Hidden by default. Showing them is recorded in the Tax activity log.</p>
+          <p className="mt-1 text-sm leading-6 text-neutral-600">{anything ? 'Hidden until you show them. Showing them is recorded in the Tax activity log.' : 'Birth dates and refund bank details are kept here, hidden.'}</p>
           {individual && <p className="mt-1 max-w-2xl text-sm leading-6 text-neutral-600">{SSN_NOT_KEPT}</p>}
         </div>
-        <Button type="button" variant="outline" loading={revealing} onClick={() => { if (revealed) setRevealed(undefined); else void reveal(); }}>
+        {anything && <Button type="button" variant="outline" loading={revealing} onClick={() => { if (revealed) setRevealed(undefined); else void reveal(); }}>
           {revealed ? <><EyeOff aria-hidden="true" className="mr-2 h-4 w-4" />Hide</> : <><Eye aria-hidden="true" className="mr-2 h-4 w-4" />Show for {REVEAL_SECONDS} seconds</>}
-        </Button>
+        </Button>}
       </div>
       {revealError && <Alert tone="error" className="mt-3">{revealError}</Alert>}
-      <dl className="mt-4 grid gap-4 sm:grid-cols-2">
-        {individual && <DetailItem label="Date of birth" value={shown(revealed?.date_of_birth, client.date_of_birth, client.has_date_of_birth)} />}
-        {individual && <DetailItem label="Spouse’s date of birth" value={shown(revealed?.spouse_dob, client.spouse_dob, client.has_spouse_dob)} />}
-        <DetailItem label="Refund by direct deposit" value={client.wants_direct_deposit ? 'Yes' : 'No'} />
-        <DetailItem label="Account type" value={client.bank_account_type ? (client.bank_account_type === 'checking' ? 'Checking' : 'Savings') : 'Not on file'} />
-        <DetailItem label="Routing number" value={shown(revealed?.bank_routing_number, client.bank_routing_number, Boolean(client.bank_routing_number))} />
-        <DetailItem label="Account number" value={shown(revealed?.bank_account_number, client.bank_account_number, Boolean(client.bank_account_number))} />
-        {client.dependents.map((dependent) => {
+      {missing.length > 0 && <p className="mt-3 text-sm text-neutral-800">Not on file yet: {LIST.format(missing as string[])}.</p>}
+      <dl className="mt-4 grid gap-4 empty:hidden sm:grid-cols-2">
+        {individual && client.has_date_of_birth && <DetailItem label="Birth date" value={shown(revealed?.date_of_birth, client.date_of_birth)} />}
+        {individual && client.has_spouse_dob && <DetailItem label="Spouse’s birth date" value={shown(revealed?.spouse_dob, client.spouse_dob)} />}
+        {anyBank && <>
+          <DetailItem label="Refund by direct deposit" value={client.wants_direct_deposit ? 'Yes' : 'No'} />
+          {client.bank_account_type && <DetailItem label="Account type" value={client.bank_account_type === 'checking' ? 'Checking' : 'Savings'} />}
+          {client.bank_routing_number && <DetailItem label="Routing number" value={shown(revealed?.bank_routing_number, client.bank_routing_number)} />}
+          {client.bank_account_number && <DetailItem label="Account number" value={shown(revealed?.bank_account_number, client.bank_account_number)} />}
+        </>}
+        {client.dependents.filter((dependent) => dependent.has_date_of_birth).map((dependent) => {
           // Matched by id; a dependent added after the reveal stays masked until the next one.
           const revealedDependent = revealed?.dependents?.find((entry) => entry.id === dependent.id);
           return (
             <DetailItem
               key={dependent.id}
-              label={`${dependent.name}’s date of birth`}
+              label={`${dependent.name}’s birth date`}
               value={revealedDependent
                 ? (revealedDependent.date_of_birth || 'Not on file')
-                : dependent.has_date_of_birth ? dependent.date_of_birth ?? '••••' : 'Not on file'}
+                : dependent.date_of_birth ?? '••••'}
             />
           );
         })}
@@ -165,7 +176,7 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
         <Button type="button" variant="secondary" onClick={() => openEditor('bank')}>
           <Landmark aria-hidden="true" className="mr-2 h-4 w-4" />{client.has_bank_details ? 'Update refund bank details' : 'Add refund bank details'}
         </Button>
-        {individual && <Button type="button" variant="secondary" onClick={() => openEditor('dates')}>Update dates of birth</Button>}
+        {individual && <Button type="button" variant="secondary" onClick={() => openEditor('dates')}>{hasDates ? 'Change birth dates' : 'Add birth date'}</Button>}
         {client.has_bank_details && (
           <Button type="button" variant="ghost" onClick={() => { setFailure(undefined); setSaved(undefined); setClearing(true); }}>Remove bank details</Button>
         )}
@@ -201,8 +212,8 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
         open={editing === 'dates'}
         onOpenChange={(open) => { if (!open) setEditing(null); }}
         busy={busy}
-        title="Update dates of birth"
-        description="Leave a date blank to keep the one on file."
+        title={hasDates ? 'Change birth dates' : 'Add birth date'}
+        description={hasDates ? 'Leave a date blank to keep the one on file.' : 'Leave a date blank if you don’t have it.'}
         footer={<>
           <Button type="button" variant="ghost" onClick={() => setEditing(null)} disabled={busy}>Cancel</Button>
           <Button type="submit" form="tax-dates-form" loading={busy}>Save dates</Button>
@@ -210,8 +221,8 @@ export function TaxSensitivePanel({ client, onUpdated }: TaxSensitivePanelProps)
       >
         <form id="tax-dates-form" noValidate className="space-y-4" onSubmit={submitDates}>
           {failure && <Alert tone="error">{failure}</Alert>}
-          <Input label="Date of birth" type="date" value={dob} onChange={(event) => setDob(event.target.value)} />
-          <Input label="Spouse’s date of birth" type="date" value={spouseDob} onChange={(event) => setSpouseDob(event.target.value)} />
+          <Input label="Birth date" type="date" value={dob} onChange={(event) => setDob(event.target.value)} />
+          <Input label="Spouse’s birth date" type="date" value={spouseDob} onChange={(event) => setSpouseDob(event.target.value)} />
         </form>
       </TaxDialog>
 

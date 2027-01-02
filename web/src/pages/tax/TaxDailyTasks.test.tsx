@@ -174,7 +174,8 @@ describe('Daily Task Board', () => {
 
     await userEvent.type(within(dialog).getByLabelText('Tasks, one per line'), 'Prep GRT\nCheck 1040');
     await userEvent.selectOptions(within(dialog).getByLabelText('Staff (optional)'), '2');
-    await userEvent.click(await within(dialog).findByRole('button', { name: 'Example Trading LLC' }));
+    await userEvent.click(within(dialog).getByRole('combobox', { name: 'Client (optional)' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Example Trading LLC' }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add 2 tasks' }));
 
     await waitFor(() => expect(mocks.api.bulkCreateDailyTasks).toHaveBeenCalledWith('2026-12-08', [

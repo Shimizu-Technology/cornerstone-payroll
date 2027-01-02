@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import {
   CLIENT_TYPE_LABELS, DOCUMENT_ASK_SUGGESTIONS, errorCode, guamToday, JURISDICTION_LABELS, PRIORITY_LABELS, readTaxSession,
-  RETURN_TYPE_LABELS, startReturnDraftKey, validationMessage, writeTaxSession,
+  RETURN_TYPE_LABELS, SSN_NOT_KEPT, startReturnDraftKey, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import {
   checkStartDraft, emptyStartDraft, MAX_PAPERS, newClientName, OTHER_FORM, OTHER_RETURN_TYPES, readStartDraft, START_FORMS, startDueDate,
@@ -366,17 +366,7 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
                   <Input label="Business name" autoComplete="off" maxLength={200} value={draft.business_name} error={errors.business_name} onChange={(event) => update({ business_name: event.target.value })} />
                 </div>
               )}
-              <div className="sm:col-span-2">
-                <Input label="Address (optional)" placeholder="Street, village" autoComplete="off" value={draft.mailing_address} onChange={(event) => update({ mailing_address: event.target.value })} />
-              </div>
-              <Input label="Phone (optional)" type="tel" autoComplete="off" maxLength={200} value={draft.phone} onChange={(event) => update({ phone: event.target.value })} />
-              <Input label="Email (optional)" type="email" autoComplete="off" value={draft.email} error={errors.email} onChange={(event) => update({ email: event.target.value })} />
-              {person && <>
-                <Input label="Birth date (optional)" type="date" max={today} value={draft.date_of_birth} error={errors.date_of_birth} onChange={(event) => update({ date_of_birth: event.target.value })} />
-                <Input label="Business name (optional)" autoComplete="off" maxLength={200} value={draft.business_name} onChange={(event) => update({ business_name: event.target.value })} />
-              </>}
             </div>
-            <p className="text-sm text-neutral-600">Social Security numbers stay in your tax software, not here.</p>
           </div>
         )}
 
@@ -402,6 +392,24 @@ export function TaxNewReturnDialog({ open, stages, people = [], clientId, client
             </div>
           </div>
         </fieldset>
+
+        {isNew && (
+          <fieldset className="space-y-3 border-t border-neutral-200 pt-4">
+            <legend className="float-left mb-3 w-full text-sm font-bold text-neutral-950">{person ? 'About them' : 'About the business'} <span className="font-normal text-neutral-600">(can wait)</span></legend>
+            <div className="clear-both grid gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <Input label="Address (optional)" placeholder="Street, village" autoComplete="off" value={draft.mailing_address} onChange={(event) => update({ mailing_address: event.target.value })} />
+              </div>
+              <Input label="Phone (optional)" type="tel" autoComplete="off" maxLength={200} value={draft.phone} onChange={(event) => update({ phone: event.target.value })} />
+              <Input label="Email (optional)" type="email" autoComplete="off" value={draft.email} error={errors.email} onChange={(event) => update({ email: event.target.value })} />
+              {person && <>
+                <Input label="Birth date (optional)" type="date" max={today} value={draft.date_of_birth} error={errors.date_of_birth} onChange={(event) => update({ date_of_birth: event.target.value })} />
+                <Input label="Business name (optional)" autoComplete="off" maxLength={200} value={draft.business_name} onChange={(event) => update({ business_name: event.target.value })} />
+              </>}
+            </div>
+            <p className="text-sm text-neutral-600">{SSN_NOT_KEPT}</p>
+          </fieldset>
+        )}
 
         <fieldset className="min-w-0 space-y-3 border-t border-neutral-200 pt-4">
           <legend className="float-left mb-3 w-full text-sm font-bold text-neutral-950">Papers to ask for</legend>

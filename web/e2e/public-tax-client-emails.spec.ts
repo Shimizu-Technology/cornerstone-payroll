@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { unfold } from './helpers/tax-return-page-mock';
 
 // Automatic client status emails on the return page, against a mocked API,
 // at a phone and a desktop width: the move confirmation says what the client
@@ -150,6 +151,7 @@ for (const viewport of VIEWPORTS) {
       const state = await mockApi(page);
       await page.goto('/tax/returns/71');
       // They load on the way down the page, not with it.
+      await unfold(page, 'What Sample Taxpayer can see');
       await page.getByRole('heading', { name: 'What Sample Taxpayer can see' }).scrollIntoViewIfNeeded();
       const list = page.getByRole('list', { name: 'Client emails' });
       await expect(list.getByText('We received your documents')).toBeVisible();

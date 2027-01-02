@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
-import { Archive, ArchiveRestore, ArrowLeft, Building2, FilePlus2, FileQuestion, FileSignature, FileText, KeyRound, Link2, Mail, Pencil, Tags, UserRound, Users } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, Building2, ChevronRight, FileOutput, FilePlus2, FileQuestion, FileSignature, FileText, KeyRound, Link2, Mail, Pencil, Tags, UserRound, Users } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { ActionMenu } from '@/components/ui/action-menu';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { HandOverDocumentsLink } from '@/components/tax/HandOverDocumentsLink';
@@ -20,7 +21,7 @@ import { TaxSensitivePanel } from '@/components/tax/TaxSensitivePanel';
 import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import {
   CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, returnAgency, returnTitle,
-  RETURN_TYPE_LABELS, TAX_LETTERS_PATH, askForDocumentPath, errorCode, taxClientPath, taxReturnPath, validationMessage,
+  newTransmittalPath, returnFiledText, RETURN_TYPE_LABELS, TAX_LETTERS_PATH, askForDocumentPath, errorCode, taxClientPath, taxReturnPath, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -32,6 +33,19 @@ type Tab = typeof TABS[number];
 function yesNo(value: boolean): string {
   return value ? 'Yes' : 'No';
 }
+
+/** What the office still has to ask this client for, in the order people ask. */
+function missingFacts(client: TaxClientRecord): string[] {
+  const person = client.client_type === 'individual';
+  return [
+    !client.phone && 'phone', !client.email && 'email', !client.mailing_address && 'mailing address',
+    person && !client.filing_status && 'filing status',
+    person && client.filing_status?.startsWith('married') && !client.spouse_name && 'spouse’s name',
+    person && !client.has_date_of_birth && 'birth date',
+  ].filter((fact): fact is string => Boolean(fact));
+}
+
+const LIST = new Intl.ListFormat('en-US', { type: 'conjunction' });
 
 function ClientReturns({ clientId }: { clientId: number }): ReactElement {
   const [returns, setReturns] = useState<TaxReturnSummary[]>();
@@ -61,20 +75,20 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
     <section aria-labelledby="tax-returns-title" className="space-y-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 id="tax-returns-title" className="text-base font-bold text-neutral-950">Returns</h2>
-          <p className="text-sm text-neutral-600">Every return and notice response your practice has for this client, newest first. All dates and times are Guam time.</p>
+          <h2 id="tax-returns-title" className="text-base font-bold text-neutral-950">Returns and letters</h2>
+          <p className="text-sm text-neutral-600">Newest first. Dates are Guam time.</p>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Link to={`${TAX_LETTERS_PATH}?client=${clientId}&new=1`} className={secondaryLink}>
+        <div className="grid grid-cols-2 gap-2 sm:flex">
+          <ButtonLink variant="outline" to={`${TAX_LETTERS_PATH}?client=${clientId}&new=1`}>
             <Mail aria-hidden="true" className="mr-2 h-4 w-4" />Log a letter
-          </Link>
-          <Link to={clientReturnsPipelinePath(clientId, 'return')} className={secondaryLink}>
+          </ButtonLink>
+          <ButtonLink to={clientReturnsPipelinePath(clientId, 'return')}>
             <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
-          </Link>
+          </ButtonLink>
         </div>
       </div>
       {returns.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-600">No returns for this client yet.</p>
+        <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-600">No returns or letters for this client yet.</p>
       ) : (
         <>
           <ul className="divide-y divide-neutral-200 rounded-2xl border border-neutral-200 bg-white">
@@ -87,21 +101,23 @@ function ClientReturns({ clientId }: { clientId: number }): ReactElement {
                     </span>
                     <span className="block text-sm text-neutral-600">
                       {returnAgency(item)}{item.due_on ? ` · due ${guamDueLabel(item.due_on)}` : ''}
-                      {item.filed_at ? ` · filed ${formatGuamDate(item.filed_at)}` : ''}
+                      {returnFiledText(item) ? ` · ${returnFiledText(item)}` : ''}
                     </span>
+                    {item.next_step?.text && <span className="block text-sm text-neutral-900 wrap-anywhere">{item.next_step.text}</span>}
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5">
                     {item.late && <Badge variant="danger">Late</Badge>}
                     <Badge variant={item.stage?.is_terminal ? 'success' : 'info'}>{item.stage?.name ?? 'No stage yet'}</Badge>
+                    <span className="ml-auto inline-flex items-center text-sm font-semibold text-primary-800 sm:ml-1">Open<ChevronRight aria-hidden="true" className="h-4 w-4" /></span>
                   </span>
                 </Link>
                 {!item.stage?.is_terminal && (
                   <Link
                     to={askForDocumentPath(item.id)}
-                    aria-label={`Ask for a document: ${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}`}
+                    aria-label={`Ask for a paper: ${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'Return'}`}
                     className="inline-flex min-h-11 items-center px-4 pb-2 text-sm font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:pb-0"
                   >
-                    <FileQuestion aria-hidden="true" className="mr-1.5 h-4 w-4" />Ask for a document
+                    <FileQuestion aria-hidden="true" className="mr-1.5 h-4 w-4" />Ask for a paper
                   </Link>
                 )}
               </li>
@@ -134,12 +150,14 @@ function LatestReturnCard({ clientId }: { clientId: number }): ReactElement | nu
   }, [clientId]);
 
   if (latest === undefined) return null;
+  const letter = latest?.return_type === 'notice';
+  const filed = latest && returnFiledText(latest);
 
   return (
-    <section aria-labelledby="tax-client-latest-return-title" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+    <section aria-labelledby="tax-client-latest-return-title" className="rounded-2xl border border-primary-200 bg-primary-50/60 p-4 sm:p-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h2 id="tax-client-latest-return-title" className="text-base font-bold text-neutral-950">Latest return</h2>
+          <h2 id="tax-client-latest-return-title" className="text-base font-bold text-neutral-950">{letter ? 'Latest letter' : 'Latest return'}</h2>
           {latest ? (
             <div className="mt-1.5 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -149,8 +167,10 @@ function LatestReturnCard({ clientId }: { clientId: number }): ReactElement | nu
                 <Badge variant={latest.stage?.is_terminal ? 'success' : 'info'}>{latest.stage?.name ?? 'No stage yet'}</Badge>
                 {latest.late && <Badge variant="danger">Late</Badge>}
               </div>
-              <p className="text-sm text-neutral-600">
-                {latest.due_on ? `Due ${guamDueLabel(latest.due_on)}` : 'No due date'}
+              {latest.next_step?.text && <p className="text-base text-neutral-950 wrap-anywhere">{latest.next_step.text}</p>}
+              <p className="text-sm text-neutral-700">
+                {latest.due_on ? `${letter ? 'Answer by' : 'Due'} ${guamDueLabel(latest.due_on)}` : letter ? 'No answer-by date' : 'No due date'}
+                {filed ? ` · ${filed}` : ''}
                 {latest.assigned_to?.name ? ` · Preparer: ${latest.assigned_to.name}` : ''}
                 {latest.reviewed_by?.name ? ` · Reviewer: ${latest.reviewed_by.name}` : ''}
               </p>
@@ -162,23 +182,23 @@ function LatestReturnCard({ clientId }: { clientId: number }): ReactElement | nu
         <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
           {latest ? (
             <>
-              <Link to={askForDocumentPath(latest.id)} className={secondaryLink}>
-                <FileQuestion aria-hidden="true" className="mr-2 h-4 w-4" />Ask for a document
-              </Link>
-              <Link to={taxReturnPath(latest.id)} className={secondaryLink}>Open return</Link>
+              <ButtonLink to={taxReturnPath(latest.id)}>{letter ? 'Open letter' : 'Open return'}</ButtonLink>
+              {!latest.stage?.is_terminal && (
+                <ButtonLink variant="outline" to={askForDocumentPath(latest.id)}>
+                  <FileQuestion aria-hidden="true" className="mr-2 h-4 w-4" />Ask for a paper
+                </ButtonLink>
+              )}
             </>
           ) : (
-            <Link to={clientReturnsPipelinePath(clientId, 'return')} className={secondaryLink}>
+            <ButtonLink to={clientReturnsPipelinePath(clientId, 'return')}>
               <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
-            </Link>
+            </ButtonLink>
           )}
         </div>
       </div>
     </section>
   );
 }
-
-const secondaryLink = 'inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10';
 
 export function TaxClientDetail(): ReactElement {
   const { clientId: rawId, tab: rawTab } = useParams();
@@ -254,8 +274,8 @@ export function TaxClientDetail(): ReactElement {
     { id: 'people', label: business ? 'Contacts' : 'Contacts & dependents', href: taxClientPath(client.id, 'people'), icon: Users },
     { id: 'services', label: 'Services', href: taxClientPath(client.id, 'services'), icon: Tags },
     ...(business ? [{ id: 'payroll', label: 'Payroll link', href: taxClientPath(client.id, 'payroll'), icon: Link2 }] : []),
-    { id: 'returns', label: 'Returns', href: taxClientPath(client.id, 'returns'), icon: FileText },
-    { id: 'consents', label: 'Client consents', href: taxClientPath(client.id, 'consents'), icon: FileSignature },
+    { id: 'returns', label: 'Returns and letters', href: taxClientPath(client.id, 'returns'), icon: FileText },
+    { id: 'consents', label: 'Consents', href: taxClientPath(client.id, 'consents'), icon: FileSignature },
     ...(isAdmin && (portalActive || tab === 'portal') ? [{ id: 'portal', label: 'Portal access', href: taxClientPath(client.id, 'portal'), icon: KeyRound }] : []),
   ];
 
@@ -280,11 +300,14 @@ export function TaxClientDetail(): ReactElement {
   }
 
   const Icon = business ? Building2 : UserRound;
+  const missing = client.internal || client.archived ? [] : missingFacts(client);
+  const edit = () => setParams({ edit: '1' });
+  const askArchive = () => { setArchiveError(undefined); setArchiving(true); };
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
       {backLink}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="flex items-start justify-between gap-3 sm:gap-4">
         <div className="min-w-0">
           <h1 className="flex items-center gap-2 font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">
             <Icon aria-hidden="true" className="h-6 w-6 shrink-0 text-neutral-500" />
@@ -295,18 +318,36 @@ export function TaxClientDetail(): ReactElement {
             {client.archived ? <Badge>Archived {formatGuamDate(client.archived_at)}</Badge> : <Badge variant="success">Active</Badge>}
             {client.internal && <Badge variant="info">Firm’s own work</Badge>}
           </div>
+          {missing.length > 0 && (
+            <p className="mt-2 flex flex-wrap items-center gap-x-3 text-sm text-neutral-800">
+              <span><span className="font-semibold text-warning-900">Still missing:</span> {LIST.format(missing)}.</span>
+              {missing.some((fact) => fact !== 'birth date') && (
+                <button type="button" onClick={edit} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-8 sm:pointer-coarse:min-h-11">Add what’s missing</button>
+              )}
+            </p>
+          )}
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        {/* On a phone these wait under one button, so the return comes first. */}
+        <ActionMenu className="shrink-0 sm:hidden" menuLabel={`More for ${client.display_name}`} items={[
+          ...(client.archived ? [] : [{ key: 'hand-over', label: 'Hand over documents', icon: <FileOutput className="h-4 w-4" />, to: newTransmittalPath(client.id) }]),
+          ...(client.internal ? [] : [
+            { key: 'edit', label: 'Edit details', icon: <Pencil className="h-4 w-4" />, onSelect: edit },
+            client.archived
+              ? { key: 'archive', label: 'Make active', icon: <ArchiveRestore className="h-4 w-4" />, onSelect: askArchive }
+              : { key: 'archive', label: 'Archive', icon: <Archive className="h-4 w-4" />, onSelect: askArchive },
+          ]),
+        ]} />
+        <div className="hidden shrink-0 flex-wrap justify-end gap-2 sm:flex">
           {!client.archived && (
             <HandOverDocumentsLink clientId={client.id} />
           )}
           {!client.internal && (
-            <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>
+            <Button type="button" variant="outline" onClick={edit}>
               <Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details
             </Button>
           )}
           {!client.internal && (
-            <Button type="button" variant="ghost" onClick={() => { setArchiveError(undefined); setArchiving(true); }}>
+            <Button type="button" variant="ghost" onClick={askArchive}>
               {client.archived
                 ? <><ArchiveRestore aria-hidden="true" className="mr-2 h-4 w-4" />Make active</>
                 : <><Archive aria-hidden="true" className="mr-2 h-4 w-4" />Archive</>}
@@ -326,16 +367,16 @@ export function TaxClientDetail(): ReactElement {
           <section aria-labelledby="tax-profile-title" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
             <h2 id="tax-profile-title" className="text-base font-bold text-neutral-950">Details</h2>
             <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {!business && <DetailItem label="Filing status" value={client.filing_status ? FILING_STATUS_LABELS[client.filing_status] : 'Not decided yet'} />}
-              {!business && <DetailItem label="Spouse" value={client.spouse_name || 'None on file'} />}
-              <DetailItem label="Email" value={client.email || 'None on file'} />
-              <DetailItem label="Phone" value={client.phone || 'None on file'} />
+              {client.phone && <DetailItem label="Phone" value={client.phone} />}
+              {client.email && <DetailItem label="Email" value={client.email} />}
+              {client.mailing_address && <DetailItem label="Mailing address" value={<span className="whitespace-pre-line">{client.mailing_address}</span>} />}
+              {!business && client.filing_status && <DetailItem label="Filing status" value={FILING_STATUS_LABELS[client.filing_status]} />}
+              {!business && client.spouse_name && <DetailItem label="Spouse" value={client.spouse_name} />}
               <DetailItem label="Status emails" value={client.notification_preference === 'email' ? 'Emailed when a return moves or you ask for something' : 'Don’t email this client'} />
-              <DetailItem label="Mailing address" value={<span className="whitespace-pre-line">{client.mailing_address || 'None on file'}</span>} />
               <DetailItem label="New client this year" value={yesNo(client.is_new_client)} />
               <DetailItem label="Last year’s return on file" value={yesNo(client.has_prior_year_return)} />
               <DetailItem label="Crypto transactions" value={yesNo(client.has_crypto_transactions)} />
-              <DetailItem label="Denied EIC or child tax credit" value={client.denied_eic_actc ? `Yes${client.denied_eic_actc_year ? ` (${client.denied_eic_actc_year})` : ''}` : 'No'} />
+              <DetailItem label="Earned income or child credit refused before" value={client.denied_eic_actc ? `Yes${client.denied_eic_actc_year ? ` (${client.denied_eic_actc_year})` : ''}` : 'No'} />
             </dl>
             {client.comments && (
               <div className="mt-4 rounded-xl bg-neutral-50 p-3">

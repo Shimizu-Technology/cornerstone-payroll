@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { Signpost } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -36,14 +36,9 @@ function AgencyLettersAnchor({ newTab = false }: { newTab?: boolean }): ReactEle
   return <Link to="/app/agency-notices" target={newTab ? '_blank' : undefined} rel={newTab ? 'noopener noreferrer' : undefined} className="font-semibold underline underline-offset-4">Tax agency letters</Link>;
 }
 
-/** On the letter's own page the rest is one press away, so the letter itself comes first. */
-function RoutingMore({ folded, children }: { folded: boolean; children: ReactNode }): ReactElement {
-  const [open, setOpen] = useState(false);
-  return folded ? <Fold label="Which letters go where" open={open} onOpenChange={setOpen}>{children}</Fold> : <>{children}</>;
-}
-
 export function TaxNoticeRoutingCue({ routing, where = 'form' }: TaxNoticeRoutingCueProps): ReactElement {
   const canOpen = useCanOpenPayrollLetters();
+  const [open, setOpen] = useState(false);
   const listed = routing?.payroll_agency_notice_forms?.length ? routing.payroll_agency_notice_forms : DEFAULT_PAYROLL_FORMS;
   const forms = listed.filter((form) => form !== 'SSA');
   const destination = 'Tax agency letters';
@@ -52,6 +47,22 @@ export function TaxNoticeRoutingCue({ routing, where = 'form' }: TaxNoticeRoutin
     ...(listed.includes('SSA') ? ['SSA filings'] : []),
     'Guam DOL letters',
   ];
+  const places = <>
+    <p className="mt-1">
+      Notices about {`${covered.slice(0, -1).join(', ')}, and ${covered[covered.length - 1]}`} belong in {canOpen && where === 'page' ? <AgencyLettersAnchor /> : destination}. Income tax and Guam GRT notices stay here in Tax Practice.
+    </p>
+    <p className="mt-1">
+      If one letter covers both, log it in both. Put the payroll letter’s reference in “Payroll notice reference”{where === 'form' ? ' below' : ' under Edit details'}.
+    </p>
+  </>;
+  // The letter is already logged: no warning, just the way to check.
+  if (where === 'page') {
+    return (
+      <section aria-label="Where this notice belongs" className="text-sm leading-6 text-neutral-700">
+        <Fold label="Which letters go where" open={open} onOpenChange={setOpen}>{places}</Fold>
+      </section>
+    );
+  }
   return (
     <section
       aria-label="Where this notice belongs"
@@ -59,17 +70,9 @@ export function TaxNoticeRoutingCue({ routing, where = 'form' }: TaxNoticeRoutin
     >
       <p className="flex items-start gap-2 font-bold">
         <Signpost aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-        <span>Is this an employer payroll notice? Log it in {canOpen ? <AgencyLettersAnchor newTab={where === 'form'} /> : destination}, not here.</span>
+        <span>Is this an employer payroll notice? Log it in {canOpen ? <AgencyLettersAnchor newTab /> : destination}, not here.</span>
       </p>
-      <RoutingMore folded={where === 'page'}>
-      <p className="mt-1">
-        Notices about {`${covered.slice(0, -1).join(', ')}, and ${covered[covered.length - 1]}`} belong in {destination}. Income-tax and Guam GRT notices stay here in Tax Practice.
-      </p>
-      <p className="mt-1">
-        If one letter covers both, log the payroll part in {destination} and enter its reference as the “Payroll notice
-        reference”{where === 'form' ? ' below' : ' under Edit details'}.
-      </p>
-      </RoutingMore>
+      {places}
     </section>
   );
 }

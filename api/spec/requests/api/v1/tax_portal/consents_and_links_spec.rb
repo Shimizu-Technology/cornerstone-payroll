@@ -430,6 +430,73 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
       expect(reloaded(pending).status).to eq("invited")
     end
 
+    describe "who can see these taxes now" do
+      def access_for(user)
+        get "/api/v1/tax_portal/account_links", headers: headers_for(user)
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body.fetch("links").to_h { |link| [ link["id"], link["access"] ] }
+      end
+
+      def opens?(user)
+        get "/api/v1/tax_portal/consents", headers: headers_for(user)
+        response.status == 200
+      end
+
+      it "calls a link open only while its person can really open the taxes" do
+        consent = staff_consent!(tax_year: 2026)
+        helper = portal_user!("helper")
+        helper_link = active_link!(client, helper, relationship: "parent", basis: "sec_7216_disclosure_consent", consent: consent)
+        as_tax_staff(org) { pending.update!(invite_expires_at: 1.minute.ago) }
+        fresh = as_tax_staff(org) do
+          TaxClientAccountLink.create!(organization: org, tax_client: client, relationship: "parent", authorization_basis: "form_8821",
+            status: "invited", invite_token_digest: "f" * 64, invite_expires_at: 7.days.from_now,
+            invited_email: "fresh.parent@example.test", invited_by: admin)
+        end
+        expect(access_for(taxpayer)).to eq(self_link.id => "now", attorney_link.id => "now", helper_link.id => "now",
+          pending.id => "expired", fresh.id => "waiting")
+        expect([ opens?(helper), opens?(attorney) ]).to eq([ true, true ])
+
+        # The consent ends but its link is still marked active, and the other person's sign-in is turned off.
+        as_tax_staff(org) { consent.revoke!(actor: admin, reason: "Spec") }
+        attorney.update!(active: false)
+        expect(reloaded(helper_link).status).to eq("active")
+        expect(access_for(taxpayer)).to include(self_link.id => "now", attorney_link.id => "ended", helper_link.id => "ended")
+        expect(opens?(helper)).to be(false)
+
+        post "/api/v1/tax_portal/account_links/#{helper_link.id}/revoke", headers: headers_for(taxpayer), as: :json
+        expect(response.parsed_body.fetch("link")).to include("status" => "revoked", "access" => "ended")
+      end
+
+      it "tells a view-only person, an attorney and a spouse only about themselves" do
+        reader = portal_user!("reader")
+        reader_link = active_link!(client, reader, relationship: "parent", basis: "form_8821")
+        spouse = portal_user!("spouse")
+        spouse_link = active_link!(client, spouse, relationship: "spouse", basis: "joint_return_spouse")
+        { reader => reader_link, attorney => attorney_link, spouse => spouse_link }.each do |user, link|
+          expect(access_for(user)).to eq(link.id => "now")
+          expect(response.parsed_body["can_manage_links"]).to be(false)
+        end
+      end
+
+      it "says nothing to a spouse whose sharing ended, another client, staff, or somebody signed out" do
+        spouse = portal_user!("spouse")
+        spouse_link = active_link!(client, spouse, relationship: "spouse", basis: "joint_return_spouse")
+        as_tax_staff(org) { spouse_link.revoke!(actor: admin, reason: "Spec") }
+        payroll = create(:user, organization: org, company: company, role: :admin, clerk_id: "user_p304_payroll")
+        outsider = create(:user, organization: create(:organization, portal_host_label: "reef-tax"), company: nil, role: :tax_client,
+          clerk_id: "user_p304_outsider", email: "outsider.p304@example.test")
+
+        [ spouse, admin, payroll, outsider ].each do |user|
+          get "/api/v1/tax_portal/account_links", headers: headers_for(user)
+          expect(response.status).to be_in([ 401, 403, 404 ]), user.clerk_id
+          expect(response.body).not_to include("access", "links"), user.clerk_id
+        end
+        get "/api/v1/tax_portal/account_links", headers: { "Origin" => portal_origin }
+        expect(response).to have_http_status(:unauthorized)
+        expect(access_for(foreign_link.user)).to eq(foreign_link.id => "now")
+      end
+    end
+
     it "lets an entity officer manage a business client's non-self links" do
       business = create_tax_client!(first_name: "Reef", client_type: "business")
       officer = portal_user!("officer")

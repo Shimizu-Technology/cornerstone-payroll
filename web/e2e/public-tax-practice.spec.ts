@@ -184,7 +184,7 @@ for (const viewport of VIEWPORTS) {
       if (viewport.width === 390) await page.getByRole('button', { name: 'Close navigation' }).click();
       expect(await horizontalOverflow(page)).toBe(0);
 
-      await page.getByRole('button', { name: /More filters/ }).click();
+      await page.getByRole('button', { name: /^Filters/ }).click();
       await page.getByLabel('Client type').selectOption('business');
       await expect(page).toHaveURL(/type=business/);
       if (viewport.width >= 640) {
@@ -210,7 +210,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Linked, but blocked.')).toBeVisible();
       await page.getByRole('link', { name: 'All clients' }).click();
       await expect(page).toHaveURL(/\/tax\/clients\?type=business$/);
-      await page.getByRole('button', { name: /More filters/ }).click();
+      await page.getByRole('button', { name: /^Filters/ }).click();
       await expect(page.getByLabel('Client type')).toHaveValue('business');
     });
 

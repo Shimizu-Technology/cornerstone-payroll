@@ -29,7 +29,7 @@ const summary = (overrides: Partial<TaxReturnSummary> = {}): TaxReturnSummary =>
 });
 
 const counts = (overrides: Partial<TaxReturnChipCounts> = {}): TaxReturnChipCounts => ({
-  open: 12, late: 3, due_three_weeks: 4, mine: 5, to_review: 0, nobody: 2, unpaid: 6, finished: 0,
+  open: 12, late: 3, due_thirty_days: 4, mine: 5, to_review: 0, nobody: 2, unpaid: 6, finished: 0,
   by_stage: [{ stage_id: 1, count: 7 }, { stage_id: 3, count: 1 }], ...overrides,
 });
 const chip = (name: string) => within(screen.getByRole('group', { name: 'Which returns to show' })).getByRole('button', { name });
@@ -137,14 +137,14 @@ describe('Returns pipeline', () => {
     const row = screen.getByRole('group', { name: 'Which returns to show' });
     expect(row.className).toContain('flex-nowrap');
     await waitFor(() => expect(within(row).getAllByRole('button').filter((button) => button.hasAttribute('aria-pressed')).map((button) => button.textContent)).toEqual([
-      'All open 12', 'Late 3', 'Due in 3 weeks 4', 'Mine 5', 'To review 0', 'Nobody has it 2', 'Owes us 6',
+      'All open 12', 'Late 3', 'Due in 30 days 4', 'Mine 5', 'To review 0', 'Nobody has it 2', 'Owes us 6',
       'In Preparation 7', 'In Review 0', 'Filing 1', 'Complete 0',
     ]));
     expect(chip('All open 12').getAttribute('aria-pressed')).toBe('true');
 
     for (const [name, search, filters] of [
       ['Late 3', '?year=2026&due=late', { due: 'late', state: 'open' }],
-      ['Due in 3 weeks 4', '?year=2026&due=three_weeks', { due: 'three_weeks', state: 'open' }],
+      ['Due in 30 days 4', '?year=2026&due=month', { due: 'month', state: 'open' }],
       ['Mine 5', '?year=2026&assigned=me', { assigned_to_id: 3, state: 'open' }],
       ['To review 0', '?year=2026&review=me', { review: 'me', state: 'open' }],
       ['Nobody has it 2', '?year=2026&assigned=none', { assigned_to_id: 'none', state: 'open' }],

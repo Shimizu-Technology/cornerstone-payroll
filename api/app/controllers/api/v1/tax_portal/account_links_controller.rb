@@ -9,7 +9,8 @@ module Api
       #   taxpayer's self link, or an entity officer of a business client)
       #   lists the profile's invited, active and revoked links (masked
       #   emails, never invite_token_digest) and revokes non-self links other
-      #   than its own. Every other link sees only itself.
+      #   than its own. Every other link sees only itself. Each link says
+      #   whether its person can see these taxes now (access).
       # - Refusals are logged 403s: portal_view_only_link (form_8821,
       #   sec_7216_disclosure_consent), portal_authority_insufficient,
       #   portal_self_link_admin_only, portal_own_link_admin_only. A Tax admin
@@ -42,7 +43,7 @@ module Api
             own = TaxClientAccountLink.uncached { profile_links.find_by(id: current_portal_link.id) }
             tax_audit("read", resource_type: "TaxClientAccountLink", metadata: { result_count: own ? 1 : 0,
               link_id: current_portal_link.id, own_link_only: true })
-            return render json: { can_manage_links: false, links: [ own ].compact.map { |link| link_summary(link) },
+            return render json: { can_manage_links: false, links: link_summaries([ own ].compact),
               share_requests: requests }
           end
 
@@ -52,7 +53,7 @@ module Api
             end
             record_tax_audit!("read", resource_type: "TaxClientAccountLink", metadata: { result_count: links.size,
               link_id: current_portal_link.id })
-            render json: { can_manage_links: true, links: links.map { |link| link_summary(link) }, share_requests: requests }
+            render json: { can_manage_links: true, links: link_summaries(links), share_requests: requests }
           end
         end
 
@@ -122,13 +123,13 @@ module Api
           end
           return if performed?
 
-          render json: { link: link_summary(target) }
+          render json: { link: link_summaries([ target ]).first }
         rescue ActiveRecord::RecordInvalid
           refuse(:unprocessable_content, target, code: "portal_link_invalid", error: "Validation failed")
         end
 
-        def link_summary(link)
-          ::TaxPortal::LinkManagementService.portal_summary(link, acting_link: current_portal_link, authority: @authority)
+        def link_summaries(links)
+          ::TaxPortal::LinkManagementService.portal_summaries(links, acting_link: current_portal_link, authority: @authority)
         end
 
         def audit_terms(target)

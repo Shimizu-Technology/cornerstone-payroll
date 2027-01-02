@@ -330,6 +330,25 @@ RSpec.describe "Tax return bill delivery", type: :request do
     expect(notices.sole).to have_attributes(status: "skipped", skip_reason: "email_not_set_up")
   end
 
+  it "says on the return how a bill sent now would go, the same way sending it does" do
+    planned = lambda do
+      get "/api/v1/tax_practice/returns/#{tax_return.id}", headers: tax_sign_in(preparer)
+      [ response.parsed_body.dig("return", "bill_delivery", "next_method"), preview.fetch("method") ]
+    end
+    expect(planned.call).to eq(%w[pdf pdf])
+
+    # Marked to show online, but nobody can sign in to see it: with no email it can only be printed.
+    as_tax_staff(organization) do
+      tax_client.update!(email: nil)
+      tax_return.update!(portal_visible: true)
+    end
+    expect(planned.call).to eq(%w[print print])
+
+    own_login!
+    as_tax_staff(organization) { tax_return.update!(portal_visible: false) }
+    expect(planned.call).to eq(%w[portal portal])
+  end
+
   it "does not treat a view-only link as the client’s own sign-in" do
     portal_on!
     as_tax_staff(organization) do

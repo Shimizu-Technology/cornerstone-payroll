@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Navigate, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -23,7 +23,7 @@ import { TaxReturnNotes } from '@/components/tax/TaxReturnNotes';
 import { TaxReturnPapers } from '@/components/tax/TaxReturnPapers';
 import { TaxReturnProgress } from '@/components/tax/TaxReturnProgress';
 import { ReviewDialog } from '@/components/tax/TaxReturnReview';
-import { RETURN_PARTS, useHasRoom, useLandOnPart, type ReturnPart } from '@/components/tax/useReturnPart';
+import { FoldedCards, RETURN_PARTS, useHasRoom, useLandOnPart, type ReturnPart } from '@/components/tax/useReturnPart';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { useReturnMove } from '@/components/tax/useReturnMove';
 import { useLiveReturn } from '@/hooks/useLiveReturn';
@@ -42,6 +42,8 @@ const LEFT = ['documents', 'income', 'notes', 'history'] as const;
 const RIGHT = ['fees', 'filing', 'client', 'also'] as const;
 const ONE_COLUMN = ['documents', 'fees', 'filing', 'income', 'notes', 'client', 'also', 'history'] as const;
 type CardName = typeof ONE_COLUMN[number];
+/** Long, and wanted less often: in one column they wait folded under their name. */
+const FOLD_IN_ONE_COLUMN: readonly CardName[] = ['client', 'also', 'history'];
 
 /** What a card says when it can't be shown. The cards around it stay. */
 const CARD_TROUBLE: Record<CardName, string> = {
@@ -256,7 +258,11 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
     also: <TaxReturnAlsoFor taxReturn={taxReturn} name={name} />,
     history: <TaxReturnHistory taxReturn={taxReturn} showAll={wholeHistory || part === 'history'} onShowAll={() => setWholeHistory(true)} />,
   };
-  const order: readonly CardName[] = wide ? [...LEFT, ...RIGHT] : ONE_COLUMN;
+  const isLetter = taxReturn.return_type === 'notice';
+  // A letter has no income of its own, so that card only shows when one somehow has some.
+  const order = (wide ? [...LEFT, ...RIGHT] : [...ONE_COLUMN]).filter((card) => card !== 'income' || !isLetter || taxReturn.income_sources.length > 0);
+  // Where the width can't be measured nothing folds.
+  const folded = useMemo(() => (wide || typeof ResizeObserver === 'undefined' ? null : { parts: FOLD_IN_ONE_COLUMN, asked: part === 'consents' ? 'client' : part }), [wide, part]);
 
   return (
     <ReadByItself.Provider value={record.byItself}>
@@ -281,11 +287,13 @@ function ReturnPage({ taxReturn, record, stages: { stages, failed: stagesFailed,
 
       {/* One list in reading order for the width it has. Keyed, so a card that changes columns keeps what's typed in it. */}
       <div className="flow-root">
+        <FoldedCards.Provider value={folded}>
         {order.map((card) => (
           <div key={card} data-return-card={card} className={cn('mb-4', wide && ((LEFT as readonly string[]).includes(card) ? 'float-left clear-left w-[calc(100%-21rem)]' : 'ml-[calc(100%-20rem)]'))}>
             <TaxPanelErrorBoundary title={CARD_TROUBLE[card]} onRetry={reload}>{cards[card]}</TaxPanelErrorBoundary>
           </div>
         ))}
+        </FoldedCards.Provider>
       </div>
 
       <TaxReturnMoveDialog taxReturn={taxReturn} move={move} people={people} />

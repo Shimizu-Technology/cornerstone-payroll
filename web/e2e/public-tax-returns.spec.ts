@@ -593,7 +593,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('2026 Notice response · Review benefit statement · EXAMPLE-2026')).toBeVisible();
       await expect(page.getByText('Social Security', { exact: true })).toBeVisible();
       await expect(page.getByText('Federal (IRS)', { exact: true })).toHaveCount(0);
-      await expect(page.getByRole('region', { name: 'Where this notice belongs' }).getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
+      await page.getByRole('button', { name: 'Which letters go where' }).click();
+      await expect(page.getByRole('main').getByRole('link', { name: 'Tax agency letters' })).toHaveAttribute('href', '/app/agency-notices');
       await expect(page.getByLabel('Answer by')).toBeVisible();
       await page.getByRole('button', { name: 'Details', exact: true }).click();
       await expect(page.getByText('Date on the letter', { exact: true })).toBeVisible();

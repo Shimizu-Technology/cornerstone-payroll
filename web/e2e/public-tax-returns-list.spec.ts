@@ -11,7 +11,7 @@ const VIEWPORTS = [
 ] as const;
 
 const TODAY = '2027-01-04';
-const THREE_WEEKS = '2027-01-25';
+const THIRTY_DAYS = '2027-02-03';
 const ME = 3;
 const PEOPLE = [
   { id: ME, name: 'Joel Ada', tax_role: 'employee' }, { id: 4, name: 'Tina Flores', tax_role: 'admin' },
@@ -66,7 +66,7 @@ const toFile = (item: Row) => open(item) && !item.filed && item.due_on !== null;
 const late = (item: Row) => toFile(item) && (item.due_on as string) < TODAY;
 const SETS: Record<string, (item: Row) => boolean> = {
   open, late, finished: (item) => !open(item), unpaid: (item) => item.owes > 0, mine: (item) => open(item) && item.person === ME,
-  due_three_weeks: (item) => toFile(item) && (item.due_on as string) >= TODAY && (item.due_on as string) <= THREE_WEEKS,
+  due_thirty_days: (item) => toFile(item) && (item.due_on as string) >= TODAY && (item.due_on as string) <= THIRTY_DAYS,
   nobody: (item) => open(item) && item.person === null, to_review: (item) => item.stage_id === 4 && item.reviewer === ME && !item.approved,
 };
 const person = (id: number | null) => PEOPLE.find((entry) => entry.id === id) ?? null;
@@ -102,7 +102,7 @@ async function mockApi(page: Page, rows: Row[] = firstReturns()) {
       const found = state.rows.filter((item) => !q || item.client_display_name.toLowerCase().includes(q) || item.phone.includes(q))
         .filter((item) => !params.get('tax_year') || item.tax_year === Number(params.get('tax_year')));
       const work = [
-        params.get('due') === 'late' && SETS.late, params.get('due') === 'three_weeks' && SETS.due_three_weeks, params.get('review') === 'me' && SETS.to_review,
+        params.get('due') === 'late' && SETS.late, params.get('due') === 'month' && SETS.due_thirty_days, params.get('review') === 'me' && SETS.to_review,
         params.get('balance') === 'unpaid' && SETS.unpaid, params.get('assigned_to_id') === 'none' && ((item: Row) => item.person === null),
         params.get('assigned_to_id') === String(ME) && ((item: Row) => item.person === ME),
       ].filter((set): set is (item: Row) => boolean => Boolean(set));
@@ -238,7 +238,7 @@ for (const viewport of VIEWPORTS) {
       await expect(chips(page).getByRole('button', { name: 'All open 15' })).toHaveAttribute('aria-pressed', 'true');
       const names = await chips(page).locator('button[aria-pressed]').allInnerTexts();
       expect(names.map((name) => name.replace(/\s+/g, ' ').trim())).toEqual([
-        'All open 15', 'Late 3', 'Due in 3 weeks 2', 'Mine 3', 'To review 1', 'Nobody has it 3', 'Owes us 2',
+        'All open 15', 'Late 3', 'Due in 30 days 2', 'Mine 3', 'To review 1', 'Nobody has it 3', 'Owes us 2',
         'Intake Received 2', 'Documents Pending 5', 'In Preparation 3', 'In Review 2', 'Ready to Sign 1', 'Filing 1', 'Ready for Pickup 1', 'Complete 1',
       ]);
       const layout = await chips(page).evaluate((element) => ({

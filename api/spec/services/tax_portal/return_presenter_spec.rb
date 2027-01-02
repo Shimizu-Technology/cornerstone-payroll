@@ -72,7 +72,7 @@ RSpec.describe TaxPortal::ReturnPresenter do
   describe "each default stage" do
     {
       "intake_received" => [ {}, "Your return is on our list", nothing, at_papers, false ],
-      "documents_pending" => [ {}, "We need papers from you", "Send them here, or bring them to our office.", at_papers, true ],
+      "documents_pending" => [ {}, "We need papers from you", "Send what you have here, or bring it to our office. When we need a certain paper, its name shows here.", at_papers, true ],
       "in_preparation" => [ {}, "We’re preparing your return", nothing, at_preparing, false ],
       "in_review" => [ {}, "We’re preparing your return", nothing, at_preparing, false ],
       "ready_to_sign" => [ {}, "Your return is ready to sign", "Come by our office to sign, or call us to set a time.", at_signing, true ],
@@ -121,7 +121,7 @@ RSpec.describe TaxPortal::ReturnPresenter do
     it "still says we want a signature when nothing is asked for by name" do
       fresh = tax_return!("documents_pending", signature_status: "requested")
       expect(seen(fresh)).to include(headline: "We need papers from you",
-        line: "Send them here, or bring them to our office. We also need your signature.")
+        line: "Send what you have here, or bring it to our office. When we need a certain paper, its name shows here. We also need your signature.")
       again = tax_return!("documents_pending", tax_year: 2025, signature_status: "requested")
       ask!(again, status: "received", received_at: 1.hour.ago, received_via: "paper")
       staff do

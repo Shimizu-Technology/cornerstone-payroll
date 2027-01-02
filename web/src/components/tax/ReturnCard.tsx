@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { returnPartHeadingId } from './useReturnPart';
+import { FoldedCards, returnPartHeadingId } from './useReturnPart';
 
 interface ReturnCardProps {
   /** Names the card for the page's addresses and for screen readers. */
@@ -18,6 +17,17 @@ interface ReturnCardProps {
 /** One part of a return. Its heading can take the focus, so an address can open the page right there. */
 export function ReturnCard({ part, title, badge, actions, children }: ReturnCardProps): ReactElement {
   const headingId = returnPartHeadingId(part);
+  // On a phone the longer cards wait folded, so the next step and the papers are not pages apart from the rest.
+  const folds = useContext(FoldedCards);
+  const foldable = folds?.parts.includes(part) ?? false;
+  const asked = folds?.asked === part;
+  const [open, setOpen] = useState(asked);
+  const [wasAsked, setWasAsked] = useState(asked);
+  if (asked !== wasAsked) {
+    setWasAsked(asked);
+    if (asked) setOpen(true);
+  }
+  const folded = foldable && !open;
   return (
     <section aria-labelledby={headingId} className="@container rounded-2xl border border-neutral-200 bg-white px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
@@ -25,9 +35,11 @@ export function ReturnCard({ part, title, badge, actions, children }: ReturnCard
           <h2 id={headingId} tabIndex={-1} className="break-words rounded font-display text-[1.0625rem] font-bold text-neutral-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">{title}</h2>
           {badge}
         </div>
-        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+        {actions && !folded && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+        {foldable && <FoldButton label={<>{open ? 'Hide' : 'Show'}<span className="sr-only"> {title}</span></>} open={open} onOpenChange={setOpen} />}
       </div>
-      {children}
+      {/* The same box whether it folds or not, so finding room for two columns never draws it again and loses the focus. */}
+      <div hidden={folded}>{children}</div>
     </section>
   );
 }
@@ -43,7 +55,7 @@ export function FactRow({ label, children }: { label: string; children: ReactNod
 }
 
 /** Opens and folds what it names. */
-export function FoldButton({ label, open, onOpenChange }: { label: string; open: boolean; onOpenChange: (open: boolean) => void }): ReactElement {
+export function FoldButton({ label, open, onOpenChange }: { label: ReactNode; open: boolean; onOpenChange: (open: boolean) => void }): ReactElement {
   return (
     <button
       type="button"
@@ -121,5 +133,5 @@ export function WhenSeen({ now = false, label, onSeen, children }: {
   const tell = useRef(onSeen);
   useEffect(() => { if (seen) tell.current?.(); }, [seen]);
   if (seen) return <>{children}</>;
-  return <div ref={spot} className="py-1"><Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={() => setSeen(true)}>{label}</Button></div>;
+  return <div ref={spot} className="py-1"><FoldButton label={label} open={false} onOpenChange={() => setSeen(true)} /></div>;
 }

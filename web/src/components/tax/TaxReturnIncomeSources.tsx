@@ -10,7 +10,7 @@ import { ReturnCard } from './ReturnCard';
 import { ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
-const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:h-10 sm:w-10 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11';
+const wordButton = 'inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9 sm:text-xs sm:pointer-coarse:min-h-11';
 
 interface SourceForm { source_type: string; payer_name: string; notes: string }
 const EMPTY: SourceForm = { source_type: 'w2', payer_name: '', notes: '' };
@@ -83,8 +83,8 @@ export function TaxReturnIncomeSources({ returnId, sources, onChange }: Props): 
                 </span>
               </span>
               <span className="flex shrink-0">
-                <button type="button" className={iconButton} aria-label={`Edit ${source.payer_name}`} onClick={() => open(source)}><Pencil aria-hidden="true" className="h-4 w-4" /></button>
-                <button type="button" className={iconButton} aria-label={`Remove ${source.payer_name}`} onClick={() => { setFailure(undefined); setRemoving(source); }}><Trash2 aria-hidden="true" className="h-4 w-4" /></button>
+                <button type="button" className={wordButton} aria-label={`Edit ${source.payer_name}`} onClick={() => open(source)}><Pencil aria-hidden="true" className="h-4 w-4" />Edit</button>
+                <button type="button" className={wordButton} aria-label={`Remove ${source.payer_name}`} onClick={() => { setFailure(undefined); setRemoving(source); }}><Trash2 aria-hidden="true" className="h-4 w-4" />Remove</button>
               </span>
             </li>
           ))}

@@ -400,7 +400,7 @@ interface TaxConsentManagerProps {
  * IRS §7216 consents on a client: view, record and revoke Use and Disclosure
  * consents as strictly separate records. Revoking takes effect at once.
  */
-export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = 'Client consents', embedded = false, onChanged }: TaxConsentManagerProps): ReactElement {
+export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = 'Consents', embedded = false, onChanged }: TaxConsentManagerProps): ReactElement {
   const [consents, setConsents] = useState<TaxConsent[]>();
   const [firmForms, setFirmForms] = useState<TaxConsentFirmForm[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);

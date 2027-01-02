@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { ReturnDesk, STAGES } from './helpers/tax-return-page-mock';
+import { ReturnDesk, STAGES, unfold } from './helpers/tax-return-page-mock';
 
 // What belongs together is one save (Tax slice 6, last part): the signed form
 // with the move to where it's filed, the filing with the move to pickup, the
@@ -535,6 +535,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(box(page).getByRole('button', { name: 'Send the bill' })).toBeVisible();
         const card = page.getByRole('region', { name: 'Our fee' });
         await card.scrollIntoViewIfNeeded();
+        await unfold(page, 'What Tomas can see');
         await page.getByRole('heading', { name: 'What Tomas can see' }).scrollIntoViewIfNeeded();
         await settled(page, desk);
         desk.requests = [];
@@ -559,6 +560,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await desk.open(page, undefined, { ticking: true });
         desk.meanwhile('ray', () => desk.billBecomes('pending'));
         desk.lastBill = null;
+        await unfold(page, 'What Tomas can see');
         await page.getByRole('heading', { name: 'What Tomas can see' }).scrollIntoViewIfNeeded();
         await settled(page, desk);
         await aMinutePasses(page);

@@ -87,7 +87,7 @@ function stepActions(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage[], mov
     (stage && stage.id !== taxReturn.stage?.id ? [{ label, icon, run: () => move.start(stage) }] : []);
   const catchUp = (key: string) => { const stage = to.ahead(key); return go(`Move to ${stage?.name}`, stage); };
   const ask = (label: string): Action => ({ label, icon: FileQuestion, run: forms.ask });
-  const filing: Action = { label: isLetter ? 'Record the answer' : 'Record the filing', icon: Check, run: forms.recordFiling };
+  const filing: Action = { label: isLetter ? 'Mark as answered' : 'Record the filing', icon: Check, run: forms.recordFiling };
   const pay: Action = taxReturn.linked_invoice_id
     ? { label: 'Go to the invoice', icon: Banknote, run: forms.openInvoice }
     : { label: canClose(taxReturn, to.done) ? 'Take payment and close' : 'Record a payment', icon: Banknote, run: forms.recordPayment };
@@ -173,6 +173,7 @@ export function TaxReturnNextStep({ taxReturn, stages, people, move, forms, onSa
             {step?.text ?? taxReturn.stage?.name ?? 'Not in a stage yet'}
           </h2>
           {step?.detail && <p className="mt-0.5 text-[0.9375rem] leading-6 text-neutral-700 wrap-anywhere">{step.detail}</p>}
+          {step?.key === 'review' && taxReturn.document_count === 0 && <p className="mt-0.5 text-[0.9375rem] font-semibold leading-6 text-warning-900">There are no papers on this return.</p>}
         </div>
         <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
           {actions.reviewer && <ReviewerStep use={actions.reviewer} {...{ taxReturn, stages, people, move, onSaved }} />}

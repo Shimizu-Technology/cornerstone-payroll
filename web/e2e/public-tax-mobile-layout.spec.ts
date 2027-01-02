@@ -151,7 +151,7 @@ test.describe('Tax lists at 390px', () => {
       await expectOneLineChipRow(page, list.group);
       await expectNoSidewaysScroll(page);
 
-      const more = page.getByRole('button', { name: /More filters/ }).first();
+      const more = page.getByRole('button', { name: /^(More filters|Filters)/ }).first();
       await more.click();
       await expect(more).toHaveAttribute('aria-expanded', 'true');
       await expectNoSidewaysScroll(page);
@@ -186,6 +186,7 @@ test.describe('Tax lists at 390px', () => {
     await expect(page.getByLabel('Reviewer').locator('option:checked')).toHaveText(/Riley Checker/);
     await expectNoSidewaysScroll(page);
 
+    await page.getByRole('button', { name: /^Show Also for/ }).click();
     await page.getByRole('link', { name: /Hand over documents/ }).click();
     await expect(page).toHaveURL(/\/tax\/transmittals\?new=1&client=11&return=71/);
     const dialog = page.getByRole('dialog', { name: 'New transmittal' });

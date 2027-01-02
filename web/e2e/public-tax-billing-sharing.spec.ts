@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { unfold } from './helpers/tax-return-page-mock';
 import type { TaxBillDelivery, TaxBillPreview } from '../src/services/tax-practice';
 import { BILL_BELOW, NOTHING_TO_DO, quietReturn } from '../src/test-support/tax-client-return';
 import type { TaxPortalBill } from '../src/services/tax-portal';
@@ -416,7 +417,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
     for (const scenario of [
       { method: 'portal', reason: null, label: null, cue: /This also shows them the return’s progress/, action: 'Send the bill', result: /Bill sent to Rosa Sample on Jan 2/ },
       { method: 'pdf', reason: null, label: null, cue: /by email as a PDF/, action: 'Send the bill', result: /Bill sent to Rosa Sample on Jan 2/ },
-      { method: 'print', reason: 'no_email_on_file', label: 'The client has no email address on file', cue: /There’s no email address/, action: 'Print the bill', result: /Printed on Jan 2/ },
+      { method: 'print', reason: 'no_email_on_file', label: 'The client has no email address on file', cue: /Rosa Sample has no email, so this bill can’t be emailed/, action: 'Print the bill', result: /Printed on Jan 2/ },
       { method: 'portal', reason: 'client_portal_emails_off', label: 'The client turned off emails in their portal', cue: /No email will go out.*turned off emails/, action: 'Show without email', result: /Shown to Rosa Sample, no email sent.*turned off emails/ },
       { method: 'portal', reason: 'email_on_hold', label: 'Client emails are on hold for this practice', cue: /No email will go out.*on hold/, action: 'Show without email', result: /Shown to Rosa Sample, no email sent.*on hold/ },
       { method: 'pdf', reason: 'email_not_set_up', label: 'Email sending isn’t set up', cue: /No email will go out.*isn’t set up/, action: 'Save without email', result: /No bill email sent.*isn’t set up/ },
@@ -437,7 +438,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await expect(dialog.getByText(scenario.cue)).toBeVisible();
         await expect(dialog.getByText('$150.00')).toBeVisible();
         await expect(dialog.getByLabel('Pay by (optional)')).toHaveValue('2027-01-23');
-        if (scenario.method === 'print') await expect(dialog.getByRole('link', { name: /Add an email/ })).toHaveAttribute('href', '/tax/clients/11');
+        if (scenario.method === 'print') await expect(dialog.getByRole('link', { name: 'Or add an email first.' })).toHaveAttribute('href', '/tax/clients/11?edit=1');
         await dialog.getByRole('button', { name: scenario.action }).click();
         const card = page.getByRole('region', { name: 'Our fee' });
         await expect(card.getByText(scenario.result)).toBeVisible();
@@ -573,6 +574,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       state.billWaiting = true;
       await page.goto('/tax/returns/71/fees');
       const clientCard = page.getByRole('region', { name: 'What Rosa Sample can see' });
+      await unfold(page, 'What Rosa Sample can see');
       await clientCard.scrollIntoViewIfNeeded();
       const emails = page.getByRole('region', { name: 'Client emails' });
       await expect(emails.getByText('No client emails yet.')).toBeVisible();
@@ -729,8 +731,8 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
     test('the client shares with someone, and sees that the firm still has to invite them', async ({ page }) => {
       const state = await mockPortal(page, null);
       await page.goto(`/consents?profile=11&portalHost=${PORTAL_HOST}`);
-      await page.getByRole('link', { name: /Read and decide/ }).click();
-      await page.getByLabel('Name of the person who gets access').fill('Tomas Sample');
+      await page.getByRole('link', { name: 'Share with someone' }).click();
+      await page.getByLabel('Their full name').fill('Tomas Sample');
       await page.getByLabel('Their email').fill('tomas.sample@example');
       await page.getByLabel('Type your full name to sign').fill('Rosa Sample');
       await page.getByRole('checkbox', { name: /I have read this consent/ }).check();
@@ -749,9 +751,12 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       // The text they signed is shown exactly as it was, without the email.
       await expect(page.getByTestId('consent-text')).toHaveText(CONSENT_TEXT);
 
-      await page.getByRole('link', { name: 'Consents & sharing' }).first().click();
-      const waiting = page.getByText('Waiting for Sample Tax Firm to invite Tomas Sample');
-      await expect(waiting).toBeVisible();
+      await page.getByRole('link', { name: 'Sharing' }).first().click();
+      // Not among the people who can see the taxes: under a heading that says they can't yet.
+      const waiting = page.getByRole('region', { name: 'Waiting. They can’t see anything yet' }).getByRole('listitem');
+      await expect(waiting).toContainText('Tomas Sample');
+      await expect(waiting).toContainText('Waiting for Sample Tax Firm to invite them.');
+      await expect(page.getByRole('region', { name: 'Who can see your taxes' }).getByRole('listitem')).toHaveCount(1);
       await shot(page, 'client-waiting', width, waiting);
       await noSidewaysScroll(page);
     });
@@ -863,17 +868,17 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await mockStaff(page);
       await page.goto('/tax/clients');
       await page.getByRole('button', { name: 'Add client' }).first().click();
-      await expect(page.getByRole('dialog').getByText(/doesn’t keep Social Security numbers/)).toBeVisible();
-      await shot(page, 'new-client-ssn', width, page.getByRole('dialog').getByText(/doesn’t keep Social Security numbers/));
+      await expect(page.getByRole('dialog').getByText(/Don’t type Social Security numbers here/)).toBeVisible();
+      await shot(page, 'new-client-ssn', width, page.getByRole('dialog').getByText(/Don’t type Social Security numbers here/));
 
       await page.goto('/tax/clients/11');
       const details = page.getByRole('region', { name: 'Private details' });
-      await expect(details.getByText(/doesn’t keep Social Security numbers/)).toBeVisible();
-      await details.getByRole('button', { name: 'Update dates of birth' }).click();
+      await expect(details.getByText(/Don’t type Social Security numbers here/)).toBeVisible();
+      await details.getByRole('button', { name: 'Add birth date' }).click();
       const dates = page.getByRole('dialog');
-      await dates.getByLabel('Date of birth', { exact: true }).fill('1960-05-04');
+      await dates.getByLabel('Birth date', { exact: true }).fill('1960-05-04');
       await dates.getByRole('button', { name: 'Save dates' }).click();
-      await expect(details.getByRole('status')).toHaveText('Saved. The date of birth is updated.');
+      await expect(details.getByRole('status')).toHaveText('Saved. The birth date is updated.');
       await shot(page, 'birth-date-saved', width, details.getByRole('status'));
       await noSidewaysScroll(page);
     });
