@@ -73,8 +73,8 @@ const SCREENS: Screen[] = [
   } },
   { name: 'tax-rates', path: '/settings/tax-config', bodies: { '/admin/annual_retirement_limits': { data: [limits(2026)], can_manage: true } }, check: async (page) => {
     // No 2027 limits yet, and 2027 is the year in use: say so before last year's numbers.
-    const missing = page.getByRole('alert').filter({ hasText: '2027' }).first();
-    await expect(missing).toBeInViewport();
+    await expect(page.getByText('The 2027 limits haven’t been added.')).toBeInViewport();
+    await expect(page.getByText('2026 limits', { exact: true })).toBeVisible();
   } },
   { name: 'users', path: '/settings/users', bodies: { '/admin/users': { data: PEOPLE } }, check: async (page) => {
     await inView(page, 'Invite user');
