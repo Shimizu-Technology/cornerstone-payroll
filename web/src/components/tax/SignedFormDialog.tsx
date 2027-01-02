@@ -65,7 +65,7 @@ export function SignedFormDialog({ taxReturn, stage: wanted, document: already, 
       return document;
     } catch (error) {
       if (noAnswer(error)) unsure.current = true;
-      setFailure({ text: noAnswer(error) ? 'We couldn’t tell whether the form was uploaded. Try again: it goes up only once.' : uploadProblem(error) });
+      setFailure({ text: noAnswer(error) ? 'We couldn’t tell whether the form was uploaded. Try again: if it’s already here, it won’t go up again.' : uploadProblem(error) });
       return undefined;
     }
   }

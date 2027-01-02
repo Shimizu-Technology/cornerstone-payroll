@@ -37,6 +37,9 @@ describe('Where a return goes next', () => {
     expect(names([prepare, review, sign, scan, off], sign)).toEqual([undefined, undefined]);
     // From the firm's own stage it's filed in, the next one is the next one.
     expect(names([sign, scan, own, desk, pickup], own)).toEqual([undefined, 'At the desk']);
+    // Also once it has left that one.
+    const counter = stage(6, 'At the counter', { position: 45 });
+    expect(names([sign, scan, own, desk, counter, pickup], desk)).toEqual([undefined, 'At the counter']);
     expect(names([sign, scan, { ...off, id: 3, position: 30 }, desk, pickup], { ...off, id: 3, position: 30 })).toEqual([undefined, 'At the desk']);
   });
 });

@@ -159,7 +159,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await press(page, 'Add the signed form');
         await pickForm(page);
         await button(page, 'Save and move to Filing').click();
-        await expect(dialog(page).getByText('We couldn’t tell whether the form was uploaded. Try again: it goes up only once.')).toBeVisible();
+        await expect(dialog(page).getByText('We couldn’t tell whether the form was uploaded. Try again: if it’s already here, it won’t go up again.')).toBeVisible();
         await button(page, 'Save and move to Filing').click();
         await step(page, 'File it, then record it here');
         expect([saves(desk), desk.files.length]).toEqual([['transition'], 1]);

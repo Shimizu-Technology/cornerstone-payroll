@@ -1227,6 +1227,23 @@ describe('An open page keeping itself current', () => {
     expect(screen.queryByText(warning)).toBeNull();
   });
 
+  it('doesn’t call the page out of date for an older check that failed after something was saved here', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ version: 'v1' }));
+    let fail: (error: Error) => void = () => undefined;
+    mocks.api.refreshReturn.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    mocks.api.updateReturn.mockResolvedValue(record({ version: 'v2', notes: 'Call after', updated_at: '2026-12-09T00:00:00Z' }));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderDetail();
+    await nextStep();
+    await passes(61_000);
+    expect(mocks.api.refreshReturn).toHaveBeenCalledTimes(1);
+    await user.type(await notes(), 'Call after');
+    await user.click(screen.getByRole('button', { name: 'Save notes' }));
+    await screen.findByText('Notes saved.');
+    await act(async () => { fail(new ApiError('Offline', 0)); });
+    expect(screen.queryByText(/What you see may be out of date/)).toBeNull();
+  });
+
   it('lets the reviewer follow the return once “Send for review” has saved who was picked', async () => {
     const inReview = { stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false }, next_step: { key: 'with_reviewer' as const, waiting_on: 'us' as const, text: 'With Sample for review', detail: null } };
     mocks.api.getReturn.mockResolvedValue(record({ version: 'v1', next_step: { key: 'prepare', waiting_on: 'us', text: 'Prepare the return', detail: null } }));

@@ -142,6 +142,7 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
   const places = useRef<Place[] | null>(null);
   const release = useRef<() => void>(undefined);
   const shown = useRef(taxReturn);
+  const before = useRef(0);
   useLayoutEffect(() => {
     shown.current = taxReturn;
     const kept = places.current;
@@ -164,7 +165,7 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
     onRefresh: async (signal) => {
       await untilFree(signal);
       if (signal.aborted || !shown.current.version) return;
-      const before = changesHere();
+      before.current = changesHere();
       const next = await taxPracticeApi.refreshReturn(taxReturn.id, shown.current.version, signal);
       if (signal.aborted) return;
       setOutOfDate(false);
@@ -172,7 +173,7 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
       if (!next) return;
       await untilFree(signal);
       // Something saved here in the meantime is newer than this answer. The next one has both.
-      if (signal.aborted || changesHere() !== before || !page.current) return;
+      if (signal.aborted || changesHere() !== before.current || !page.current) return;
       places.current = whereItIs(page.current);
       onChanged(next);
       refreshed(next);
@@ -180,7 +181,8 @@ export function useLiveReturn({ page, taxReturn, record, onChanged }: {
     onError: (error) => {
       // What's shown may no longer be theirs to see.
       if (error instanceof ApiError && [401, 403, 404].includes(error.status)) forget();
-      else setOutOfDate(true);
+      // Something saved or loaded here since it was asked is newer than this failure.
+      else if (changesHere() === before.current) setOutOfDate(true);
     },
   });
 
