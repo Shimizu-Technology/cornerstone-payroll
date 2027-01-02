@@ -20,7 +20,9 @@ import { changeKinds, clientPayrollSubmissionsApi, type ChangeKind, type ChangeR
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { changeSummary, DEDUCTION_ACTIONS, formatGuam } from '@/lib/payrollSubmissionFormat';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { AskFirm } from '@/components/client-portal/AskFirm';
 import { WhoToCall } from '@/components/client-portal/WhoToCall';
+import { REPEAT_PAY_MESSAGE } from '@/lib/repeatPay';
 import { useMessageFirmBlock } from '@/hooks/useMessageFirmBlock';
 import { useCompany } from '@/contexts/CompanyContext';
 import { employeesPath } from '@/lib/routes';
@@ -653,6 +655,7 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
     setFocusRequest({ kind: 'row', key: row.key });
   };
   // Raises have their own list, and Owner pay is only for someone whose pay is set each payday.
+  const everyPayday = rows.filter(row => row.standing_change_id).map(row => row.label || row.employee_name).filter(Boolean);
   const addable = kinds.filter(({ kind }) => kind !== 'wage_change' && (kind !== 'owner_pay' || employeeState !== 'ready' || employees.some(employee => employee.variable_salary !== false)));
 
   // The detail keys the form shows beside a field.
@@ -1173,6 +1176,13 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace, edi
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {addable.map(kind => <Button key={kind.kind} type="button" variant="outline" wrap className="h-full justify-start text-left" onClick={() => addRow(kind.kind)}><Plus className="mr-1.5 h-4 w-4 shrink-0" aria-hidden />{kind.label}</Button>)}
             </div>
+          </div>
+          <div data-same-every-payday className="flex flex-col gap-2 text-sm text-neutral-700 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <p>
+              <span className="font-semibold">Same every payday?</span> Ask {firm} to set it up once. Then it’s on this form each payday, ready for the amount.
+              {everyPayday.length > 0 && <> Already set up: {everyPayday.join(', ')}. Look under “Payroll entries this period”, above.</>}
+            </p>
+            <AskFirm className="shrink-0" question="Same every payday?" label="Ask to set it up" {...REPEAT_PAY_MESSAGE} />
           </div>
           {/* Someone leaving isn't a change here; it's the existing request on the person's page. A new tab keeps this form. */}
           <p data-someone-left className="text-sm text-neutral-700">

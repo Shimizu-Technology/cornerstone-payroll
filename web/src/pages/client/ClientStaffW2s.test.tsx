@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ClientStaffW2s } from './ClientStaffW2s';
@@ -56,4 +56,28 @@ it('takes keyboard focus when search opens Reports at it', () => {
   render(<MemoryRouter initialEntries={['/reports#staff-w2s']}><ClientStaffW2s today="2026-12-29" /></MemoryRouter>);
   expect(document.activeElement).toBe(card());
   expect(card().getAttribute('aria-labelledby')).toBeTruthy();
+});
+
+// Round 3 testers: search opened Reports part-way down, because the totals above
+// this card loaded after it was brought into view and pushed it a screen down.
+it('comes back into view once the cards above it have loaded, unless the person has moved on', () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  const page = (settled: boolean) => <MemoryRouter initialEntries={['/reports#staff-w2s']}><ClientStaffW2s today="2026-12-29" settled={settled} /></MemoryRouter>;
+  const { rerender } = render(page(false));
+  expect(scroll).toHaveBeenCalledTimes(1);
+  rerender(page(true));
+  expect(scroll).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(card());
+  // A later reload of the totals, as when they pick another year, leaves the page where it is.
+  rerender(page(false));
+  rerender(page(true));
+  expect(scroll).toHaveBeenCalledTimes(2);
+  cleanup();
+
+  scroll.mockClear();
+  const moved = render(page(false));
+  fireEvent.wheel(window);
+  moved.rerender(page(true));
+  expect(scroll).toHaveBeenCalledTimes(1);
 });

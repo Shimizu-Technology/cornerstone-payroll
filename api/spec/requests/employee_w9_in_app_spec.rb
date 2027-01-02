@@ -288,6 +288,27 @@ RSpec.describe "W-9 in the employee app", type: :request do
       end.not_to change { every_row }
     end
 
+    it "starts the form with the signed-in contractor's own full name, and nobody else's" do
+      contractor.update!(middle_name: "Quill")
+      get "/api/v1/employee/w9", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "name_on_record")).to eq(contractor.reload.legal_name)
+      expect(response.parsed_body.dig("data", "name_on_record")).to include("Elliot", "Fictional")
+
+      # Another company's contractor, signed in as themselves, can't read it through this link.
+      other_company = create(:company, name: "Reef Design")
+      stranger = create(:user, role: :portal_employee, company: other_company, organization: other_company.organization, clerk_id: "clerk_w9app_stranger")
+      get "/api/v1/employee/w9", headers: bearer(stranger.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Employee-Link-Id" => link.id.to_s)
+      expect(response).to have_http_status(:not_found).or have_http_status(:forbidden)
+      expect(response.body).not_to include("Fictional")
+
+      # A client login is no employee.
+      viewer = create(:user, role: :client, client_access_level: "viewer", company: company, organization: company.organization, clerk_id: "clerk_w9app_viewer")
+      get "/api/v1/employee/w9", headers: bearer(viewer.clerk_id).merge("X-Employee-Link-Id" => link.id.to_s)
+      expect(response).not_to have_http_status(:ok)
+      expect(response.body).not_to include("Fictional")
+    end
+
     it "is refused, like preview and sign, for someone no longer working there or whose W-9 intake closed" do
       contractor.update_columns(status: "terminated")
       expect { check("ssn", "899-43-1010") }.not_to change { every_row }

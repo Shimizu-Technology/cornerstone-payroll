@@ -43,6 +43,7 @@ function TimeLockWorkspace({ companyName }: { companyName: string }): ReactEleme
           audience="staff"
           cutoffApi={staffCutoffApi}
           showLocks
+          canFixShifts={false}
           refreshToken={refreshToken}
           onLocksChanged={() => setRefreshToken((value) => value + 1)}
           onLocksUnavailable={markUnavailable}

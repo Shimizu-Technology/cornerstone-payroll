@@ -100,7 +100,7 @@ module PayrollRunReceipts
       rows = [
         [ "Receipt Number", data[:receipt_number], "Run Type", data[:run_kind_label] ],
         [ "Pay Period", DateRangeLabel.join(format_date(period["start_date"]), format_date(period["end_date"]), " – "), "Pay Date", format_date(period["pay_date"]) ],
-        [ "Issued (ChST)", data[:issued_at_chst] || "—", "Paychecks", data.dig(:totals, "paycheck_count").to_s ]
+        [ "Issued", data[:issued_at_chst] || "—", "Paychecks", data.dig(:totals, "paycheck_count").to_s ]
       ]
       if data[:review_revision].present?
         rows << [ "Review Revision", "Revision #{data[:review_revision]}", "Review Checksum", data[:review_checksum_short] || "—" ]
@@ -199,7 +199,7 @@ module PayrollRunReceipts
         [
           { content: "Milestone", font_style: :bold },
           { content: "Actor", font_style: :bold },
-          { content: "Timestamp (ChST)", font_style: :bold }
+          { content: "Time", font_style: :bold }
         ]
       ]
 

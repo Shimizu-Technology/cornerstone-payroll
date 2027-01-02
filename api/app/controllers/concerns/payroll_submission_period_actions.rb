@@ -30,7 +30,7 @@ module PayrollSubmissionPeriodActions
 
   def index
     render json: { data: payroll_serializer.summaries(payroll_catalog.entries),
-      meta: { derives_from_schedule: payroll_catalog.derives_from_schedule? } }
+      meta: { derives_from_schedule: payroll_catalog.derives_from_schedule? }.merge(period_list_meta) }
   end
 
   def show
@@ -61,6 +61,9 @@ module PayrollSubmissionPeriodActions
   end
 
   private
+
+  # Anything one audience's list says that the other's doesn't.
+  def period_list_meta = {}
 
   def set_period_entry
     @entry = payroll_catalog.resolve(params[:ref])

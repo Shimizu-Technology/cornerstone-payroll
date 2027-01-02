@@ -719,11 +719,11 @@ describe('TimekeepingShiftReview', () => {
     // Open Fix drawer and verify History & audit log details (revision number, dates on correction, notice)
     const dialog = await openDrawerFor('Ana Cruz', 'Fix');
     openHistoryIn(dialog);
-    expect(within(dialog).getByText('In: Dec 8, 2026, 6:50:57 PM ChST')).toBeTruthy();
+    expect(within(dialog).getByText('In: Dec 8, 2026, 6:50:57 PM Guam time')).toBeTruthy();
     expect(within(dialog).getByText('Out: Still clocked in')).toBeTruthy();
     expect(within(dialog).getByText('Lunch · Paid (under 30 min)')).toBeTruthy();
     expect(within(dialog).getAllByText(/Edited \(revision 2\)/).length).toBeGreaterThanOrEqual(2);
-    expect(within(dialog).getByText(/Dec 8, 2026, 6:50:57 PM ChST → Dec 8, 2026, 10:00:00 PM ChST/)).toBeTruthy();
+    expect(within(dialog).getByText(/Dec 8, 2026, 6:50:57 PM Guam time → Dec 8, 2026, 10:00:00 PM Guam time/)).toBeTruthy();
     expect(
       within(dialog).getByText('Known compensable worked time remains distinct from overtime authorization review.'),
     ).toBeTruthy();

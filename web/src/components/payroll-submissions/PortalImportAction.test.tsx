@@ -155,7 +155,7 @@ it('names the client submission and the import version separately, with plain-la
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
   expect(screen.getByText(/The import version is separate/)).toBeTruthy();
   const options = Array.from((screen.getByLabelText('Files the client sent') as HTMLSelectElement).options).map(option => option.text);
-  expect(options).toEqual(['Sent Dec 29, 11:00 AM ChST (latest)', 'Sent Dec 28, 3:10 PM ChST (older, replaced by newer files)']);
+  expect(options).toEqual(['Sent Dec 29, 11:00 AM Guam time (latest)', 'Sent Dec 28, 3:10 PM Guam time (older, replaced by newer files)']);
   expect(options.join(' ')).not.toMatch(/revision/i);
   expect(screen.getByRole('button', { name: 'Use the client’s files' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Don’t use this submission — record why' })).toBeTruthy();
@@ -166,7 +166,7 @@ it('adds the seconds when two sets were sent in the same minute', () => {
   const sent = ['2026-12-29T01:00:45Z', '2026-12-29T01:00:05Z'];
   render(<PortalImportAction period={{ ...period, submissions: period.submissions.map((row, index) => ({ ...row, submitted_at: sent[index] })) }} companyId={7} onApplied={vi.fn()} />);
   const options = Array.from((screen.getByLabelText('Files the client sent') as HTMLSelectElement).options).map(option => option.text);
-  expect(options).toEqual(['Sent Dec 29, 11:00:45 AM ChST (latest)', 'Sent Dec 29, 11:00:05 AM ChST (older, replaced by newer files)']);
+  expect(options).toEqual(['Sent Dec 29, 11:00:45 AM Guam time (latest)', 'Sent Dec 29, 11:00:05 AM Guam time (older, replaced by newer files)']);
 });
 
 it('shows a link and passes the downloaded workbook as staff evidence for the selected revision', async () => {

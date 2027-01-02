@@ -839,7 +839,7 @@ describe('Dec 29 blind test: counts and the list agree', () => {
       state: 'changes_requested', state_label: 'Changes requested · Handled: the payroll was sent to the client again', handled_at: '2026-12-28T05:00:00Z' }], meta: { next_cursor: null } });
     mocks.counts.mockResolvedValue({ data: { unread_count: 0, unread_not_waiting: 0, unread_messages: 0, unread_documents: 0, waiting_count: 0 } });
     render(<MemoryRouter initialEntries={['/app/client-inbox?status=handled']}><ClientInbox /></MemoryRouter>);
-    expect(await screen.findByText(/Changes requested · Handled: the payroll was sent to the client again · Dec 28, 3:00 PM ChST/)).toBeTruthy();
+    expect(await screen.findByText(/Changes requested · Handled: the payroll was sent to the client again · Dec 28, 3:00 PM Guam time/)).toBeTruthy();
   });
 
   it('an empty "Waiting on staff" view shows what is waiting on a client', async () => {
@@ -878,7 +878,7 @@ describe('the counts above the list', () => {
     counts({});
     render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /></MemoryRouter>);
     const button = await screen.findByRole('button', { name: /message item 1/ });
-    expect(within(button).getByText('Nov 12, 10:00 AM ChST')).toBeTruthy();
+    expect(within(button).getByText('Nov 12, 10:00 AM Guam time')).toBeTruthy();
     expect(within(button).getByText('Open')).toBeTruthy();
   });
 

@@ -92,7 +92,7 @@ RSpec.describe "Api::V1::Admin::PayrollRunReceipts", type: :request do
       expect(response).to have_http_status(:ok)
       voided_body = response.parsed_body.fetch("receipt")
       expect(voided_body.fetch("voided")).to be(true)
-      expect(voided_body.fetch("void_banner")).to include("VOIDED on", "ChST")
+      expect(voided_body.fetch("void_banner")).to include("VOIDED on", "Guam time")
 
       expect do
         get "/api/v1/admin/pay_periods/#{period.id}/receipt/pdf", headers: auth_headers(accountant)

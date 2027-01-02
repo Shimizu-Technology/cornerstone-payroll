@@ -48,6 +48,17 @@ class PayrollReminderService
       end
     end
 
+    # Whether this client login is emailed before its company's files are due,
+    # by the rules run_all! sends by: reminders on, the firm tools on (without
+    # them no "Files due" email exists), outgoing email set up, and this
+    # mailbox on the list as someone who can send files. Sends nothing.
+    def files_due_email_for(company, user)
+      config = PayrollReminderConfig.find_by(company_id: company.id)
+      on = config&.enabled? && !company.practice_copy? && email_configured? &&
+        ModuleSwitch.on?(company, ModuleSwitch::FIRM_OPS_KEY) && files_due_recipient?(config, user)
+      { on: on || false, days_before_due: (config.days_before_due if on) }
+    end
+
     # Deterministic Resend idempotency key derived from the reminder's stable
     # identity (company, config, pay period when present, reminder type,
     # pay_date / expected_pay_date, and normalized recipient) — never
@@ -67,6 +78,20 @@ class PayrollReminderService
     end
 
     private
+
+    # Read without DemoOutbound.filter, which writes down every address it
+    # refuses: looking at a page isn't a refused email.
+    def files_due_recipient?(config, user)
+      company = config.company
+      mailbox = PortalNotificationRecipient.canonical_email(user.email)
+      recipient = PayrollReminderRecipients.for(company, config.recipients, one_per_mailbox: true).find do |entry|
+        entry.sendable? && entry.kind == "manager" && PortalNotificationRecipient.canonical_email(entry.email) == mailbox
+      end
+      return false unless recipient
+      return DemoOutbound.listed?(company, recipient.email) if company.demo?
+
+      !DemoOutbound.organization_refuses?(organization: company.organization, email: recipient.email)
+    end
 
     # -----------------------------------------------------------------------
     # Core scheduling logic

@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, type ReactElement } from 'react';
-import { useLocation } from 'react-router';
+import { useLocation, useNavigationType } from 'react-router';
 import { Card, CardContent } from '@/components/ui/card';
 import { AskFirm } from '@/components/client-portal/AskFirm';
 import { useCompany } from '@/contexts/CompanyContext';
 import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
+import { hasSavedPlace } from '@/components/layout/useRouteScroll';
 import { formatDate } from '@/lib/display-date';
 import { STAFF_W2_ANCHOR, staffW2Year, w2DueOn } from '@/lib/staffW2Due';
 import { guamToday } from '@/lib/tax-practice';
@@ -13,7 +14,13 @@ import { guamToday } from '@/lib/tax-practice';
  * they're due, and where staff see theirs. It opens no staff-only report, and
  * its words stay true whoever files and whatever the employee app shows.
  */
-export function ClientStaffW2s({ today = guamToday() }: { today?: string }): ReactElement {
+const TOOK_OVER = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
+
+export function ClientStaffW2s({ today = guamToday(), settled = true }: {
+  today?: string;
+  /** False while the cards above are still loading: they push this one down when they fill in. */
+  settled?: boolean;
+}): ReactElement {
   const firm = useFirmName();
   const Firm = sentenceStart(firm);
   const { activeCompany } = useCompany();
@@ -23,12 +30,29 @@ export function ClientStaffW2s({ today = guamToday() }: { today?: string }): Rea
   const headingId = useId();
   // Search opens Reports at this card: bring keyboard focus here too.
   const cardRef = useRef<HTMLDivElement>(null);
-  const { hash } = useLocation();
+  // Opened before the totals above have loaded, it comes back to the card once
+  // they're in, unless the person has started using the page, or Back returned
+  // them to where they left it.
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const visit = useRef<{ key: string; leaveAlone: boolean } | null>(null);
   useEffect(() => {
-    if (hash !== `#${STAFF_W2_ANCHOR}`) return;
+    if (location.hash !== `#${STAFF_W2_ANCHOR}`) return undefined;
+    if (visit.current?.key !== location.key) {
+      visit.current = { key: location.key, leaveAlone: navigationType === 'POP' && hasSavedPlace(location) };
+    }
+    const here = visit.current;
+    if (here.leaveAlone) return undefined;
     cardRef.current?.scrollIntoView?.({ block: 'start' });
     cardRef.current?.focus({ preventScroll: true });
-  }, [hash]);
+    if (settled) {
+      here.leaveAlone = true;
+      return undefined;
+    }
+    const tookOver = (): void => { here.leaveAlone = true; };
+    TOOK_OVER.forEach(name => window.addEventListener(name, tookOver, { capture: true, passive: true }));
+    return () => TOOK_OVER.forEach(name => window.removeEventListener(name, tookOver, true));
+  }, [location, navigationType, settled]);
   return (
     <Card ref={cardRef} id={STAFF_W2_ANCHOR} tabIndex={-1} aria-labelledby={headingId} className="scroll-mt-24 lg:scroll-mt-44">
       <CardContent className="space-y-4 p-4 text-sm leading-6 text-neutral-700 sm:p-6">

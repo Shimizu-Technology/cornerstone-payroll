@@ -1682,6 +1682,7 @@ function TimekeepingShiftReviewContent({
               audience="staff"
               cutoffApi={cutoffApi}
               showLocks
+              canFixShifts={false}
               refreshToken={panelRefreshToken}
               onLocksChanged={refreshPanels}
               onDialogOpenChange={setPeriodLockDialogOpen}

@@ -32,6 +32,12 @@ class PayrollRunReceipt < ApplicationRecord
     corrective_paycheck? ? "Corrective Paycheck Receipt" : "Commit & Approval Receipt"
   end
 
+  # A receipt keeps its times as text, "… ChST". People read "Guam time"; the
+  # saved record stays as it was written.
+  def self.guam_time_text(text)
+    text&.sub(/ ChST\z/, " Guam time")
+  end
+
   def self.format_chst(time)
     return nil if time.blank?
 

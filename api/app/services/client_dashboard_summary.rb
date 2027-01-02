@@ -21,7 +21,7 @@
 # W-4 and W-9 review counts are left out for them entirely.
 class ClientDashboardSummary
   TIME_ZONE = PayrollSubmissions::Catalog::TIME_ZONE
-  TIME_ZONE_LABEL = "ChST"
+  TIME_ZONE_LABEL = "Guam time"
   # After the client asks for a change, the firm is working on it: the home
   # page never asks for files again (payroll usability Lane 5).
   SEND_FILES_STATUSES = %w[waiting_for_files].freeze

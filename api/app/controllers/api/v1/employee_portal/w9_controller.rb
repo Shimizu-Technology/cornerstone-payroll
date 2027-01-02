@@ -61,6 +61,8 @@ module Api
           render json: {
             data: {
               company_name: current_company.name,
+              # Starts line 1 of the form with the name on their record; they can change it.
+              name_on_record: current_employee.legal_name.presence,
               w9_on_file: current_employee.w9_on_file?,
               can_sign: Current.view_as_grant.nil? && @employee_link&.active? && ceremony.usable_for_company?(current_company),
               form_revision: ceremony.form_revision,

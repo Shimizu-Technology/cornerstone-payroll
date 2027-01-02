@@ -86,7 +86,9 @@ module Api
               run_purpose: pp.run_purpose,
               correction_status: pp.correction_status,
               employee_count: pp.payroll_items.reportable.select(&:payroll_included?).size,
-              total_net: pp.payroll_items.reportable.select(&:payroll_included?).sum(&:net_pay)
+              total_net: pp.payroll_items.reportable.select(&:payroll_included?).sum(&:net_pay),
+              # The "Total payroll cost" the payday page shows, or nil when it can't be worked out.
+              total_payroll_cost: PayrollRunTotals.readable(pp)&.fetch("total_payroll_cost")
             }
           end
         end

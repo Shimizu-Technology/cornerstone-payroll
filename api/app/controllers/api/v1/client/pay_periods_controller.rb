@@ -341,9 +341,7 @@ module Api
         # nil when a pay line's saved history can't be read; pay_item_summary
         # already reported it and that line says so.
         def run_totals(pay_period)
-          PayrollRunTotals.call(pay_period)
-        rescue PayrollComponentMirrors::AmbiguousHistoryError, PayrollInsuranceComponents::AmbiguousHistoryError
-          nil
+          PayrollRunTotals.readable(pay_period)
         end
 
         def client_visible_period?(pay_period)

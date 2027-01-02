@@ -75,7 +75,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await download;
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.goto('/companies/12/employees/7/overview');
-    const payHistory = page.getByRole('region', { name: 'Pay history' });
+    await page.getByRole('link', { name: 'See pay stubs' }).click();
+    const payHistory = page.getByRole('region', { name: 'Pay stubs' });
     await expect(payHistory.getByText('Oct 5 – 18, 2026')).toBeVisible();
     await expect(payHistory.getByText(/Pay date Oct 22, 2026/)).toBeVisible();
     download = page.waitForEvent('download');

@@ -526,12 +526,12 @@ it('answers a file request outside the conversation, with one upload button and 
 
   // Sent: the time, a way to send a different file, and the reply box is back.
   const sent = await screen.findByRole('region', { name: 'Tasa Bookkeeping asked for: Riley timesheet' });
-  expect(await screen.findByText('Sent Nov 12, 10:33 AM ChST.')).toBeTruthy();
+  expect(await screen.findByText('Sent Nov 12, 10:33 AM Guam time.')).toBeTruthy();
   expect(sent.textContent).not.toMatch(/opened/);
   expect(document.body.textContent).not.toContain('You send the file below the messages.');
   expect(await screen.findByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Wrong file? Send a different one' }));
-  expect(screen.getByText('The file you send now replaces the one you sent Nov 12, 10:33 AM ChST.')).toBeTruthy();
+  expect(screen.getByText('The file you send now replaces the one you sent Nov 12, 10:33 AM Guam time.')).toBeTruthy();
   expect(screen.queryByPlaceholderText('Reply Tasa Bookkeeping')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }));
   expect(screen.getByPlaceholderText('Reply Tasa Bookkeeping')).toBeTruthy();

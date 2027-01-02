@@ -512,3 +512,16 @@ it('waits for the payday\'s conversation before "Tell" drafts the message, so it
   fireEvent.click(tell);
   expect((await screen.findByTestId('messages')).textContent).toBe('/messages?thread_id=44');
 });
+
+// Round 3 testers: "Ken says he was paid 10 hours short" on a past payday.
+it.each([[true, 'committed'], [false, 'approved']])('asks "Something wrong with this payday?" on a finished payroll only (finished: %s)', async (finished, status) => {
+  apiMocks.getPayPeriod.mockResolvedValue({ pay_period: {
+    id: 9, company_id: 2, start_date: '2026-08-01', end_date: '2026-08-14', pay_date: '2026-08-19', status, can_download_payroll: finished,
+    payroll_items: [{ id: 101, employee_name: 'Ken Sample', net_pay: 180 }],
+  } });
+  renderDetail();
+  await screen.findByRole('heading', { name: 'Aug 19, 2026 payday' });
+  expect(screen.queryAllByRole('button', { name: 'Something wrong with this payday?' })).toHaveLength(finished ? 1 : 0);
+  // The person's row on a computer, and their card on a phone.
+  expect(screen.queryAllByRole('button', { name: "Something wrong with Ken Sample's pay?" })).toHaveLength(finished ? 2 : 0);
+});

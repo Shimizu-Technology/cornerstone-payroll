@@ -323,6 +323,31 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expectMaskedDomClean(container);
   });
 
+  // Round 3 testers: the year's total wasn't on the Pay list.
+  it.each([
+    ['w2', DETAIL_906.ytd, 'Paid to you in 2026: $23,230.00 take-home pay'],
+    ['1099', DETAIL_906.ytd, 'Paid to you in 2026: $26,400.00'],
+    ['w2', { gross: null, net: null }, null],
+  ])('puts the newest stub\'s year total on the Pay list, hidden until Show amounts, and nothing when the stub has none (%s)', async (workerType, ytd, words) => {
+    vi.stubGlobal('fetch', mockEmployeeRoutes({
+      '/employee/context': () => Response.json({ first_name: 'Maren', worker_type: workerType, status: 'active', features: { stubs: true, tax_forms: true } }),
+      '/employee/statements/906': () => Response.json({ ...DETAIL_906, ytd }),
+    }));
+    window.history.pushState({}, '', '/pay');
+    const { container } = render(<EmployeeApp />);
+    await screen.findByRole('link', { name: /Nov 1 – 14, 2026/ });
+    await sectionsLoaded(container);
+    if (!words) {
+      await waitFor(() => expect(screen.queryByText('Paid to you')).toBeNull());
+      expect(screen.queryByTestId('paid-to-you')).toBeNull();
+      return;
+    }
+    const line = await screen.findByTestId('paid-to-you');
+    expectMaskedDomClean(container);
+    await userEvent.click(screen.getByRole('button', { name: 'Show amounts' }));
+    expect(line.textContent).toBe(words);
+  });
+
   it('masks Stub detail including pay rates and labels every PDF download with "(shows amounts)"', async () => {
     window.history.pushState({}, '', '/pay/906');
     const { container } = render(<EmployeeApp />);
