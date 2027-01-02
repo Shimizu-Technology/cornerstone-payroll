@@ -37,9 +37,9 @@ module BooksPayrollHelpers
     end
   end
 
-  def void_books_run!(period)
+  def void_books_run!(period, **options)
     PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
-      pay_period: period, actor: actor, reason: "Practice void")
+      pay_period: period, actor: actor, reason: "Practice void", **options)
   end
 
   def books_account(name, type = "expense", **attributes)

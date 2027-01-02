@@ -1,97 +1,98 @@
 import { useId } from 'react';
-import type { AccountChoiceInput, AccountType, BooksAccount, Treatment, Treatments } from '@/services/books';
-import { accountName, field, treatmentLabels, typeLabel } from './review';
+import type { AccountType, SetupItem, Treatment } from '@/services/books';
+import {
+  addAndPick, answerFor, answerTreatment, blanksFor, editAdded, newAccountName, pickAccount, suggestedAccount, usesOf,
+  type AccountLists, type Answers, type Blank, type Question,
+} from './answers';
+import { accountName, field, money, treatmentLabels, typeLabel } from './review';
 
-const namesByTreatment: Partial<Record<Treatment, string>> = {
-  company_advance: 'Employee advances',
-  owed_to_lender: 'Loan payments payable',
-  reimbursement_claim: 'Reimbursements payable',
-  new_expense: 'Reimbursement expense',
-  employer_contribution: 'Employer contributions payable',
-};
+interface FieldProps {
+  question: Question;
+  /** Every question on the page, so a new account typed for one can be picked for another. */
+  questions: Question[];
+  lists: AccountLists;
+  answers: Answers;
+  onChange: (answers: Answers) => void;
+}
 
-export function ChoiceFields({ accounts, types, treatments, label, suggestion, inferredType, input, onChange }: {
-  accounts: BooksAccount[];
-  types: AccountType[];
-  treatments: Treatments;
-  label: string;
-  suggestion?: string | null;
-  inferredType?: AccountType | null;
-  input: AccountChoiceInput;
-  onChange: (input: AccountChoiceInput) => void;
-}) {
+export function ChoiceFields({ overpaid, ...fields }: FieldProps & { overpaid?: SetupItem['overpaid'] }) {
+  const { question, lists, answers, onChange } = fields;
   const id = useId();
-  const options = Object.keys(treatments) as Treatment[];
-  const treatment = options.includes(input.treatment) ? input.treatment : null;
-  const selectTreatment = (value: string) => {
-    onChange({ key: input.key, expected_id: input.expected_id, treatment: value as Treatment });
-  };
-  const appliesToLoan = options.includes('company_advance');
-  const allowed = treatment ? treatments[treatment] : undefined;
-
+  const options = Object.keys(question.treatments) as Treatment[];
+  const { treatment } = answerFor(question, answers);
   return <div className="grid min-w-0 gap-3">
     {options.length > 1 && <label htmlFor={id} className="grid gap-1 text-sm font-medium">
-      {appliesToLoan ? 'Did the company lend this money, or does it go to another lender?'
+      {options.includes('company_advance') ? 'Did the company lend this money, or does it go to another lender?'
         : 'Does this pay an existing reimbursement claim, or is it a new expense?'}
-      <select id={id} className={field} required value={treatment ?? ''} onChange={(event) => selectTreatment(event.target.value)}>
+      <select id={id} className={field} required value={treatment ?? ''}
+        onChange={(event) => onChange(answerTreatment(answers, question.key, (event.target.value || null) as Treatment | null))}>
         <option value="">Choose an answer</option>
         {options.map((option) => <option key={option} value={option}>{treatmentLabels[option]}</option>)}
       </select>
     </label>}
-    {treatment && <AccountPicker
-      label={treatment === 'employer_contribution' ? `Payable account for ${label}` : `Account for ${label}`}
-      accounts={accounts} types={allowed ?? types} inferredType={allowed?.length === 1 ? allowed[0] : inferredType}
-      suggestion={namesByTreatment[treatment] || suggestion} picked={input.account_id} newAccount={input.new_account}
-      onChange={(account_id, new_account) => onChange({ ...input, account_id, new_account })} />}
-    {treatment === 'employer_contribution' && <AccountPicker label={`Expense account for ${label}`} accounts={accounts} types={['expense']}
-      inferredType="expense" suggestion="Employer contributions expense" picked={input.expense_account_id} newAccount={input.new_expense_account}
-      onChange={(expense_account_id, new_expense_account) => onChange({ ...input, expense_account_id, new_expense_account })} />}
+    {blanksFor(question, treatment, lists.types).map((blank) => <AccountPicker key={blank.part} {...fields} blank={blank}
+      label={overpaid ? overpaidQuestion(overpaid) : blank.label} />)}
   </div>;
 }
 
-type NewAccountDraft = AccountChoiceInput['new_account'];
+function overpaidQuestion({ people, person, cents }: NonNullable<SetupItem['overpaid']>) {
+  const who = people === 1 ? `${person ?? 'One person'} was overpaid ${money(cents)}.`
+    : `${people} people were overpaid ${money(cents)} in total.`;
+  return `${who} Which account tracks money to get back?`;
+}
 
-function AccountPicker({ label, accounts, types, inferredType, suggestion, picked, newAccount, onChange }: {
-  label: string;
-  accounts: BooksAccount[];
-  types: AccountType[];
-  inferredType?: AccountType | null;
-  suggestion?: string | null;
-  picked?: number;
-  newAccount?: NewAccountDraft;
-  onChange: (id?: number, draft?: NewAccountDraft) => void;
-}) {
-  const available = accounts.filter((account) => account.active && types.includes(account.account_type));
+function AccountPicker({ question, questions, lists, answers, onChange, blank, label }: FieldProps & { blank: Blank; label: string }) {
   const id = useId();
+  const picked = answerFor(question, answers)[blank.part];
+  const saved = lists.accounts.filter((account) => account.active && blank.types.includes(account.account_type));
+  const added = answers.added.filter((account) => account.id === picked
+    || (account.name.trim() && blank.types.some((type) => type === account.account_type)));
+  const suggested = suggestedAccount(blank, lists, answers.added);
+  const newName = newAccountName(blank, lists, answers.added);
+  const mark = (account: { id: number | string }) => account.id === suggested ? ' (suggested)' : '';
   return <div className="min-w-0 space-y-2">
-    <label htmlFor={id} className="block text-sm font-medium">{label}</label>
-    <select id={id} className={field} required value={newAccount ? 'new' : picked ?? ''} onChange={(event) => {
-      const value = event.target.value;
-      if (value === 'new') onChange(undefined, { name: suggestion ?? '', account_type: inferredType ?? '' as AccountType });
-      else onChange(value ? Number(value) : undefined);
+    <label htmlFor={id} className="block break-words text-sm font-medium">{label}</label>
+    <select id={id} className={field} required value={picked ?? ''} onChange={(event) => {
+      const { value } = event.target;
+      if (value === 'new') onChange(addAndPick(answers, question, blank, newName));
+      else onChange(pickAccount(answers, question, blank.part, answers.added.some((account) => account.id === value) ? value : Number(value) || null));
     }}>
       <option value="">Choose or add an account</option>
-      {picked && !available.some((account) => account.id === picked) &&
-        <option value={picked} disabled>Choose another account</option>}
-      {available.map((account) => <option key={account.id} value={account.id}>{accountName(account)}</option>)}
-      <option value="new">Add a new account{suggestion ? ` · ${suggestion}` : ''}</option>
+      {typeof picked === 'number' && !saved.some((account) => account.id === picked) && <option value={picked} disabled>Choose another account</option>}
+      {saved.map((account) => <option key={account.id} value={account.id}>{accountName(account)}{mark(account)}</option>)}
+      {added.map((account) => <option key={account.id} value={account.id}>{accountName(account) || 'New account'} · New{mark(account)}</option>)}
+      <option value="new">Add a new account{newName && ` · ${newName}`}</option>
     </select>
-    {newAccount && <div className="grid gap-2 sm:grid-cols-2">
-      <label className="grid gap-1 text-sm font-medium">Account name
-        <input className={field} value={newAccount.name} maxLength={500} required pattern=".*\S.*"
-          onChange={(event) => onChange(undefined, { ...newAccount, name: event.target.value })} />
-      </label>
-      <label className="grid gap-1 text-sm font-medium">Account number (optional)
-        <input className={field} value={newAccount.number ?? ''} maxLength={50}
-          onChange={(event) => onChange(undefined, { ...newAccount, number: event.target.value })} />
-      </label>
-      {!inferredType && <label className="grid gap-1 text-sm font-medium">Account type
-        <select className={field} required value={newAccount.account_type}
-          onChange={(event) => onChange(undefined, { ...newAccount, account_type: event.target.value as AccountType })}>
-          <option value="">Choose a type</option>
-          {types.map((type) => <option key={type} value={type}>{typeLabel(type)}</option>)}
-        </select>
-      </label>}
-    </div>}
+    {typeof picked === 'string' && <AddedAccountFields id={picked} blank={blank} questions={questions} lists={lists} answers={answers} onChange={onChange} />}
+  </div>;
+}
+
+function AddedAccountFields({ id, blank, questions, lists, answers, onChange }: Omit<FieldProps, 'question'> & { id: string; blank: Blank }) {
+  const account = answers.added.find((item) => item.id === id);
+  const uses = usesOf(id, questions, answers, lists.types);
+  const [first] = uses;
+  if (!account || !first) return null;
+  if (first.key !== blank.key || first.part !== blank.part) {
+    return <p className="break-words text-sm text-gray-700">Shares the new account in “{first.label}”. Edit it there.</p>;
+  }
+
+  const types = lists.types.filter((type) => uses.every((use) => use.types.includes(type)));
+  const askType = types.length > 1 && (!blank.decidedType || account.account_type !== blank.decidedType);
+  return <div className="grid gap-2 sm:grid-cols-2">
+    <label className="grid gap-1 text-sm font-medium">Account name
+      <input className={field} value={account.name} maxLength={500} required pattern=".*\S.*"
+        onChange={(event) => onChange(editAdded(answers, id, { name: event.target.value }))} />
+    </label>
+    <label className="grid gap-1 text-sm font-medium">Account number (optional)
+      <input className={field} value={account.number} maxLength={50}
+        onChange={(event) => onChange(editAdded(answers, id, { number: event.target.value }))} />
+    </label>
+    {askType && <label className="grid gap-1 text-sm font-medium">Account type
+      <select className={field} required value={account.account_type}
+        onChange={(event) => onChange(editAdded(answers, id, { account_type: event.target.value as AccountType }))}>
+        <option value="">Choose a type</option>
+        {types.map((type) => <option key={type} value={type}>{typeLabel(type)}</option>)}
+      </select>
+    </label>}
   </div>;
 }

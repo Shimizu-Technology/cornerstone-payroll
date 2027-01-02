@@ -67,6 +67,7 @@ async function mockBooks(page: Page, start: World = 'first_time', flags: {
     }
     expect(req.headers()['x-company-id']).toBe(String(company.id));
     if (path === `${books}/entries`) return json(route, recorded.list);
+    if (path === `${books}/entries/unsigned`) return json(route, recorded.unsigned);
     if (path === `${books}/accounts`) return json(route,
       state === 'first_time' && !flags.retireOnSave && !flags.viewOnly ? recorded.empty_accounts : accounts);
     if (path === `${books}/choices`) return json(route, choices);
@@ -264,8 +265,8 @@ for (const viewport of sizes) {
 
     test('shows a void, a refusal and an open failed check', async ({ page }) => {
       await mockBooks(page, 'ready');
-      await page.getByRole('button', { name: /^Void entry/ }).click();
-      await expect(page.getByText(/^Void entry · /)).toBeVisible();
+      await page.getByRole('button', { name: /^Void of the payday/ }).click();
+      await expect(page.getByText(/^Void of the payday · /)).toBeVisible();
       await expect(page.getByRole('button', { name: 'Sign entry', exact: true })).toBeVisible();
       await capture(page, 'void-entry', viewport.width);
       await page.getByRole('button', { name: 'Back to paydays' }).click();
@@ -336,9 +337,14 @@ for (const viewport of sizes) {
       await wage.selectOption(String(wageAccount.id));
       const tax = page.getByLabel('Account for Guam income tax withheld', { exact: true });
       await tax.selectOption('new');
-      await page.getByLabel('Account for Take-home pay', { exact: true }).selectOption('new');
+      // An account with the suggested name exists, so a second one starts without a name.
+      await expect(tax.locator('xpath=..').getByLabel('Account name')).toHaveValue('');
+      await tax.locator('xpath=..').getByLabel('Account name').fill('Tax deposits payable');
+      await page.getByLabel('Account for Take-home pay', { exact: true }).selectOption({ label: 'Take-home pay payable (suggested)' });
       await page.getByLabel('Did the company lend this money, or does it go to another lender?').selectOption('company_advance');
-      await page.getByLabel('Account for Loan deduction', { exact: true }).selectOption('new');
+      const loan = page.getByLabel('Account for Loan deduction', { exact: true });
+      await loan.selectOption('new');
+      await loan.locator('xpath=..').getByLabel('Account name').fill('Staff loans');
       const save = page.getByRole('button', { name: 'Save accounts', exact: true });
       await save.click();
       await expect(page.getByRole('alert')).toHaveText(unavailableAccount.error);
@@ -346,8 +352,8 @@ for (const viewport of sizes) {
       await expect(reload).toBeVisible();
       await reload.click();
       await expect(page.getByRole('alert')).toHaveCount(0);
-      await expect(tax).toHaveValue('new');
-      await expect(tax.locator('xpath=..').getByLabel('Account name')).toHaveValue('Payroll taxes payable');
+      await expect(tax.locator('option:checked')).toHaveText('Tax deposits payable · New');
+      await expect(tax.locator('xpath=..').getByLabel('Account name')).toHaveValue('Tax deposits payable');
       await expect(wage).toHaveValue('');
       await expect(wage.locator(`option[value="${wageAccount.id}"]`)).toHaveCount(0);
       await wage.selectOption('new');

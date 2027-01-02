@@ -56,6 +56,21 @@ describe('CompanyModules plan and readiness states', () => {
     expect(active.getByText('Change history')).toBeTruthy();
   });
 
+  it('says a module that isn’t released yet is not available, instead of pointing at checks nobody can finish', async () => {
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(status([
+      module({ key: 'hr.policies', label: 'Policies', combined_status: 'entitled_off_readiness_pending', activation_blocker: 'This module is only for demo clients for now.', not_available_yet: true }),
+      module({ key: 'hr.i9_dates', label: 'Paper I-9 dates', combined_status: 'entitled_off_readiness_pending', activation_blocker: 'Add at least one approved I-9 reviewer.', not_available_yet: false }),
+    ]));
+    render(<CompanyModules companyId={7} canManage />);
+    await screen.findByRole('heading', { name: 'Policies' });
+
+    const waiting = within(row('Policies'));
+    expect(waiting.getByText('Off · not available yet')).toBeTruthy();
+    expect(waiting.queryByText('Off · checks pending')).toBeNull();
+    expect(waiting.getByText('This module is only for demo clients for now.')).toBeTruthy();
+    expect(within(row('Paper I-9 dates')).getByText('Off · checks pending')).toBeTruthy();
+  });
+
   it('notes a module outside an advisory plan without blocking it', async () => {
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue(status([
       module({ entitled: false, advisory: true, enforcement_mode: 'advisory', combined_status: 'entitled_ready' }),

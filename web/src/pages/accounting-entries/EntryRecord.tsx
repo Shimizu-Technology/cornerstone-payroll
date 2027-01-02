@@ -1,68 +1,53 @@
-import type { ReactNode } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { useId, useState } from 'react';
+import { CheckCircle2, ChevronRight } from 'lucide-react';
 import { formatDate } from '@/lib/display-date';
 import { formatGuamDateTimeShort } from '@/lib/utils';
-import type { BookedCopy, BooksCheck, BooksLine, PaydayDetail } from '@/services/books';
+import type { AccountTotal, BookedCopy, BooksCheck, PaydayDetail } from '@/services/books';
 import { accountName, entryName, money, panel } from './review';
 
-interface EntryTableProps {
-  lines: BooksLine[];
+export function EntryTable({ accounts, debit_cents, credit_cents }: {
+  accounts: AccountTotal[];
   debit_cents: number | null;
   credit_cents: number | null;
+}) {
+  if (!accounts.length) return <p className="text-gray-600">There are no amounts to show for this entry.</p>;
+  return <table aria-label="Entry amounts" className="w-full table-fixed border-collapse text-sm">
+    <thead className="border-b border-gray-200 text-left text-gray-600">
+      <tr><th className="py-2" scope="col">Account</th><th className="w-[27%] text-right sm:w-[18%]" scope="col">Debit</th>
+        <th className="w-[27%] text-right sm:w-[18%]" scope="col">Credit</th></tr>
+    </thead>
+    {accounts.map((total) => <AccountRows key={total.account?.id ?? 'none'} total={total} />)}
+    <tfoot className="border-t-2 border-gray-200 font-semibold">
+      <tr><th className="py-3 text-left" scope="row">Totals</th><Amount cents={debit_cents} /><Amount cents={credit_cents} /></tr>
+    </tfoot>
+  </table>;
 }
 
-export function EntryTable({ lines, debit_cents, credit_cents }: EntryTableProps) {
-  if (!lines.length) return <p className="text-gray-600">There are no amounts to show for this entry.</p>;
-  const byAccount = new Map<number | null, BooksLine[]>();
-  for (const line of lines) {
-    const id = line.account?.id ?? null;
-    const group = byAccount.get(id) ?? [];
-    group.push(line);
-    byAccount.set(id, group);
-  }
-  const rows = Array.from(byAccount.values()).flat();
-  const debit = debit_cents === null ? '—' : money(debit_cents);
-  const credit = credit_cents === null ? '—' : money(credit_cents);
-  return <>
-    <table aria-label="Entry amounts" className="hidden w-full table-fixed border-collapse text-sm sm:table">
-      <thead className="border-b border-gray-200 text-left text-gray-600">
-        <tr><th className="w-[31%] py-2 pr-2" scope="col">Account</th><th className="pr-2" scope="col">What it’s for</th>
-          <th className="w-[18%] text-right" scope="col">Debit</th><th className="w-[18%] text-right" scope="col">Credit</th></tr>
-      </thead>
-      <tbody className="divide-y divide-gray-100">
-        {rows.map((line, index) => <tr key={index}>
-          <td className="break-words py-2 pr-2">{line.account ? accountName(line.account) : 'Choose an account'}</td>
-          <td className="break-words pr-2">{line.description}</td>
-          <td className="break-words text-right tabular-nums">{line.side === 'debit' ? money(line.amount_cents) : '—'}</td>
-          <td className="break-words text-right tabular-nums">{line.side === 'credit' ? money(line.amount_cents) : '—'}</td>
-        </tr>)}
-      </tbody>
-      <tfoot className="border-t-2 border-gray-200 font-semibold">
-        <tr><th className="py-3 text-left" colSpan={2} scope="row">Totals</th><td className="break-words text-right tabular-nums">{debit}</td>
-          <td className="break-words text-right tabular-nums">{credit}</td></tr>
-      </tfoot>
-    </table>
-    <div className="space-y-2 sm:hidden">
-      <ul aria-label="Entry amounts" className="space-y-2">
-        {rows.map((line, index) => <li key={index} className="break-words rounded-lg border border-gray-200 p-3">
-          <p className="font-medium">{line.account ? accountName(line.account) : 'Choose an account'}</p>
-          <p className="text-sm text-gray-700">{line.description}</p>
-          <LineAmounts debit={line.side === 'debit' ? money(line.amount_cents) : '—'}
-            credit={line.side === 'credit' ? money(line.amount_cents) : '—'} />
-        </li>)}
-      </ul>
-      <div className="rounded-lg bg-gray-100 p-3 font-semibold">
-        <p>Totals</p><LineAmounts debit={debit} credit={credit} />
-      </div>
-    </div>
-  </>;
+function AccountRows({ total }: { total: AccountTotal }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return <tbody id={id} className="border-b border-gray-100">
+    <tr>
+      <th scope="row" className="text-left font-medium">
+        <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}
+          className="flex min-h-11 w-full min-w-0 items-center gap-1 rounded-md py-2 pr-2 text-left hover:bg-gray-50">
+          <ChevronRight aria-hidden className={`size-4 shrink-0 text-gray-500 ${open ? 'rotate-90' : ''}`} />
+          <span className="min-w-0 break-words">{total.account ? accountName(total.account) : 'No account chosen yet'}</span>
+        </button>
+      </th>
+      <Amount cents={total.debit_cents || null} /><Amount cents={total.credit_cents || null} />
+    </tr>
+    {open && total.lines.map((line, index) => <tr key={index} className="bg-gray-50 align-top text-gray-700">
+      <td className="break-words py-2 pl-5 pr-2">
+        {line.person && <span className="block text-gray-950">{line.person}</span>}{line.description}
+      </td>
+      <Amount cents={line.side === 'debit' ? line.amount_cents : null} /><Amount cents={line.side === 'credit' ? line.amount_cents : null} />
+    </tr>)}
+  </tbody>;
 }
 
-function LineAmounts({ debit, credit }: { debit: string; credit: string }) {
-  return <dl className="mt-2 grid grid-cols-2 gap-3 text-sm tabular-nums">
-    <div><dt className="text-gray-600">Debit</dt><dd className="break-words">{debit}</dd></div>
-    <div><dt className="text-gray-600">Credit</dt><dd className="break-words">{credit}</dd></div>
-  </dl>;
+function Amount({ cents }: { cents: number | null }) {
+  return <td className="break-words py-2 text-right tabular-nums">{cents === null ? '—' : money(cents)}</td>;
 }
 
 export function EntryChecks({ data, loans, payday }: { data: PaydayDetail; loans: BooksCheck[]; payday: boolean }) {
@@ -97,7 +82,7 @@ export function EntryChecks({ data, loans, payday }: { data: PaydayDetail; loans
   </section>;
 }
 
-export function SignedRecord({ copy, children }: { copy: BookedCopy; children?: ReactNode }) {
+export function SignedRecord({ copy }: { copy: BookedCopy }) {
   return <details className="border-t border-gray-200">
     <summary className="min-h-11 cursor-pointer break-words py-3 font-medium">{entryName(copy)} · {formatDate(copy.date)} · Signed by {copy.signed_by}</summary>
     <div className="space-y-3 pb-3">
@@ -105,7 +90,7 @@ export function SignedRecord({ copy, children }: { copy: BookedCopy; children?: 
       {copy.event?.type === 'withdrawn' && <p className="break-words text-sm text-gray-700">
         Withdrawn {formatGuamDateTimeShort(copy.event.at)} by {copy.event.by}. {copy.event.reason}
       </p>}
-      {children}<EntryTable {...copy} />
+      <EntryTable accounts={copy.accounts} debit_cents={copy.debit_cents} credit_cents={copy.credit_cents} />
     </div>
   </details>;
 }

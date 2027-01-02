@@ -21,6 +21,8 @@ export interface CompanyModule {
   parent_on: boolean;
   required_checks: Record<string, string>;
   activation_blocker: string | null;
+  /** Demo clients only until it's released, so there's nothing for the office to finish. */
+  not_available_yet?: boolean;
   /** Shown in the switch-on form without blocking it (certified payroll's pay schedule alignment, Phone clock's covered dates). */
   activation_warnings?: string[];
   /** Pay runs the Phone clock go-live blocker names, each linked for review. */

@@ -149,14 +149,15 @@ RSpec.describe "Books accounts and choices" do
     end
 
     it "shows an untaxed field's label as typed" do
+      label = ->(key) { Books::ChoiceLabels.new(company, [ key ]).label(key) }
       start = "untaxed_earning:payroll_field:1:phone:"
-      [ "Phone allowance", "Allowance: Phone", "mileage", "401" ].each do |label|
-        expect(described_class.treatments_for(start + label)).to eq(%w[reimbursement_claim new_expense])
-        expect(Books::EntryReview.choice_label(start + label)).to eq(label)
-        expect(Books::EntryReview.choice_label("contractor:#{start}#{label}")).to eq(label)
+      [ "Phone allowance", "Allowance: Phone", "mileage", "401" ].each do |typed|
+        expect(described_class.treatments_for(start + typed)).to eq(%w[reimbursement_claim new_expense])
+        expect(label.call(start + typed)).to eq(typed)
+        expect(label.call("contractor:#{start}#{typed}")).to eq(typed)
       end
       [ "untaxed_earning:12", described_class.bounded_key("#{start}#{"a" * 1000}") ].each do |key|
-        expect(Books::EntryReview.choice_label(key)).to eq("Reimbursement or untaxed pay")
+        expect(label.call(key)).to eq("Reimbursement or untaxed pay")
       end
     end
 

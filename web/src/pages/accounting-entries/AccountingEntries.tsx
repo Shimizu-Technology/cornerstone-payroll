@@ -4,7 +4,7 @@ import { PageContainer } from '@/components/layout/PageContainer';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useSupportSession } from '@/lib/support-session';
-import { booksApi, type Payday } from '@/services/books';
+import { booksApi, type PaydayRun } from '@/services/books';
 import { supportToken } from '@/support/grant';
 import { Paydays } from './Paydays';
 import { PaydayReview } from './PaydayReview';
@@ -20,7 +20,8 @@ function ClientEntries({ companyId, signer, support, accountsView, changeView }:
 }) {
   const api = useMemo(() => booksApi(companyId), [companyId]);
   const [page, setPage] = useState(1);
-  const [selection, setSelection] = useState<{ payday: Payday; focus?: string } | null>(null);
+  const [selection, setSelection] = useState<{ payday: PaydayRun; focus?: string } | null>(null);
+  const open = (payday: PaydayRun, focus?: string) => setSelection({ payday, focus });
   const readOnly = Boolean(supportToken);
   return (
     <>
@@ -39,8 +40,8 @@ function ClientEntries({ companyId, signer, support, accountsView, changeView }:
         : 'You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign or withdraw an entry.'}</p>}
       {accountsView ? <Accounts api={api} readOnly={readOnly} /> : selection
         ? <PaydayReview key={selection.payday.id} api={api} selection={selection} signer={signer} support={support || readOnly}
-            readOnly={readOnly} onBack={() => setSelection(null)} />
-        : <Paydays key={page} api={api} page={page} setPage={setPage} open={(payday, focus) => setSelection({ payday, focus })} />}
+            readOnly={readOnly} open={open} onBack={() => setSelection(null)} />
+        : <Paydays key={page} api={api} page={page} setPage={setPage} open={open} />}
     </>
   );
 }

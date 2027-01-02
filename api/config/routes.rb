@@ -1359,6 +1359,7 @@ Rails.application.routes.draw do
             post :bulk, on: :collection
           end
           resources :entries, only: [ :index, :show ] do
+            get :unsigned, on: :collection
             post :sign, on: :member
           end
           post "signed_entries/:id/withdraw", to: "signed_entries#withdraw", as: :withdraw_signed_entry

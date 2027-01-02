@@ -58,6 +58,27 @@ RSpec.describe "Staff module switches", type: :request do
     expect(response.headers.fetch("Cache-Control")).to include("no-store")
   end
 
+  it "says which modules aren't available yet because only demo companies can use them" do
+    sign_in(actor)
+    waiting = -> { response.parsed_body.fetch("modules").select { |item| item.fetch("not_available_yet") }.pluck("key") }
+    get path, headers: headers
+    expect(waiting.call).to match_array(ModuleSwitch::DEMO_ONLY_KEYS)
+
+    allow_any_instance_of(Company).to receive(:demo?).and_return(true)
+    get path, headers: headers
+    expect(waiting.call).to be_empty
+  end
+
+  it "never says a practice copy is waiting for a release" do
+    practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+    sign_in(actor)
+    get "/api/v1/admin/companies/#{practice.id}/module_switches", headers: { "X-Company-Id" => practice.id.to_s }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["practice_copy"]).to be(true)
+    expect(response.parsed_body["modules"].pluck("not_available_yet").uniq).to eq([ false ])
+  end
+
   it "toggles immediately alongside scheduled pay settings and rejects a stale second edit" do
     profile = ClientOperatingProfile.create!(company: company, effective_on: PayrollBusinessClock.today + 30,
       version: 1, offering: "payroll_service", hours_source: "manual", reason: "Scheduled pay setup")

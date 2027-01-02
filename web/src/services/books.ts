@@ -14,7 +14,15 @@ export interface Payday {
   pay_date: string;
   start_date: string;
   end_date: string;
+  /** What the run itself records. A regular payday has none. */
+  run_type: 'correction' | 'bonus' | null;
   take_home_cents: number | null;
+}
+export type PaydayRun = Omit<Payday, 'take_home_cents'>;
+/** An entry nobody has signed yet. Check its status before offering it. */
+export interface UnsignedEntry extends EntryIdentity {
+  payday: PaydayRun;
+  date: string;
 }
 export interface PaydayPage {
   paydays: Payday[];
@@ -29,6 +37,8 @@ export interface EntrySummary extends EntryIdentity {
   date: string;
   status: 'ready' | 'needs_accounts' | 'signed' | 'payroll_changed' | 'refused';
   reason: string | null;
+  /** Whose paycheck a void of one paycheck reverses. */
+  person: string | null;
   debit_cents: number | null;
   signed_by: string | null;
   signed_at: string | null;
@@ -37,11 +47,12 @@ export interface PaydayStatus {
   entries: EntrySummary[];
   refused_reason: string | null;
 }
-export interface BooksLine {
-  description: string;
-  side: Side;
-  amount_cents: number;
+/** One account's total on an entry, with the lines behind it. Both sides show; they're never netted. */
+export interface AccountTotal {
   account: EntryAccount | null;
+  debit_cents: number;
+  credit_cents: number;
+  lines: { description: string; side: Side; amount_cents: number; person: string | null }[];
 }
 export interface BooksCheck {
   label: string;
@@ -54,7 +65,8 @@ export interface BookedCopy extends EntryIdentity {
   date: string;
   signed_by: string;
   signed_at: string;
-  lines: BooksLine[];
+  person: string | null;
+  accounts: AccountTotal[];
   debit_cents: number;
   credit_cents: number;
   event: { type: 'withdrawn' | 'exported'; by: string; at: string; reason: string } | null;
@@ -63,7 +75,7 @@ export interface BooksEntry extends EntryIdentity {
   date: string;
   fingerprint: string | null;
   missing: { key: string | null; message: string; treatments: Treatment[] }[];
-  lines: BooksLine[] | null;
+  accounts: AccountTotal[] | null;
   debit_cents: number | null;
   credit_cents: number | null;
   loans: BooksCheck[];
@@ -74,7 +86,11 @@ export interface SetupItem {
   label: string;
   group: string;
   suggestion: string | null;
+  /** The type the item decides, so nobody is asked. */
   new_account_type: AccountType | null;
+  suggested_type: AccountType | null;
+  /** Take-home pay below zero: money to get back from these people. */
+  overpaid: { people: number; person: string | null; cents: number } | null;
   messages: string[];
   expected_id: number | null;
   amounts: Partial<Record<Side, number>>;
@@ -121,6 +137,8 @@ export function booksApi(companyId: number) {
       api.get<PaydayPage>(`${base}/entries`, { page }, { companyId, signal }),
     status: (id: number, signal: AbortSignal) =>
       api.get<PaydayStatus>(`${base}/entries/${id}`, { summary: true }, { companyId, signal }),
+    unsigned: (signal: AbortSignal) =>
+      api.get<{ entries: UnsignedEntry[] }>(`${base}/entries/unsigned`, undefined, { companyId, signal }),
     payday: (id: number, signal: AbortSignal) =>
       api.get<PaydayDetail>(`${base}/entries/${id}`, undefined, { companyId, signal }),
     accounts: (signal: AbortSignal) =>

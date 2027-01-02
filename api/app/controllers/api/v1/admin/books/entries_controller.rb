@@ -17,25 +17,39 @@ module Api
             return render json: { error: payroll.result.reason }, status: :not_found unless payroll.result.pay_period_id
 
             resolved = entries.resolve(payroll)
-            summaries = resolved.map { |entry| ::Books::EntryReview.summary(entry) }
             if params[:summary] == "true"
-              return render json: { entries: summaries, refused_reason: payroll.result.reason }
+              voids = resolved.select { |entry| entry.kind == "paycheck_reversal" }
+              names = review.names(current_company, voids.map { |entry| review.entry_lines(entry) })
+              return render json: { entries: resolved.map { |entry| review.summary(entry, names) }, refused_reason: payroll.result.reason }
             end
 
             withdrawn = entries.withdrawn(payroll.result.pay_period_id)
+            names = review.names(current_company, resolved.flat_map { |entry| [ entry.lines, entry.signed&.lines ] } + withdrawn.map(&:lines))
             result = ::Books::PaydayEntries.json(payroll, resolved, withdrawn)
             render json: result.merge(
               can_sign: !Current.impersonated_session?,
-              entries: result[:entries].map { |entry| ::Books::EntryReview.display_entry(entry) },
-              summaries: summaries, account_setup: ::Books::EntryReview.setup(current_company, resolved),
-              withdrawn: withdrawn.map { |copy| ::Books::EntryReview.display_copy(::Books::SignOff.json(copy)) })
+              entries: result[:entries].map { |entry| review.display_entry(entry, names) },
+              summaries: resolved.map { |entry| review.summary(entry, names) }, account_setup: review.setup(current_company, resolved, names),
+              withdrawn: withdrawn.map { |copy| review.display_copy(::Books::SignOff.json(copy), names) })
+          end
+
+          # What to offer next after signing.
+          def unsigned
+            render json: ::Books::UnsignedEntries.call(company: current_company)
           end
 
           def sign
             entry = ::Books::SignOff.sign!(user: current_user, company: current_company, pay_period_id: params[:id],
               kind: params[:kind], source_id: params[:source_id], fingerprint: params[:fingerprint])
-            result = ::Books::EntryReview.display_entry(::Books::PaydayEntries.entry_json(entry))
-            render json: result.slice(:status, :message, :missing, :signed), status: :created
+            result = ::Books::PaydayEntries.entry_json(entry)
+            signed = result[:signed].merge(lines: review.display_lines(result[:signed][:lines]))
+            render json: result.slice(:status, :message, :missing).merge(signed: signed), status: :created
+          end
+
+          private
+
+          def review
+            ::Books::EntryReview
           end
         end
       end
