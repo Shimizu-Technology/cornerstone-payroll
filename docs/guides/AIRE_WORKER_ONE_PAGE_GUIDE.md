@@ -12,7 +12,7 @@
 
 | Before | Now |
 |---|---|
-| Start break / End break | **Lunch**, then **Back to work** (tablet) or **Clock back in** (phone) |
+| Start break / End break | **Lunch**, then **Back to work** (tablet) or **Back from lunch** (phone) |
 | Tablet saves right away | Still saves right away. **Undo** shows for a few seconds after, in case you tapped the wrong thing |
 | Log time (phone) | **Log completed work** |
 | Every shift waited for approval | A normal clock-in and clock-out is **approved automatically** |
@@ -40,10 +40,10 @@ The tablet also shows how many of your shifts are **waiting for approval**.
 
 1. Open the app and tap **Clock**.
 2. **Clock in.** Your last job is already picked. Tap another to change it, then tap **Clock in**. The app checks your location once when you clock in, to confirm you're at work. It never tracks you after.
-3. **Lunch.** Tap **Lunch**. When you're back, tap **Clock back in**. Started lunch by mistake? Tap **Undo**.
+3. **Lunch.** Tap **Lunch**. When you're back, tap **Back from lunch**. Started lunch by mistake? Tap **Undo**.
 4. **Switch work.** You stay clocked in.
    - One other job: tap **Switch to** that job, then confirm.
-   - Two or more: pick the job under **Switch work category**, then tap **Switch work**.
+   - Two or more: pick the job under **Switch job**, then tap **Switch work**.
 5. **Clock out.** Tap **Clock out**. The app asks "Clock out now?":
    - **Clock out now** if the time is right.
    - **I stopped earlier** if you forgot. Enter the time you really stopped and a reason.
@@ -54,7 +54,7 @@ The tablet also shows how many of your shifts are **waiting for approval**.
 
 **CFIs logging hours after a flight** (the same day or later):
 1. Open **Clock**, then **Log completed work** (this used to be **Log time**).
-2. Enter the date, start and end time, your work category, any lunch, and a short note if you like (student, aircraft or lesson).
+2. Enter the date, start and end time, your job, any lunch, and a short note if you like (student, aircraft or lesson).
 3. Tap **Send for approval**. It shows **Waiting for approval** until your supervisor approves it.
 4. Your supervisor approves every hour you log.
 5. Made a mistake before it's approved? Tap **Request change**, or tap **Withdraw**, then **Withdraw entry**, and log it again.

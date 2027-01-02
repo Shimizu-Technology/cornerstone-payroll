@@ -111,12 +111,12 @@ for (const viewport of VIEWPORTS) {
       }
 
       await page.goto('/payroll-files/10');
-      await expect(page.getByRole('heading', { name: 'What you sent' })).toBeVisible();
+      await expect(after ? page.getByRole('region', { name: 'Send-by and approve-by days' }) : page.getByRole('heading', { name: 'What you sent' })).toBeVisible();
       if (after) await page.getByRole('region', { name: 'Send-by and approve-by days' }).scrollIntoViewIfNeeded();
       await shot(page, 'payday-no-days', viewport.width);
 
       await page.goto('/app');
-      await expect(page.getByRole('heading', { name: 'Needs your attention' })).toBeVisible();
+      await expect(after ? page.getByRole('region', { name: 'Send-by and approve-by days' }) : page.getByRole('heading', { name: 'Needs your attention' })).toBeVisible();
       if (after) await page.getByRole('region', { name: 'Send-by and approve-by days' }).scrollIntoViewIfNeeded();
       await shot(page, 'dashboard-no-days', viewport.width);
     });
@@ -124,7 +124,7 @@ for (const viewport of VIEWPORTS) {
     test('search: deadline words find Pay period files, and W-2 finds where the staff W-2s are', async ({ page }) => {
       await mockClient(page);
       await page.goto('/app');
-      await expect(page.getByRole('heading', { name: 'Needs your attention' })).toBeVisible();
+      await expect(after ? page.getByRole('region', { name: 'Send-by and approve-by days' }) : page.getByRole('heading', { name: 'Needs your attention' })).toBeVisible();
       await find(page, 'deadline');
       await shot(page, 'search-deadline', viewport.width);
       if (after) await expect(page.getByRole('button', { name: /Pay period files/ }).first()).toBeVisible();

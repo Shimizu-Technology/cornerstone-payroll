@@ -37,6 +37,11 @@ it('page 1 says why the Social Security number is asked, and explains nonresiden
   expect(help.textContent).toContain('If a tax treaty says some or all of your pay isn’t taxed, don’t use this W-4. Fill out paper Form 8233 instead and give it to Ana Example.');
   expect(screen.getByRole('link', { name: 'Notice 1392' }).getAttribute('href')).toBe('https://www.irs.gov/pub/irs-pdf/n1392.pdf');
   expect(screen.getByRole('link', { name: 'Form 8233' }).getAttribute('href')).toBe('https://www.irs.gov/pub/irs-pdf/f8233.pdf');
+  // What is coming, in the form's own order, before the first page.
+  const before = screen.getByTestId('w4-before');
+  expect(before.textContent).toContain('It takes about 10 minutes.');
+  expect(before.querySelectorAll('li')).toHaveLength(7);
+  expect(before.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // The question itself is the IRS's, unchanged.
   expect(screen.getByText('Are you a nonresident alien for tax purposes?')).toBeTruthy();
 });

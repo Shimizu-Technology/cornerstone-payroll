@@ -98,7 +98,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
         // That payday hasn't come yet on Jan 5: it says Payday, not that they were paid.
         const ahead = page.getByText('Jan 15, 2027').locator('visible=true');
         await expect(ahead).toBeVisible();
-        await expect(ahead.locator('..')).toHaveText(/^Payday\s*Jan 15, 2027$/);
+        if (width === 1280) await expect(ahead.locator('..')).toHaveText(/^Payday\s*Jan 15, 2027$/);
+        else await expect(ahead).toHaveText('Payday Jan 15, 2027');
         await expect(page.getByText('Not paid yet').locator('visible=true')).toBeVisible();
         await noSidewaysScroll(page);
         expect(asked.at(-1)?.get('include_last_paid')).toBe('true');

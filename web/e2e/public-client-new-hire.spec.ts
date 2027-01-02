@@ -116,7 +116,7 @@ test('an approval-first new hire sends its payment method and says who has it', 
   expect(sent).toMatchObject({ first_name: 'Wren', employment_type: 'hourly', payment_delivery_method: 'paper_check' });
 });
 
-test('the Employees list says who is waiting, keeps every letter, and its header stays solid', async ({ page }) => {
+test('the Employees list says who is waiting, keeps every letter, and its headings line up', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await newHireFixture(page);
   await page.goto(employeesPath);
@@ -127,8 +127,8 @@ test('the Employees list says who is waiting, keeps every letter, and its header
   await expect(table.getByText('Inactive')).toHaveCount(0);
   await expect(table.getByRole('button', { name: 'Ione Rest' })).toHaveCount(0);
 
-  const headerBackgrounds = await table.locator('thead th').evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).backgroundColor));
-  expect(headerBackgrounds.every((color) => color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent')).toBe(true);
+  // The list is its full length on the page: no second scroll area hides the people at the end.
+  expect(await table.evaluate((element) => element.parentElement!.scrollHeight - element.parentElement!.clientHeight)).toBeLessThanOrEqual(1);
   const headerTops = await table.locator('thead th').evaluateAll((cells) => cells.map((cell) => Math.round(cell.getBoundingClientRect().top)));
   expect(new Set(headerTops).size).toBe(1);
   const labelCenters = await table.locator('thead th > *').evaluateAll((labels) => labels.map((label) => {

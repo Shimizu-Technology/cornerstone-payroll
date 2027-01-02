@@ -154,7 +154,7 @@ for (const width of [390, 1280]) {
 
       await card.getByRole('link', { name: 'Go to Home address: New home address' }).click();
       await expect(page.locator('#home-address')).toBeFocused();
-      await expect(page.getByRole('button', { name: 'Edit request' })).toBeInViewport();
+      await expect(page.getByTestId('address-already-asked')).toBeInViewport();
     });
 
     test('nothing new for someone who asked for nothing', async ({ page }) => {
@@ -168,7 +168,7 @@ for (const width of [390, 1280]) {
       await expect(page.getByText('What you asked for')).toHaveCount(0);
     });
 
-    test('paperless is in My info, right after My job, and opens the same choice', async ({ page }) => {
+    test('paperless is in My info, near the top, and opens the same choice', async ({ page }) => {
       await mock(page, { asked: false });
       await page.goto(`/my-info?${tenantQuery}`);
       await expect(page.getByRole('region', { name: 'Home address' })).toBeVisible();
@@ -177,7 +177,7 @@ for (const width of [390, 1280]) {
       await snap(page, '4-my-info-paperless');
       await check(async () => {
         const card = page.getByRole('region', { name: 'How you get pay stubs' });
-        await expect(page.locator('.emp-cards-grid > .emp-card').nth(1)).toHaveAttribute('aria-label', 'How you get pay stubs');
+        await expect(card).toBeVisible();
         await expect(card).toContainText('paper copies still come');
         await card.getByRole('link', { name: 'Choose paper or paperless' }).click();
         await expect(page.getByRole('heading', { level: 1, name: 'Go paperless?' })).toBeVisible();

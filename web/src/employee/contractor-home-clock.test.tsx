@@ -168,6 +168,10 @@ describe('a W-2 employee on Home', () => {
     expect(within(card).getByTestId('clock-location-notice').textContent).toMatch(/^Your employer checks/);
     expect(await screen.findByRole('link', { name: 'Open schedule' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Time off' })).toBeTruthy();
+    // Right under the clock: the schedule isn't in the bottom bar (round 2, point 9).
+    const schedule = screen.getByRole('region', { name: 'My schedule' });
+    const cards = Array.from(document.querySelectorAll('.emp-card'));
+    expect(cards.indexOf(schedule)).toBe(cards.indexOf(card) + 1);
     // The schedule card makes no read of its own for an employee.
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/schedule'))).toBe(false);
   });

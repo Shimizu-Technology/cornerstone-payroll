@@ -63,7 +63,7 @@ test('a client viewer reads the report as cards on a phone', async ({ page }) =>
   await expect(page.getByRole('button', { name: 'Kept paper (needs paper copies) 1' })).toBeVisible();
   // Cy was never invited: nobody asked him to accept the terms yet.
   await expect(page.getByRole('button', { name: 'Hasn’t accepted terms 1' })).toBeVisible();
-  await expect(page.getByRole('list', { name: 'Employees' }).getByRole('listitem').filter({ hasText: 'Cy Placeholder' })).toContainText('Not asked yet');
+  await expect(page.getByRole('list', { name: 'Employees' }).getByRole('listitem').filter({ hasText: 'Cy Placeholder' })).not.toContainText(/Terms|Not asked yet|Not accepted/);
   await expectNoSidewaysScroll(page);
   if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/390-app-status.png`, fullPage: true });
 });
@@ -75,7 +75,7 @@ test('the report is a sortable table on a desktop', async ({ page }) => {
 
   const table = page.getByRole('table');
   await expect(table.getByRole('row', { name: /Ana Sample/ })).toContainText('Paperless');
-  await expect(table.getByRole('row', { name: /Cy Placeholder/ })).toContainText('Not asked yet');
+  await expect(table.getByRole('row', { name: /Cy Placeholder/ })).toContainText('Not signed up yet');
   await expect(table.getByRole('row', { name: /Ben Example/ })).toContainText('Not accepted');
   await expect(page.getByRole('list', { name: 'Employees' })).toBeHidden();
   await expectNoSidewaysScroll(page);
@@ -94,9 +94,8 @@ for (const width of [390, 1280]) {
       ? page.getByRole('list', { name: 'Employees' }).getByRole('listitem').filter({ hasText: 'Cy Placeholder' })
       : page.getByRole('table').getByRole('row', { name: /Cy Placeholder/ });
     await expect(cy).not.toContainText('Not answered');
-    // Terms haven't been asked yet; paperless doesn't apply while it's off.
-    await expect(cy.getByText('Not asked yet')).toHaveCount(1);
-    await expect(cy.getByText('Not applicable')).toHaveCount(2);
+    // Nothing is listed against someone who hasn't signed up.
+    await expect(cy).not.toContainText(/Not asked yet|Not applicable/);
     await expectNoSidewaysScroll(page);
     if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${width}-app-status-paperless-off.png` });
   });

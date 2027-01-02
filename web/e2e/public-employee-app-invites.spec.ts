@@ -90,7 +90,7 @@ for (const width of [390, 1280]) {
     expect(starts).toHaveLength(1);
     expect(starts[0].employee_ids).toHaveLength(total);
     expect(starts[0].request_key).toMatch(/^[0-9a-f-]{32,36}$/);
-    await expect(page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: `Invited, waiting ${total}` })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: `Invited ${total}` })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   });
 
