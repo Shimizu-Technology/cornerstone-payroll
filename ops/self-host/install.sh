@@ -401,9 +401,9 @@ prepare_database() {
     log "seeding tax tables and creating made-up practice companies (bootstrap.rb)"
     local clerk_arg=()
     if [[ "$SELF_HOST_CLERK_MODE" == "stub" ]]; then
-      clerk_arg=(env SH_CLERK_JSON=/self-host-state/clerk.json)
+      clerk_arg=(env "SH_CLERK_IDS_JSON=$(cat "$SELF_HOST_STATE_DIR/clerk.json")")
     fi
-    run_rails_maint "$SELF_HOST_API_IMAGE" "$maint_env" "${clerk_arg[@]}" bundle exec rails runner /self-host/bootstrap.rb
+    run_rails_maint "$SELF_HOST_API_IMAGE" "$maint_env" "${clerk_arg[@]}" bundle exec rails runner - <"$SELF_HOST_DIR/bootstrap.rb"
     date -u +%Y-%m-%dT%H:%M:%SZ >"$SELF_HOST_STATE_DIR/bootstrapped"
     chmod 600 "$SELF_HOST_STATE_DIR/bootstrapped"
   fi

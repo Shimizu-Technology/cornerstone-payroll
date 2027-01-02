@@ -32,8 +32,11 @@ REFERENCE_SEEDS.each do |rel|
   load(path)
 end
 
+clerk_ids_json = ENV["SH_CLERK_IDS_JSON"].to_s
 clerk_json_path = ENV["SH_CLERK_JSON"].to_s
-clerk_ids = if clerk_json_path.present? && File.exist?(clerk_json_path)
+clerk_ids = if clerk_ids_json.present?
+  JSON.parse(clerk_ids_json).fetch("identities", {})
+elsif clerk_json_path.present? && File.exist?(clerk_json_path)
   JSON.parse(File.read(clerk_json_path)).fetch("identities", {})
 else
   {}

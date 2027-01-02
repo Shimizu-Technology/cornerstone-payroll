@@ -178,7 +178,7 @@ run_rails_maint() {
   shift 2
   local nginx_c
   nginx_c="$(service_container nginx)"
-  "$ENGINE" run --rm \
+  "$ENGINE" run --rm -i \
     --network "container:${nginx_c}" \
     --user "1000:1000" \
     --read-only \
@@ -191,8 +191,6 @@ run_rails_maint() {
     --env-file "$env_file" \
     -v "$(volume_name storage_data):/rails/storage" \
     -v "$SELF_HOST_STATE_DIR/certs/ca-bundle.pem:/etc/cornerstone/ca-bundle.pem:ro" \
-    -v "$SELF_HOST_DIR:/self-host:ro" \
-    -v "$SELF_HOST_STATE_DIR:/self-host-state:ro" \
     "$image" "$@"
 }
 
