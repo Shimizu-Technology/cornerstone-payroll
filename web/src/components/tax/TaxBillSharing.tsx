@@ -14,7 +14,7 @@ import { useTaxPractice } from './TaxPracticeContext';
 import { useSingleFlight } from './useSingleFlight';
 
 function billPlan(preview: TaxBillPreview, name: string): string {
-  if (preview.method === 'print') return `There’s no email address for ${name}. Print a copy to give them.`;
+  if (preview.method === 'print') return `${name} has no email, so this bill can’t be emailed. Print it and hand it over. Once you print it, the return shows the bill as given to them.`;
   if (preview.method === 'pdf') {
     if (preview.skip_label) return `No email will go out. ${preview.skip_label}.`;
     if (preview.test_capture) return 'This copy saves a test email with the PDF. No email goes to the client.';
@@ -144,7 +144,7 @@ export function TaxSendBillDialog({ taxReturn, onSaved, onClose }: {
               {billPlan(preview, name)} {preview.recipient_email && !preview.skip_reason && (
                 <span className="mt-1 block break-all">Email address {preview.recipient_email}</span>
               )} {printing && (
-                <Link to={taxClientPath(taxReturn.tax_client_id)} className="font-semibold underline">Add an email on the client’s page.</Link>
+                <Link to={`${taxClientPath(taxReturn.tax_client_id)}?edit=1`} className="font-semibold underline">Or add an email first.</Link>
               )}
             </Alert>
             : <p role="status" className="text-sm text-neutral-700">{previewFailure?.message ?? 'Checking how the client will get the bill…'}</p>}

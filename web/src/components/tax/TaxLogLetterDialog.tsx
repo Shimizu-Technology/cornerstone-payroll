@@ -35,7 +35,7 @@ interface Props {
 }
 
 interface Details {
-  agency: LetterAgency;
+  agency: LetterAgency | '';
   category: TaxNoticeCategory;
   number: string;
   subject: string;
@@ -77,7 +77,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
     ...emptyStartDraft(), who: 'have', tax_client_id: clientId ?? client?.id ?? null, client_name: client?.name ?? '',
   }));
   const [details, setDetails] = useState<Details>(() => ({
-    agency: 'guam_drt', category: 'income_tax', number: '', subject: '', printedOn: '', receivedOn: guamToday(),
+    agency: '', category: 'income_tax', number: '', subject: '', printedOn: '', receivedOn: guamToday(),
     answerBy: '', noAnswerBy: false, assignedTo: '', note: '', payrollReference: '',
   }));
   const [file, setFile] = useState<File>();
@@ -151,9 +151,10 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
         if (!person.last_name.trim()) found.last_name = 'Enter a last name.';
       }
       if (person.who === 'new' && person.client_type === 'business' && !person.business_name.trim()) found.business_name = 'Enter the business name.';
+      if (!details.agency) found.agency = 'Choose who sent the letter.';
       if (!details.subject.trim()) found.subject = 'Enter what the letter is about.';
       if (!details.receivedOn) found.receivedOn = 'Enter the day it came in.';
-      if (!details.answerBy && !details.noAnswerBy) found.answerBy = 'Enter the answer-by date or say the letter has no date.';
+      if (!details.answerBy && !details.noAnswerBy) found.answerBy = 'Enter the answer-by date, or tick “No date on the letter”.';
       for (const key of ['printedOn', 'receivedOn', 'answerBy'] as const) {
         if (key === 'answerBy' && details.noAnswerBy) continue;
         const date = details[key];
@@ -163,6 +164,8 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
         refuse(found);
         return;
       }
+      const { agency } = details;
+      if (!agency) return;
       let letter: TaxReturnSummary;
       try {
         const started = await taxPracticeApi.startReturn({
@@ -182,7 +185,7 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
             payroll_notice_reference: details.payrollReference.trim() || null,
           },
           letter: {
-            agency: details.agency, subject: details.subject.trim(), printed_on: details.printedOn || null, no_answer_by: details.noAnswerBy,
+            agency, subject: details.subject.trim(), printed_on: details.printedOn || null, no_answer_by: details.noAnswerBy,
           },
         });
         letter = started.return;
@@ -271,17 +274,18 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
               </div>
             )}
             <fieldset disabled={locked} className="min-w-0 space-y-3">
-              <div className="flex items-start justify-between gap-2.5">
-                <div className="min-w-0 flex-1">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-2.5">
+                <div className="min-w-0 sm:flex-1">
                   {changedClient ? <p className={FIELD_LABEL}>New client</p> : <ClientPicker
                     value={who.tax_client_id} name={who.client_name} error={errors.client}
                     onPick={chooseClient} showDetails wrapName emptyHint="No active client matches."
                   />}
                 </div>
-                {(changedClient || !who.tax_client_id) && <Button type="button" variant="outline" className={changedClient ? '' : 'mt-6'}
-                  onClick={() => changeWho({ who: changedClient ? 'have' : 'new' })}>
+                {/* Stays when a client is chosen, so choosing one never moves the boxes below. */}
+                <Button type="button" variant="outline" className={changedClient ? '' : 'sm:mt-[1.625rem]'}
+                  onClick={() => changeWho({ who: changedClient ? 'have' : 'new', tax_client_id: null, client_name: '' })}>
                   {changedClient ? 'Find a client' : 'Someone new'}
-                </Button>}
+                </Button>
               </div>
               {changedClient && (
                 <div className="grid min-w-0 gap-3 sm:grid-cols-2">
@@ -299,19 +303,21 @@ function LogLetterForm({ clientId, client, onClose, onSaved, payroll }: Omit<Pro
                 </div>
               )}
               <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-                <Select label="Agency" value={details.agency} error={errors.agency} onChange={(event) => change('agency', event.target.value as LetterAgency)}>
-                  {(['guam_drt', 'irs', 'ssa', 'other'] as const).map((agency) => <option key={agency} value={agency}>{LETTER_AGENCIES[agency]}</option>)}
-                </Select>
-                <Input label="Letter number" placeholder="Optional" maxLength={100} value={details.number} onChange={(event) => change('number', event.target.value)} />
-                <div className="sm:col-span-2"><Input label="What the letter is about" maxLength={200} value={details.subject} error={errors.subject}
-                  onChange={(event) => change('subject', event.target.value)} /></div>
-                <Input label="Date on the letter" type="date" value={details.printedOn} error={errors.printedOn} onChange={(event) => change('printedOn', event.target.value)} />
-                <Input label="Day it came in" type="date" value={details.receivedOn} error={errors.receivedOn} onChange={(event) => change('receivedOn', event.target.value)} />
                 <div className="min-w-0">
                   <Input label="Answer by" type="date" value={details.noAnswerBy ? '' : details.answerBy} error={errors.answerBy}
-                    helperText="Check the date printed on the letter." disabled={details.noAnswerBy} onChange={(event) => change('answerBy', event.target.value)} />
-                  <CheckboxRow label="The letter has no date" checked={details.noAnswerBy} onChange={(value) => change('noAnswerBy', value)} />
+                    helperText="The date printed on the letter." disabled={details.noAnswerBy} onChange={(event) => change('answerBy', event.target.value)} />
+                  <CheckboxRow label="No date on the letter" hint="It goes first on the Letters list until someone finds the date."
+                    checked={details.noAnswerBy} onChange={(value) => change('noAnswerBy', value)} />
                 </div>
+                <Select label="Who sent it" value={details.agency} error={errors.agency} onChange={(event) => change('agency', event.target.value as LetterAgency | '')}>
+                  <option value="" disabled>Choose one</option>
+                  {(['guam_drt', 'irs', 'ssa', 'other'] as const).map((agency) => <option key={agency} value={agency}>{LETTER_AGENCIES[agency]}</option>)}
+                </Select>
+                <div className="sm:col-span-2"><Input label="What the letter is about" maxLength={200} value={details.subject} error={errors.subject}
+                  onChange={(event) => change('subject', event.target.value)} /></div>
+                <Input label="Letter number (optional)" maxLength={100} value={details.number} onChange={(event) => change('number', event.target.value)} />
+                <Input label="Date the letter was written (optional)" type="date" value={details.printedOn} error={errors.printedOn} onChange={(event) => change('printedOn', event.target.value)} />
+                <Input label="Day it came in" type="date" value={details.receivedOn} error={errors.receivedOn} onChange={(event) => change('receivedOn', event.target.value)} />
                 <PersonSelect label="Who has it?" people={people} userId={context.user_id} value={details.assignedTo} onChange={(value) => change('assignedTo', value)} />
                 <Select label="Tax type" value={details.category} onChange={(event) => change('category', event.target.value as TaxNoticeCategory)}>
                   <option value="income_tax">Income tax</option><option value="guam_grt">Guam GRT</option><option value="other">Other</option>

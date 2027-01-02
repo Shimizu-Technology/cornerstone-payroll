@@ -32,7 +32,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
     test('staff ask, the client sends it and knows they are finished, and staff can ask again', async ({ page, context }) => {
       const firm = new SampleFirm();
       await firm.openStaff(page, '/tax/clients/11');
-      await page.getByRole('link', { name: 'Ask for a document' }).click();
+      await page.getByRole('link', { name: 'Ask for a paper' }).click();
       const dialog = page.getByRole('dialog', { name: 'Ask for papers' });
       await expect(dialog).toBeVisible();
       await dialog.getByRole('button', { name: '1099-INT', exact: true }).click();

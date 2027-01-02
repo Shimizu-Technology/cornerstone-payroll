@@ -16,6 +16,21 @@ module TaxPortal
       TaxClientAccountLink.where(organization_id: link.organization_id, tax_client_id: link.tax_client_id)
     end
 
+    # Every link as the portal shows it. access is where each one stands now:
+    # now (the person can open these taxes), waiting (invited), expired (the
+    # invitation ran out) or ended.
+    def portal_summaries(links, acting_link:, authority:, at: Time.current)
+      open_ids = TaxClientAccountLink.ids_with_access(links)
+      links.map { |link| portal_summary(link, acting_link:, authority:).merge(access: access_state(link, open_ids, at)) }
+    end
+
+    def access_state(link, open_ids, at)
+      return "now" if open_ids.include?(link.id)
+      return "ended" unless link.status == "invited"
+
+      link.invite_expires_at && link.invite_expires_at <= at ? "expired" : "waiting"
+    end
+
     def portal_summary(link, acting_link:, authority:)
       {
         id: link.id, relationship: link.relationship, authorization_basis: link.authorization_basis, status: link.status,

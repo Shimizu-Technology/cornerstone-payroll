@@ -7,7 +7,10 @@ module Api
       # their tax_client_account_links row, so a spouse or representative never
       # changes the taxpayer's master record. { notification_preference:
       # "email" | "action_needed" | "none" }; action_needed is only emails
-      # about something to do or a return that is ready.
+      # about something to do or a return that is ready. emails_on_hold says the
+      # firm's client emails aren't going out at all, whatever the cause
+      # (TaxReturns::StageNotice.gate_reason, the gate they pass), so the page
+      # doesn't promise one.
       #
       # View-only links (Form 8821, §7216 disclosure consent) can read it but
       # never change it (403 portal_view_only_link). In SQL the portal may
@@ -77,7 +80,8 @@ module Api
           {
             link_id: link.id, notification_preference: link.notification_preference,
             options: TaxClientAccountLink::NOTIFICATION_PREFERENCES,
-            editable: !::TaxPortal::LinkPermissions.view_only?(current_portal_link)
+            editable: !::TaxPortal::LinkPermissions.view_only?(current_portal_link),
+            emails_on_hold: ::TaxReturns::StageNotice.gate_reason(portal_organization).present?
           }
         end
 

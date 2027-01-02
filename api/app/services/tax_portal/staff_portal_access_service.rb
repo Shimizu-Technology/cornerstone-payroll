@@ -292,7 +292,7 @@ module TaxPortal
       asker = (@tax_client.first_name unless @tax_client.business?).presence || @tax_client.display_name.presence || "Your client"
       Refusal.new(status: :unprocessable_content, code: "share_request_email_mismatch", fields: %w[invited_email],
         error: "#{asker} asked you to invite #{request.email}. " \
-          "To invite a different address, revoke this consent under Client consents, then ask them to sign the form " \
+          "To invite a different address, revoke this consent under Consents, then ask them to sign the form " \
           "again in their portal with the new address.",
         log_reason: "The invited address isn't the one in the client's share request")
     end

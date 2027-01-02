@@ -370,6 +370,7 @@ function DocumentPreviewDialog({ returnId, document, onClose, onBlocked }: {
 }
 
 const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:pointer-events-none disabled:opacity-40 sm:h-10 sm:w-10 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11';
+const wordButton = 'inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:pointer-events-none disabled:opacity-40 sm:min-h-9 sm:text-xs sm:pointer-coarse:min-h-11';
 
 interface DocumentRowProps {
   returnId: number;
@@ -476,15 +477,17 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
           </Button>
           <button
             type="button"
-            className={iconButton}
+            className={wordButton}
             disabled={busy}
             aria-label={document.client_visible ? `Hide ${document.filename} from the client` : `Show ${document.filename} to the client`}
             onClick={() => save({ client_visible: !document.client_visible })}
           >
-            {document.client_visible ? <EyeOff aria-hidden="true" className="h-4 w-4" /> : <Eye aria-hidden="true" className="h-4 w-4" />}
+            {document.client_visible
+              ? <><EyeOff aria-hidden="true" className="h-4 w-4" />Hide from client</>
+              : <><Eye aria-hidden="true" className="h-4 w-4" />Show to client</>}
           </button>
-          <button type="button" className={iconButton} disabled={busy} aria-label={`Delete ${document.filename}`} onClick={() => onDelete(document)}>
-            <Trash2 aria-hidden="true" className="h-4 w-4" />
+          <button type="button" className={cn(wordButton, 'text-danger-700 hover:bg-danger-50 hover:text-danger-800')} disabled={busy} aria-label={`Delete ${document.filename}`} onClick={() => onDelete(document)}>
+            <Trash2 aria-hidden="true" className="h-4 w-4" />Delete
           </button>
         </div>
       </div>

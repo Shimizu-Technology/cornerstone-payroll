@@ -350,15 +350,15 @@ describe('one return', () => {
     expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
     expect(window.document.querySelector('input[type=file]')).toBeNull();
     expect(screen.queryByRole('link', { name: /Share with someone/ })).toBeNull();
-    expect(screen.getByRole('link', { name: /Permissions/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /^Sharing ?Who/ })).toBeTruthy();
   });
 
-  it('leads to the other returns, sharing, permissions and settings', async () => {
+  it('leads to the other returns, sharing and settings', async () => {
     await openReturn(quietReturn({ other_returns_count: 2 }));
     const to = (name: RegExp) => screen.getByRole('link', { name }).getAttribute('href');
     expect(to(/Your other returns/)).toBe('/returns?all=1&profile=11');
     expect(to(/Share with someone/)).toBe('/consents/sign/portal_third_party_access?profile=11');
-    expect(to(/Permissions/)).toBe('/consents?profile=11');
+    expect(to(/^Sharing ?Who/)).toBe('/consents?profile=11');
     expect(within(screen.getByRole('list', { name: 'More' })).getByRole('link', { name: /Settings/ }).getAttribute('href')).toBe('/settings?profile=11');
   });
 });
@@ -650,7 +650,7 @@ describe('sending a paper', () => {
     const form = sendForm('Send W-2');
     await choose(form, pdf());
     await userEvent.click(within(form).getByRole('button', { name: 'Send it' }));
-    const elsewhere = screen.getByRole('link', { name: /Permissions/ });
+    const elsewhere = screen.getByRole('link', { name: /^Sharing ?Who/ });
     elsewhere.focus();
     const received = asked({ status: 'received', document_id: 530 });
     mocks.portal.getReturn.mockResolvedValue(askedReturn([received]));
@@ -871,7 +871,12 @@ describe('consents and account links', () => {
     mocks.portal.signConsent.mockResolvedValue({ id: 32 });
     mocks.portal.consent.mockResolvedValue({ id: 32, purpose_key: 'portal_third_party_access', status: 'active' });
     renderPortal('/consents?profile=11');
-    await userEvent.click(await screen.findByRole('link', { name: /Read and decide/ }));
+    // Who can see the taxes now comes first, with the way to let someone else in.
+    const now = await screen.findByRole('region', { name: 'Who can see your taxes' });
+    expect(screen.getAllByRole('heading', { level: 2 })[0]).toBe(within(now).getByRole('heading'));
+    await userEvent.click(within(now).getByRole('link', { name: 'Share with someone' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Share with someone' })).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'What happens' })).getAllByRole('listitem').length).toBeGreaterThan(1);
 
     const text = await screen.findByTestId('consent-text');
     expect(text.textContent).toBe(consentForm.preview_text);
@@ -885,10 +890,13 @@ describe('consents and account links', () => {
     expect(screen.getByText('Type your full name to sign.')).toBeTruthy();
     expect(screen.getByText('Tick the box to show you agree, or choose Don’t sign.')).toBeTruthy();
     expect(mocks.portal.signConsent).not.toHaveBeenCalled();
+    // The first thing that needs fixing has the cursor, and the signature stays after the form's own words.
+    expect(document.activeElement).toBe(screen.getByLabelText('Their full name'));
+    expect(text.compareDocumentPosition(screen.getByLabelText('Type your full name to sign'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
     expect(screen.getByText('Enter their email, for example name@example.com.')).toBeTruthy();
     expect(screen.getByText('Choose how they’re related to you.')).toBeTruthy();
-    await userEvent.type(screen.getByLabelText('Name of the person who gets access'), 'Sample Helper');
+    await userEvent.type(screen.getByLabelText('Their full name'), 'Sample Helper');
     await userEvent.type(screen.getByLabelText('Their email'), 'sample.helper@example.test');
     await userEvent.selectOptions(screen.getByLabelText('How are they related to you?'), 'Son or daughter');
     await userEvent.type(screen.getByLabelText('Type your full name to sign'), 'Sample Taxpayer');
@@ -902,18 +910,68 @@ describe('consents and account links', () => {
     expect(await screen.findByText(/Sample Tax Firm will invite the person you named/)).toBeTruthy();
   });
 
-  it('says who the firm still has to invite, under who can see the profile', async () => {
+  it('lists only who can see the taxes now, and puts everybody else under their own heading', async () => {
     const access = await mocks.portal.accountLinks();
+    const other = { ...access.links[1], can_revoke: true };
     const asked = { email: 'sample.son@example.test', relationship: 'child', consent_id: 32, requested_at: '2026-12-04T00:00:00Z' };
-    mocks.portal.accountLinks.mockResolvedValue({ ...access, share_requests: [
-      { ...asked, id: 1, person_name: 'Sample Son', status: 'waiting' }, { ...asked, id: 2, person_name: 'Sample Neighbor', status: 'dismissed' },
-      { ...asked, id: 3, person_name: 'Already Invited', status: 'invited' },
-    ] });
+    mocks.portal.accountLinks.mockResolvedValue({
+      can_manage_links: true,
+      links: [
+        // The taxpayer's own link can have no basis written down.
+        { ...access.links[0], access: 'now', authorization_basis: null }, { ...other, access: 'now', email: 'now@example.test' },
+        { ...other, id: 15, access: 'waiting', status: 'invited', email: 'waiting@example.test', accepted_at: null, invite_expires_at: '2026-12-20T00:00:00Z' },
+        { ...other, id: 16, access: 'expired', status: 'invited', email: 'expired@example.test', accepted_at: null, invite_expires_at: '2026-12-02T00:00:00Z' },
+        // Still marked active, but the consent it rested on ended.
+        { ...other, id: 17, access: 'ended', authorization_basis: 'sec_7216_disclosure_consent', email: 'consent.ended@example.test' },
+        { ...other, id: 18, access: 'ended', status: 'revoked', email: 'stopped@example.test', revoked_at: '2026-12-05T00:00:00Z', can_revoke: false },
+      ],
+      share_requests: [
+        { ...asked, id: 1, person_name: 'Sample Son', status: 'waiting' }, { ...asked, id: 2, person_name: 'Sample Neighbor', status: 'dismissed' },
+        { ...asked, id: 3, person_name: 'Already Invited', status: 'invited' },
+      ],
+    });
     renderPortal('/consents?profile=11');
-    const waiting = (await screen.findByText('Waiting for Sample Tax Firm to invite Sample Son')).closest('li') as HTMLElement;
-    expect(within(waiting).getByText('They can’t see anything yet.')).toBeTruthy();
-    expect(screen.getByText('Sample Tax Firm didn’t invite Sample Neighbor')).toBeTruthy();
+    const under = (name: string) => within(screen.getByRole('region', { name })).getAllByRole('listitem').map((item) => item.textContent);
+    await screen.findByRole('region', { name: 'Who can see your taxes' });
+    expect(under('Who can see your taxes')).toEqual([expect.stringMatching(/^Yous\*\*\*r@example.test/), expect.stringContaining('now@example.test')]);
+    expect(under('Waiting. They can’t see anything yet')).toEqual([expect.stringContaining('Waiting for Sample Tax Firm to invite them'), expect.stringContaining('waiting@example.test')]);
+    expect(under('Invitations that ran out')).toEqual([expect.stringContaining('expired@example.test')]);
+    expect(under('Not invited')).toEqual([expect.stringContaining('Sample Neighbor')]);
+    expect(under('Access that ended')).toEqual([expect.stringContaining('consent.ended@example.test'), expect.stringContaining('stopped@example.test')]);
     expect(screen.queryByText(/Already Invited/)).toBeNull();
+    expect(document.body.textContent).not.toContain('undefined');
+    expect(screen.getByRole('heading', { name: 'What you’ve signed' })).toBeTruthy();
+  });
+
+  it.each([['a spouse', 'spouse', 'joint_return_spouse'], ['a view-only person', 'parent', 'form_8821']] as const)('tells %s the list shows only them, and who signed', async (_, relationship, authorization_basis) => {
+    const mine = { ...viewOnlyLink, relationship, authorization_basis };
+    const { consents } = await mocks.portal.consents();
+    mocks.portal.context.mockResolvedValue(context(mine, [mine]));
+    mocks.portal.consents.mockResolvedValue({
+      consents: [{ ...consents[0], signed_by_you: false }, { ...consents[0], id: 32, signer_name: 'Sample Partner', signed_by_you: relationship === 'spouse' }], consent_forms: [],
+    });
+    mocks.portal.accountLinks.mockResolvedValue({ can_manage_links: false, links: [
+      { id: 13, relationship, authorization_basis, status: 'active', access: 'now', email: 'p***t@example.test', current: true, invited_at: '2026-12-01T00:00:00Z', invite_expires_at: null, accepted_at: '2026-12-01T00:00:00Z', revoked_at: null, can_revoke: false },
+    ] });
+    renderPortal('/consents?profile=13');
+    const own = await screen.findByRole('region', { name: 'Your own access' });
+    expect(within(own).getByText(/This shows only you\. Other people may see these taxes too/)).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: /Who can see/ })).toBeNull();
+    expect(screen.queryByText(/you’ve signed/i)).toBeNull();
+    const signed = within(screen.getByRole('region', { name: 'What was signed for these taxes' })).getAllByRole('listitem').map((item) => item.textContent);
+    expect(signed).toEqual([expect.stringContaining('Signed by Sample Taxpayer'), expect.stringContaining(relationship === 'spouse' ? 'Signed by you' : 'Signed by Sample Partner')]);
+  });
+
+  it('says beside the form that the signed copy names the year and the person, and leaves the form’s own words alone', async () => {
+    mocks.portal.consents.mockResolvedValue({ consents: [], consent_forms: [{ ...consentForm, scope: 'client_or_year' }] });
+    renderPortal('/consents/sign/portal_third_party_access?profile=11');
+    const text = await screen.findByTestId('consent-text');
+    expect(screen.getByText(/Your signed copy will name the person from step 1\./)).toBeTruthy();
+    await userEvent.type(screen.getByLabelText('Their full name'), 'Sample Helper');
+    await userEvent.click(screen.getByRole('radio', { name: 'One tax year' }));
+    await userEvent.type(screen.getByLabelText('Tax year'), '2026');
+    expect(screen.getByText(/Your signed copy will name Sample Helper and tax year 2026 only\./)).toBeTruthy();
+    expect(text.textContent).toBe(consentForm.preview_text);
   });
 
   it('ends a non-self link’s access after confirming, and never offers it on the taxpayer’s own link', async () => {
@@ -922,7 +980,7 @@ describe('consents and account links', () => {
       invited_at: '2026-12-01T00:00:00Z', invite_expires_at: null, accepted_at: '2026-12-02T00:00:00Z', revoked_at: '2026-12-05T00:00:00Z', can_revoke: false,
     });
     renderPortal('/consents?profile=11');
-    const own = (await screen.findByText('You (you)')).closest('li') as HTMLElement;
+    const own = (await screen.findByText('You')).closest('li') as HTMLElement;
     // Even if the server said so, the taxpayer's own link never offers to end itself.
     expect(within(own).queryByRole('button', { name: 'End access' })).toBeNull();
     const spouse = screen.getByText('Spouse').closest('li') as HTMLElement;
@@ -941,7 +999,8 @@ describe('consents and account links', () => {
     ] });
     renderPortal('/consents?profile=13');
     expect(await screen.findByText(/Your access is view and download only. Only the taxpayer can sign/)).toBeTruthy();
-    await screen.findByText('Parent (you)');
+    await screen.findByText('You');
+    expect(screen.queryByRole('link', { name: 'Share with someone' })).toBeNull();
     expect(screen.queryByRole('link', { name: /Read and decide/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'End access' })).toBeNull();
   });
@@ -957,11 +1016,11 @@ describe('consents and account links', () => {
     mocks.portal.revokeConsent.mockResolvedValue({ consent: { status: 'revoked', revoked_at: '2026-12-06T00:00:00Z', can_revoke: false }, revoked_link_ids: [] });
     renderPortal('/consents/31?profile=11');
     expect((await screen.findByTestId('consent-text')).textContent).toBe('The signed consent text.');
-    await userEvent.click(screen.getByRole('button', { name: 'Revoke consent' }));
-    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke consent' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Take it back' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Take it back' }));
     await waitFor(() => expect(mocks.portal.revokeConsent).toHaveBeenCalledWith(11, 31, undefined));
-    expect(await screen.findByText('Revoked. Your tax preparer can no longer rely on it.')).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke consent' })).toBeNull());
+    expect(await screen.findByText('Done. Your tax preparer can no longer rely on it.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Take it back' })).toBeNull());
   });
 });
 

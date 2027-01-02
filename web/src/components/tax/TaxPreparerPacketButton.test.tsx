@@ -15,7 +15,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const button = () => screen.getByRole<HTMLButtonElement>('button', { name: /download preparer packet/i });
+const button = () => screen.getByRole<HTMLButtonElement>('button', { name: /download all papers/i });
 
 describe('TaxPreparerPacketButton', () => {
   it('is disabled with the reason shown when the return has no documents', () => {
@@ -49,7 +49,7 @@ describe('TaxPreparerPacketButton', () => {
 
     mocks.download.mockRejectedValueOnce(new ApiError('Server error', 500));
     await userEvent.click(button());
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The packet couldn’t be made'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The papers couldn’t be put together'));
   });
 
   it('shows the server’s message when another packet is being made or a document was removed mid-build', async () => {
@@ -78,7 +78,7 @@ describe('TaxPreparerPacketButton', () => {
     render(<TaxPreparerPacketButton returnId={71} />);
 
     expect(button().disabled).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'About the preparer packet' }));
+    await userEvent.click(screen.getByRole('button', { name: 'About downloading all papers' }));
     expect(screen.getByRole('tooltip').textContent).toContain('scan import');
   });
 });

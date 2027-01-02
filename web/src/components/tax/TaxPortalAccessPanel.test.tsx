@@ -67,7 +67,10 @@ describe('Staff Portal Access', () => {
     renderPanel();
     const spouse = (await screen.findByText('sample.spouse@example.test')).closest('li') as HTMLElement;
     expect(within(spouse).getByText('Invited')).toBeTruthy();
-    expect(within(spouse).getByText('Allowed as: Tax information authorization (Form 8821)')).toBeTruthy();
+    expect(within(spouse).getByText('Why they’re allowed: Tax information authorization (Form 8821)')).toBeTruthy();
+    // The taxpayer's own row has their name.
+    const own = screen.getByText('Sample Taxpayer').closest('li') as HTMLElement;
+    expect(within(own).getByText('The taxpayer')).toBeTruthy();
     expect(within(spouse).getByRole('button', { name: 'Cancel invitation' })).toBeTruthy();
     const parent = screen.getByText('Parent').closest('li') as HTMLElement;
     expect(within(parent).getByText('Access ended')).toBeTruthy();
@@ -177,9 +180,9 @@ describe('Staff Portal Access', () => {
     expect(within(dialog).queryByLabelText('Their email')).toBeNull();
     expect(within(dialog).getByText('tomas@example.test')).toBeTruthy();
     // Dismissing the request would not free the address, so it isn't offered as the way.
-    expect(within(dialog).getByText(/To invite a different one, revoke their consent under Client consents/)).toBeTruthy();
+    expect(within(dialog).getByText(/To invite a different one, take back their consent under Consents/)).toBeTruthy();
 
-    const refusal = 'Sample asked you to invite tomas@example.test. To invite a different address, revoke this consent under Client consents, then ask them to sign the form again in their portal with the new address.';
+    const refusal = 'Sample asked you to invite tomas@example.test. To invite a different address, revoke this consent under Consents, then ask them to sign the form again in their portal with the new address.';
     mocks.access.invite.mockRejectedValue(new ApiError(refusal, 422, undefined, { code: 'share_request_email_mismatch' }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
     await waitFor(() => expect(mocks.access.invite).toHaveBeenCalledWith(5, expect.objectContaining({ invited_email: 'tomas@example.test', tax_return_consent_id: 44 })));

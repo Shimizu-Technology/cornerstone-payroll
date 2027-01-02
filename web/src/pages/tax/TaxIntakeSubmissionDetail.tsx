@@ -88,6 +88,9 @@ function SubmissionDetail({ submissionId }: { submissionId: string }): ReactElem
   const comparedClient = comparedId && client?.id === comparedId ? client : undefined;
   const clientLoading = Boolean(comparedId) && !comparedClient && !clientError;
 
+  // With nobody chosen, the only thing wrong is that box, so it says so itself.
+  const needsTarget = confirming === 'merge' && !target;
+
   const open = (outcome: IntakeReviewOutcome): void => {
     setActionError(undefined);
     setReplaceBank(false);
@@ -251,7 +254,7 @@ function SubmissionDetail({ submissionId }: { submissionId: string }): ReactElem
         confirmLabel={confirming === 'approve_new' ? 'Add as new client' : confirming === 'keep_separate' ? 'Keep separate' : confirming === 'merge' ? 'Merge' : 'Reject form'}
         danger={confirming === 'reject'}
         busy={busy}
-        error={actionError}
+        error={needsTarget ? undefined : actionError}
         onCancel={() => { if (!busy) setConfirming(null); }}
         onConfirm={() => { void review(); }}
       >
@@ -262,7 +265,8 @@ function SubmissionDetail({ submissionId }: { submissionId: string }): ReactElem
                 label="Client to merge into"
                 value={target?.id ?? null}
                 name={target?.name ?? ''}
-                onPick={(picked) => setTarget(picked ? { id: picked.id, name: picked.display_name } : null)}
+                onPick={(picked) => { setTarget(picked ? { id: picked.id, name: picked.display_name } : null); setActionError(undefined); }}
+                error={needsTarget ? actionError : undefined}
                 emptyHint="No active individual client matches. Add this person as a new client instead."
                 clientType="individual"
                 eligible={isMergeTarget}

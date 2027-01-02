@@ -19,7 +19,7 @@ import {
 const NAV = [
   // The whole list, even when /returns alone would open the one return still open.
   { href: PORTAL_RETURNS_PATH, label: 'Returns', icon: FileText, extra: ALL_RETURNS },
-  { href: PORTAL_CONSENTS_PATH, label: 'Consents & sharing', icon: FileSignature, extra: {} },
+  { href: PORTAL_CONSENTS_PATH, label: 'Sharing', icon: FileSignature, extra: {} },
   { href: PORTAL_SETTINGS_PATH, label: 'Settings', icon: Settings, extra: {} },
 ] as const;
 

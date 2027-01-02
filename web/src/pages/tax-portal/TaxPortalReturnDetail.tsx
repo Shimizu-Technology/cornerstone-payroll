@@ -161,6 +161,9 @@ export function TaxPortalReturnDetail(): ReactElement {
     <PortalUploadForm {...uploads()} requests={needed} startLabel={onTop ? 'Send a paper' : 'Send another paper'} primary={onTop} onHoldChange={setHolding} />
   );
 
+  // Said once, beside the first place to send from. The client can't take a file back; the office can.
+  const wrongPaper = canSend && <p className="px-1 text-base leading-7 text-neutral-700">Sent the wrong one? Send the right one too, then call us and we’ll take the wrong one out.</p>;
+
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       {(taxReturn.other_returns_count ?? 0) > 0 && others('Your other returns')}
@@ -180,6 +183,8 @@ export function TaxPortalReturnDetail(): ReactElement {
       <PortalDocumentRequests requests={requests} canSend={canSend} sending={sending?.request} uploads={uploads} />
       {onTop && anyPaper && <div className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">{anyPaper}</div>}
 
+      {(onTop || needed.length > 0) && wrongPaper}
+
       {taxReturn.steps && <PortalSteps steps={taxReturn.steps} />}
 
       {taxReturn.bill && <PortalBill bill={taxReturn.bill} firmName={firmName} feeFor={taxReturn.fee_for} />}
@@ -195,12 +200,13 @@ export function TaxPortalReturnDetail(): ReactElement {
         onDocumentsChanged={refreshReturn}
       >
         {!onTop && anyPaper}
+        {!onTop && needed.length === 0 && wrongPaper}
         <PortalNews news={news?.onTop ? undefined : news} next={newsNext} />
       </PortalDocuments>
 
       <ul aria-label="More" className="divide-y divide-neutral-200 overflow-hidden rounded-2xl border border-neutral-200 bg-white">
         {!viewOnly && <MoreLink to={portalPath(PORTAL_SHARE_PATH, link.id)} label="Share with someone" detail="Like your husband or wife" />}
-        <MoreLink to={portalPath(PORTAL_CONSENTS_PATH, link.id)} label="Permissions" detail="What you’ve agreed to, and who can see your taxes" />
+        <MoreLink to={portalPath(PORTAL_CONSENTS_PATH, link.id)} label="Sharing" detail="Who can see your taxes, and what you’ve signed" />
         <MoreLink to={portalPath(PORTAL_SETTINGS_PATH, link.id)} label="Settings" detail="Choose which emails you get" />
       </ul>
     </div>

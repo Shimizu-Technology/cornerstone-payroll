@@ -55,7 +55,7 @@ describe('Tax client list', () => {
     expect((screen.getByRole('searchbox', { name: 'Search clients' }) as HTMLInputElement).value).toBe('sample');
     expect(screen.getByRole('button', { name: 'Archived' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByLabelText('1 active')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Filters/ }));
     expect((screen.getByLabelText('Client type') as HTMLSelectElement).value).toBe('business');
     expect(sessionStorage.getItem(clientListReturnKey(context))).toBe('?q=sample&type=business&status=archived&page=2');
     expect(clientListReturnPath(context)).toBe('/tax/clients?q=sample&type=business&status=archived&page=2');
@@ -67,7 +67,7 @@ describe('Tax client list', () => {
     try {
       renderList('/tax/clients?page=3');
       await screen.findAllByText('Sample Taxpayer');
-      await user.click(screen.getByRole('button', { name: /More filters/ }));
+      await user.click(screen.getByRole('button', { name: /^Filters/ }));
       await user.selectOptions(screen.getByLabelText('Client type'), 'individual');
       await waitFor(() => {
         expect(screen.getByTestId('where').textContent).toBe('/tax/clients?type=individual');
@@ -111,7 +111,7 @@ describe('Tax client list', () => {
       page: 1, perPage: 50, total: 2,
     });
     renderList();
-    expect(screen.getByPlaceholderText('Search by name, business, email or phone')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Name, business, email or phone')).toBeTruthy();
     const table = await screen.findByRole('table', { name: 'Tax clients' });
     expect(within(table).getByRole('columnheader', { name: 'Latest return' })).toBeTruthy();
     expect(await within(table).findByText('In Review')).toBeTruthy();
@@ -166,7 +166,7 @@ describe('Adding a tax client', () => {
     mocks.createClient.mockReturnValue(new Promise((done) => { resolve = done; }));
     renderList('/tax/clients?new=1');
     const dialog = await screen.findByRole('dialog', { name: 'Add a tax client' });
-    expect(within(dialog).getByText(/doesn’t keep Social Security numbers. Enter the number in your tax software/)).toBeTruthy();
+    expect(within(dialog).getByText(/Don’t type Social Security numbers here/)).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add client' }));
     expect(within(dialog).getByText('Enter a first name.')).toBeTruthy();
     expect(mocks.createClient).not.toHaveBeenCalled();

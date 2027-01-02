@@ -49,7 +49,7 @@ function oneOf<T extends string>(value: string | null, allowed: readonly T[]): T
 const RETURN_TYPES = Object.keys(RETURN_TYPE_LABELS).filter((type) => type !== 'notice');
 const JURISDICTIONS = Object.keys(JURISDICTION_LABELS);
 const PAYMENT_STATUSES = Object.keys(PAYMENT_STATUS_LABELS) as TaxPaymentStatus[];
-const DUE_FILTERS = ['late', 'week', 'three_weeks'] as const;
+const DUE_FILTERS = ['late', 'week', 'three_weeks', 'month'] as const;
 const STATE_FILTERS = ['open', 'finished', 'all'] as const;
 type StateFilter = typeof STATE_FILTERS[number];
 const VIEWS = ['list', 'board'] as const;
@@ -75,7 +75,7 @@ interface WorkChip {
 }
 const WORK_CHIPS: WorkChip[] = [
   { label: 'Late', param: 'due', value: 'late', count: 'late', danger: true, empty: 'Nothing is late' },
-  { label: 'Due in 3 weeks', param: 'due', value: 'three_weeks', count: 'due_three_weeks', empty: 'Nothing is due in the next 3 weeks' },
+  { label: 'Due in 30 days', param: 'due', value: 'month', count: 'due_thirty_days', empty: 'Nothing is due in the next 30 days' },
   { label: 'Mine', param: 'assigned', value: 'me', count: 'mine', empty: 'Nothing is assigned to you' },
   { label: 'To review', param: 'review', value: 'me', count: 'to_review', empty: 'Nothing is waiting for your review' },
   { label: 'Nobody has it', param: 'assigned', value: 'none', count: 'nobody', empty: 'Every open return has someone working on it' },
@@ -944,7 +944,7 @@ function TaxReturnsList(): ReactElement {
           </Button>
         </fieldset>
         <Button type="button" onClick={() => setParam({ new: 'return' }, false)}>
-          <Plus aria-hidden="true" className="h-4 w-4 sm:mr-1.5" /><span className="max-sm:sr-only">New return</span>
+          <Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />New<span className="max-sm:sr-only">&nbsp;return</span>
         </Button>
       </div>
 
@@ -1031,6 +1031,7 @@ function TaxReturnsList(): ReactElement {
             );
           })}
           {dueFilter === 'week' && <RemovableChip label="Due in 7 days" onRemove={() => setParam({ due: null, page: null })} />}
+          {dueFilter === 'three_weeks' && <RemovableChip label="Due in 3 weeks" onRemove={() => setParam({ due: null, page: null })} />}
           {!board && quickStage && <RemovableChip label={quickStage === 'in_review' ? 'In review' : 'Ready for pickup'} onRemove={() => setParam({ quick: null, page: null })} />}
           {!board && rawState === 'finished' && <RemovableChip label="Finished" onRemove={() => setParam({ state: null, page: null })} />}
           {filtered && (

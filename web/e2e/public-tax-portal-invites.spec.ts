@@ -125,6 +125,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Invite expired Nov 30').filter({ visible: true })).toBeVisible();
       await snap(page, '1-clients-portal-status', viewport.width);
 
+      // On a phone the tick boxes wait until somebody picks several.
+      if (viewport.width === 390) await page.getByRole('button', { name: 'Pick several' }).click();
       await page.getByRole('checkbox', { name: 'Pick Aguon, Sample' }).filter({ visible: true }).check();
       await page.getByRole('checkbox', { name: 'Pick Cruz, Demo' }).filter({ visible: true }).check();
       await page.getByRole('checkbox', { name: 'Pick Duenas, Test' }).filter({ visible: true }).check();
@@ -158,7 +160,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Duenas, Test').filter({ visible: true })).toBeVisible();
       await expect(page.getByText('Aguon, Sample')).toHaveCount(0);
       expect(state.clientQueries.some((search) => search.includes('portal_status=expired'))).toBe(true);
-      await page.getByRole('button', { name: /More filters/ }).click();
+      await page.getByRole('button', { name: /^Filters/ }).click();
       await snap(page, '6-portal-filter', viewport.width);
     });
   });

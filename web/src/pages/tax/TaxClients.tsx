@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Building2, ChevronLeft, ChevronRight, FileSpreadsheet, MailPlus, Plus, Search, UserRound, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { ActionMenu } from '@/components/ui/action-menu';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -83,6 +84,8 @@ export function TaxClients(): ReactElement {
   // Portal invites (Tax admins): the clients ticked, the invite dialog, and
   // the group just started.
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // On a phone the tick boxes wait until somebody asks to pick people.
+  const [picking, setPicking] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [startedInvites, setStartedInvites] = useState<PortalInviteBatch | null>(null);
 
@@ -166,23 +169,19 @@ export function TaxClients(): ReactElement {
 
   return (
     <div className="mx-auto max-w-7xl space-y-5">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Tax clients</h1>
-          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">Individuals and businesses your practice prepares returns for. All dates and times are Guam time.</p>
+          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">The people and businesses you prepare returns for.</p>
         </div>
-        <div className="flex flex-col-reverse gap-2 sm:flex-row">
+        <div className="flex shrink-0 gap-2">
+          <Button type="button" className="flex-1 sm:order-last sm:flex-none" onClick={() => setParam({ new: '1' }, false)}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add client</Button>
           {isAdmin && (
-            <Button type="button" variant="outline" onClick={() => setInviting(true)}>
-              <MailPlus aria-hidden="true" className="mr-2 h-4 w-4" />Invite to portal
-            </Button>
+            <ActionMenu size="md" menuLabel="More for clients" items={[
+              { key: 'invite', label: 'Invite to portal', icon: <MailPlus className="h-4 w-4" />, onSelect: () => setInviting(true) },
+              { key: 'import', label: 'Import from a spreadsheet', icon: <FileSpreadsheet className="h-4 w-4" />, to: '/tax/import' },
+            ]} />
           )}
-          {isAdmin && (
-            <Link to="/tax/import" className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10">
-              <FileSpreadsheet aria-hidden="true" className="mr-2 h-4 w-4" />Import from a spreadsheet
-            </Link>
-          )}
-          <Button type="button" onClick={() => setParam({ new: '1' }, false)}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add client</Button>
         </div>
       </div>
 
@@ -192,7 +191,7 @@ export function TaxClients(): ReactElement {
           <Input
             aria-label="Search clients"
             type="search"
-            placeholder="Search by name, business, email or phone"
+            placeholder="Name, business, email or phone"
             className="pl-10"
             value={searchText}
             onChange={(event) => setSearchText(event.target.value)}
@@ -201,6 +200,7 @@ export function TaxClients(): ReactElement {
         <SearchNote show={taxNumber} />
         <FilterChipRow
           ariaLabel="Which clients"
+          moreFiltersLabel="Filters"
           activeMoreCount={(type === 'all' ? 0 : 1) + (portalStatus ? 1 : 0)}
           moreFilters={(
             <>
@@ -287,13 +287,21 @@ export function TaxClients(): ReactElement {
         </div>
       ) : result ? (
         <div className={loading ? 'opacity-60 transition-opacity motion-reduce:transition-none' : undefined} aria-busy={loading || undefined}>
+          {isAdmin && pageIds.length > 0 && (
+            <div className="mb-1 flex justify-end sm:hidden">
+              <button type="button" aria-pressed={picking} onClick={() => { if (picking) setSelected(new Set()); setPicking(!picking); }}
+                className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                {picking ? 'Stop picking' : 'Pick several'}
+              </button>
+            </div>
+          )}
           <ul className="space-y-2 sm:hidden" aria-label="Tax clients">
             {result.items.map((client) => {
               const latest = client.latest_return;
               const late = Boolean(latest?.late);
               return (
                 <li key={client.id} className="flex items-stretch gap-2">
-                  {isAdmin && !client.internal && (
+                  {isAdmin && picking && !client.internal && (
                     <label className="flex w-11 shrink-0 items-center justify-center rounded-2xl border border-neutral-200 bg-white">
                       <input type="checkbox" className="h-5 w-5" checked={selected.has(client.id)} onChange={() => toggleSelected(client.id)}
                         aria-label={`Pick ${client.display_name}`} />
@@ -328,7 +336,7 @@ export function TaxClients(): ReactElement {
             })}
           </ul>
           <div className="hidden overflow-hidden rounded-2xl border border-neutral-200 bg-white sm:block">
-            <Table stickyHeader containerClassName="max-h-[calc(100dvh-20rem)]" aria-label="Tax clients">
+            <Table stickyHeader aria-label="Tax clients">
               <TableHeader>
                 <TableRow>
                   <TableHead stickyLeft className="z-30 min-w-56 bg-neutral-50">

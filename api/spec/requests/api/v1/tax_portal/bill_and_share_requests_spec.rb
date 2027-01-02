@@ -283,7 +283,7 @@ RSpec.describe "Tax Client Portal bill and share requests", type: :request do
       invite!(request, email: "someone.else@example.test")
       expect(response).to have_http_status(:unprocessable_content), response.body
       expect(response.parsed_body).to eq("code" => "share_request_email_mismatch", "error" => "Rosa asked you to invite " \
-        "tomas@example.test. To invite a different address, revoke this consent under Client consents, then ask them to sign " \
+        "tomas@example.test. To invite a different address, revoke this consent under Consents, then ask them to sign " \
         "the form again in their portal with the new address.")
       expect(staff_requests.fetch("share_requests").pluck("id")).to eq([ request.fetch("id") ])
       expect(as_tax_staff(org) { TaxClientAccountLink.invited.count }).to eq(0)
