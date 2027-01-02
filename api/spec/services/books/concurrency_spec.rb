@@ -231,5 +231,7 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
     result = Timeout.timeout(20) { exporting.value }
     expect(result).to be_a(Books::Exports::PayrollChanged)
     expect(result.message).to include("Jan 8, 2026 payday")
+    expect(BooksExportBatchEntry.where(company: @company).sole.import_status).to eq("not_sent")
+    expect(Books::Exports.summary_for(@company, [ copy.id ]).fetch(copy.id)).to include(export_status: "not_exported", export_count: 0)
   end
 end

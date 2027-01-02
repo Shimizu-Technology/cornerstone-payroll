@@ -511,14 +511,14 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_03_090000) do
     t.datetime "import_status_updated_at"
     t.datetime "created_at", null: false
     t.index ["company_id", "signed_entry_id", "id"], name: "idx_books_export_batch_entries_history"
-    t.index ["company_id", "signed_entry_id"], name: "idx_books_export_batch_entries_first_new", unique: true, where: "(re_export = false)"
+    t.index ["company_id", "signed_entry_id"], name: "idx_books_export_batch_entries_first_new", unique: true, where: "((re_export = false) AND ((import_status)::text <> 'not_sent'::text))"
     t.index ["export_batch_id", "company_id"], name: "idx_books_export_batch_entries_batch_tenant"
     t.index ["export_batch_id", "signed_entry_id"], name: "idx_books_export_batch_entries_batch_entry", unique: true
     t.index ["import_status_updated_by_user_id"], name: "idx_books_export_batch_entries_updated_by", where: "(import_status_updated_by_user_id IS NOT NULL)"
     t.check_constraint "(import_status::text = 'downloaded'::text) = (import_status_updated_at IS NULL)", name: "books_export_batch_entries_status_time_check"
     t.check_constraint "(import_status_updated_at IS NULL) = (import_status_updated_by_user_id IS NULL)", name: "books_export_batch_entries_status_actor_check"
     t.check_constraint "debit_cents = credit_cents AND debit_cents > 0", name: "books_export_batch_entries_balance_check"
-    t.check_constraint "import_status::text = ANY (ARRAY['downloaded'::character varying, 'imported'::character varying, 'refused'::character varying]::text[])", name: "books_export_batch_entries_status_check"
+    t.check_constraint "import_status::text = ANY (ARRAY['downloaded'::character varying, 'imported'::character varying, 'refused'::character varying, 'not_sent'::character varying]::text[])", name: "books_export_batch_entries_status_check"
     t.check_constraint "journal_number::text ~ '^[A-Z]{2,3}-[0-9]{4,7}$'::text", name: "books_export_batch_entries_journal_check"
     t.check_constraint "part_index >= 1 AND row_count >= 2", name: "books_export_batch_entries_counts_check"
   end

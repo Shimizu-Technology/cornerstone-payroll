@@ -8,14 +8,15 @@ require_relative "support/books_export_guards"
 # Four directly company-protected tables under the standard company RLS policy:
 # - books_export_settings: remembers the client's chosen QuickBooks edition.
 # - books_journal_numbers: assigns one stable, short, unique per-client journal
-#   number (e.g. PR-0001) to each signed entry, kept forever so QuickBooks spots
-#   a repeat if the entry is ever exported again.
+#   number (e.g. PR-0001) to each signed entry, kept forever so QuickBooks Online
+#   can warn on a duplicate journal number (when enabled) and staff can match
+#   exported files back to Cornerstone.
 # - books_export_batches: records every download (who, when, edition, totals,
 #   and SHA-256 fingerprint of the file and each part).
 # - books_export_batch_entries: records which signed entries went into each
-#   download, enforces at most one initial (re_export = false) download per
-#   signed entry, and tracks per-entry import outcomes (downloaded, imported,
-#   refused) so partial failures can be retried with only the missing entries.
+#   download, enforces at most one initial (re_export = false) sent download per
+#   signed entry, and tracks per-entry outcomes (downloaded, imported, refused,
+#   not_sent) so partial failures can be retried with only the missing entries.
 class CreateBooksExports < ActiveRecord::Migration[8.1]
   TABLES = %i[
     books_export_settings
@@ -24,7 +25,7 @@ class CreateBooksExports < ActiveRecord::Migration[8.1]
     books_export_batch_entries
   ].freeze
   EDITIONS = %w[quickbooks_online quickbooks_desktop].freeze
-  IMPORT_STATUSES = %w[downloaded imported refused].freeze
+  IMPORT_STATUSES = %w[downloaded imported refused not_sent].freeze
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -102,9 +103,10 @@ class CreateBooksExports < ActiveRecord::Migration[8.1]
       t.datetime :created_at, null: false
 
       t.index %i[export_batch_id signed_entry_id], unique: true, name: "idx_books_export_batch_entries_batch_entry"
-      # At most one non-re-export download per signed entry, so two people
-      # downloading at once can never both take the same entry as new.
-      t.index %i[company_id signed_entry_id], unique: true, where: "re_export = false", name: "idx_books_export_batch_entries_first_new"
+      # At most one non-re-export sent download per signed entry, so two people
+      # downloading at once can never both take the same entry as new while an
+      # aborted (not_sent) batch does not block the real first download.
+      t.index %i[company_id signed_entry_id], unique: true, where: "re_export = false AND import_status <> 'not_sent'", name: "idx_books_export_batch_entries_first_new"
       t.index %i[company_id signed_entry_id id], name: "idx_books_export_batch_entries_history"
       t.index %i[export_batch_id company_id], name: "idx_books_export_batch_entries_batch_tenant"
       t.index :import_status_updated_by_user_id, where: "import_status_updated_by_user_id IS NOT NULL",

@@ -13,9 +13,13 @@ module Books
   # - https://quickbooks.intuit.com/learn-support/en-us/help-article/import-export-data-files/improved-iif-import-quickbooks-2019-later/L1K3ZQDX9_US_en_US
   # - https://quickbooks.intuit.com/learn-support/en-us/help-article/accounts-receivable/warning-cannot-use-one-ar-ap-account-transaction/L7xqDWcmE_US_en_US
   #
-  # Account names and person/payee names are never quietly altered to fit ASCII
-  # or length limits — any name that does not fit QuickBooks Desktop's rules is
-  # refused by name. Memos use plain ASCII hyphens.
+  # Account names are never quietly altered to fit ASCII or length limits — any
+  # account name that does not fit QuickBooks Desktop's rules is refused by
+  # name, because Desktop creates a new account when a name does not match.
+  # Person and payee names are only written on A/R and A/P lines using a
+  # deterministic plain ASCII form (up to 41 characters), shown on the export
+  # page before download so nothing is changed quietly. Memos use plain ASCII
+  # hyphens.
   class QuickbooksDesktopIif
     COLUMNS = %w[TRNSTYPE DATE ACCNT NAME AMOUNT DOCNUM MEMO].freeze
     TRNS_HEADER = "!TRNS\t#{COLUMNS.join("\t")}"
@@ -29,65 +33,53 @@ module Books
     OutputFile = QuickbooksOnlineCsv::OutputFile
     Result = QuickbooksOnlineCsv::Result
 
-    def self.write(entries, base_name: nil)
-      new(entries, base_name: base_name).write
+    def self.write(entries, base_name: nil, labels: {})
+      new(entries, base_name: base_name, labels: labels).write
     end
 
     # Pre-download Desktop checks for a single entry, returned as plain-English
     # messages so the export page can warn before a download attempt.
-    def self.blockers_for(entry)
+    def self.blockers_for(entry, label: nil)
       blockers = []
+      prefix = label.present? ? "#{label}: " : ""
 
       ar_ap = ExportReader.ar_ap_accounts(entry)
       if ar_ap.size > 1
-        blockers << "Uses more than one Accounts Receivable or Accounts Payable account (#{ar_ap.join(', ')}). " \
+        blockers << "#{prefix}Uses more than one Accounts Receivable or Accounts Payable account (#{ar_ap.join(', ')}). " \
           "QuickBooks Desktop allows only one A/R or A/P account per journal entry — use a clearing account or " \
-          "change one account in Accounts, then withdraw and sign again."
+          "change one account in Accounts (and use the same new name in QuickBooks), then withdraw and sign again."
       end
 
       entry.lines.each do |line|
-        account_error = account_name_error(line.account_name)
+        account_error = account_name_error(line.account_name, label: label)
         blockers << account_error if account_error
-
-        name_error = entity_name_error(line.name)
-        blockers << name_error if name_error
       end
 
       blockers.uniq
     end
 
-    def self.account_name_error(account_name)
+    def self.account_name_error(account_name, label: nil)
       text = account_name.to_s
-      return "One of the signed lines is missing an account name." if text.strip.empty?
+      prefix = label.present? ? "#{label}: " : ""
+      return "#{prefix}One of the signed lines is missing an account name." if text.strip.empty?
 
       if text.match?(/[[:cntrl:]"]/)
-        return "Account name \"#{text}\" contains quotes, tabs, or line breaks that can't be exported safely. Fix it in Accounts, then withdraw and sign again."
+        return "#{prefix}Account name \"#{text}\" contains quotes, tabs, or line breaks that can't be exported safely. " \
+          "Fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign again."
       end
       if CsvFormulaGuard.formula?(text)
-        return "Account name \"#{text}\" starts with a character that isn't safe in a QuickBooks import file. Fix it in Accounts, then withdraw and sign again."
+        return "#{prefix}Account name \"#{text}\" starts with a character that isn't safe in a QuickBooks import file. " \
+          "Fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign again."
       end
       unless text.ascii_only?
-        return "Account name \"#{text}\" has non-ASCII characters that QuickBooks Desktop IIF can't take safely. Fix it in Accounts, then withdraw and sign again."
+        return "#{prefix}Account name \"#{text}\" has non-ASCII characters that QuickBooks Desktop IIF can't take safely. " \
+          "Fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign again."
       end
 
       segments = text.split(":", -1)
       if segments.any? { |segment| segment.empty? || segment.length > MAX_ACCOUNT_SEGMENT_LENGTH }
-        return "Account name \"#{text}\" exceeds QuickBooks Desktop's #{MAX_ACCOUNT_SEGMENT_LENGTH}-character limit per account level. Fix it in Accounts, then withdraw and sign again."
-      end
-
-      nil
-    end
-
-    def self.entity_name_error(name)
-      return nil if name.nil? || name.empty?
-
-      unless name.ascii_only?
-        return "Name \"#{name}\" has non-ASCII characters that QuickBooks Desktop IIF can't take safely. Update the name before exporting for QuickBooks Desktop."
-      end
-
-      cleaned = clean_text(name)
-      if cleaned.length > MAX_NAME_LENGTH
-        return "Name \"#{name}\" exceeds QuickBooks Desktop's #{MAX_NAME_LENGTH}-character limit. Shorten the name before exporting for QuickBooks Desktop."
+        return "#{prefix}Account name \"#{text}\" exceeds QuickBooks Desktop's #{MAX_ACCOUNT_SEGMENT_LENGTH}-character limit per account level. " \
+          "Fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign again."
       end
 
       nil
@@ -103,16 +95,17 @@ module Books
         .strip
     end
 
-    def initialize(entries, base_name: nil)
+    def initialize(entries, base_name: nil, labels: {})
       @entries = entries
       @base_name = base_name
+      @labels = labels || {}
     end
 
     def write
       raise Write::Invalid, "Choose at least one signed entry to download." if @entries.empty?
 
       @entries.each do |entry|
-        blockers = self.class.blockers_for(entry)
+        blockers = self.class.blockers_for(entry, label: @labels[entry.signed_entry_id])
         raise Write::Invalid, blockers.first if blockers.any?
       end
 
@@ -133,7 +126,7 @@ module Books
             "GENERAL JOURNAL",
             date_str,
             line.account_name,
-            self.class.clean_text(line.name),
+            ExportReader.plain_name(line.name).to_s,
             amount,
             docnum,
             format_memo(line.description, entry.journal_number)

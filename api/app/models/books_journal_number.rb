@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 # One stable, short, unique per-client journal number for a signed entry.
-# Never changed or removed (BooksExportGuards), so QuickBooks spots a repeat if
-# the same signed entry is ever exported again.
+# Never changed or removed (BooksExportGuards), so QuickBooks Online can warn
+# on a duplicate journal number (when enabled) and staff can match exported
+# files back to Cornerstone.
 class BooksJournalNumber < ApplicationRecord
   MAX_LENGTH = 11
   FORMAT = /\A[A-Z]{2,3}-[0-9]{4,7}\z/

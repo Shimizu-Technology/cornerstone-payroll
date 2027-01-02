@@ -9,7 +9,8 @@ module Api
             render json: ::Books::Exports.index(
               user: current_user,
               company: current_company,
-              before_batch_id: params[:before_batch_id]
+              before_batch_id: params[:before_batch_id],
+              before_entry_id: params[:before_entry_id]
             )
           end
 
@@ -18,12 +19,19 @@ module Api
           end
 
           def create
+            permitted_repeats = Array(params[:confirmed_repeats]).map do |item|
+              if item.respond_to?(:permit)
+                item.permit(:signed_entry_id, :latest_batch_id, :export_status, prior_journal_numbers: []).to_h
+              else
+                item
+              end
+            end
             download = ::Books::Exports.export!(
               user: current_user,
               company: current_company,
               edition: params[:edition],
               signed_entry_ids: params[:signed_entry_ids],
-              confirmed_repeat_entry_ids: params[:confirmed_repeat_entry_ids],
+              confirmed_repeats: permitted_repeats,
               retry_batch_id: params[:retry_batch_id]
             )
             response.set_header("X-Books-Export-Batch-Id", download.batch.id.to_s)

@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import type { BooksExportsResponse, ExportBatch, ExportableEntry, ImportOutcome, PaydayDetail, QuickBooksEdition } from '../src/services/books';
+import type { BooksExportsResponse, ConfirmedRepeatItem, ExportBatch, ExportableEntry, PaydayDetail, QuickBooksEdition, StaffImportOutcome } from '../src/services/books';
 import recorded from './fixtures/accounting-entries.json' with { type: 'json' };
 
 const books = '/admin/books';
@@ -41,14 +41,14 @@ function initialEntries(): ExportableEntry[] {
       run_type: null, kind: 'payday', source_id: recorded.signed.detail.pay_period_id, date: '2026-01-08',
       debit_cents: 10_000, credit_cents: 10_000, signed_by: recorded.actor_name, signed_at: '2026-01-09T01:00:00Z',
       person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
-      payroll_changed: false, prior_revision_exports: [], missing_name_warnings: [], desktop_blockers: [],
+      payroll_changed: false, prior_revision_exports: [], quickbooks_names: ['Sample Repairs'], missing_name_warnings: [], online_blockers: [], desktop_blockers: [],
     },
     {
       id: 702, pay_period_id: recorded.signed.detail.pay_period_id + 1, pay_date: '2026-01-15', start_date: '2026-01-08', end_date: '2026-01-14',
       run_type: 'bonus', kind: 'payday', source_id: recorded.signed.detail.pay_period_id + 1, date: '2026-01-15',
       debit_cents: 20_000, credit_cents: 20_000, signed_by: recorded.actor_name, signed_at: '2026-01-16T01:00:00Z',
       person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
-      payroll_changed: false, prior_revision_exports: [], missing_name_warnings: [], desktop_blockers: [],
+      payroll_changed: false, prior_revision_exports: [], quickbooks_names: ['Sample Repairs'], missing_name_warnings: [], online_blockers: [], desktop_blockers: [],
     },
   ];
 }
@@ -63,7 +63,7 @@ async function mockExportFlow(page: Page, options: {
   const entries = [...initialEntries(), ...(options.extraEntries ?? [])];
   const batches: ExportBatch[] = [];
   const olderBatches = options.olderBatches ?? [];
-  const downloads: { edition: QuickBooksEdition; signed_entry_ids: number[]; confirmed_repeat_entry_ids?: number[]; retry_batch_id?: number }[] = [];
+  const downloads: { edition: QuickBooksEdition; signed_entry_ids: number[]; confirmed_repeats?: ConfirmedRepeatItem[]; retry_batch_id?: number }[] = [];
   let withdrawAcknowledged = false;
 
   const baseDetail = structuredClone(recorded.void.detail) as unknown as PaydayDetail;
@@ -125,7 +125,7 @@ async function mockExportFlow(page: Page, options: {
       const batchId = ++nextBatchId;
       const isIif = edition === 'quickbooks_desktop';
       const filename = isIif ? 'quickbooks-desktop-journals-2026-01-15.iif' : 'quickbooks-online-journals-2026-01-15.csv';
-      const isRepeat = Boolean(body.retry_batch_id || (body.confirmed_repeat_entry_ids?.length ?? 0) > 0);
+      const isRepeat = Boolean(body.retry_batch_id || (body.confirmed_repeats?.length ?? 0) > 0);
       const batchEntries = picked.map((item, idx) => {
         const journalNo = item.journal_number ?? (item.id === 701 ? 'PR-0001' : item.id === 702 ? 'PR-0002' : 'PR-0003');
         item.journal_number = journalNo;
@@ -190,7 +190,7 @@ async function mockExportFlow(page: Page, options: {
         }
         return json(route, { batch });
       }
-      const updates = body.entries as { signed_entry_id: number; status: ImportOutcome; note?: string }[];
+      const updates = body.entries as { signed_entry_id: number; status: StaffImportOutcome; note?: string }[];
       for (const update of updates) {
         const row = batch.entries.find((e) => e.signed_entry_id === update.signed_entry_id)!;
         row.import_status = update.status;
@@ -241,9 +241,11 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       const tops = await chips.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
       expect(new Set(tops).size).toBe(1);
 
-      // Select both entries, check totals, download QBO CSV.
+      // Select both entries, check totals and Names to set up in QuickBooks first, download QBO CSV.
       await page.getByRole('button', { name: 'Select shown' }).click();
       await expect(page.getByText('2 entries selected')).toBeVisible();
+      await expect(page.getByText('Names to set up in QuickBooks first')).toBeVisible();
+      await expect(page.getByText('Sample Repairs')).toBeVisible();
       await expect(page.getByText('Debits $300.00 · Credits $300.00')).toBeVisible();
       await page.getByRole('button', { name: /Download QuickBooks Online file/ }).click();
       await expect(page.getByText(/Downloaded quickbooks-online-journals-2026-01-15\.csv/)).toBeVisible();
@@ -255,7 +257,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       await expect(dialog.getByRole('button', { name: 'Save results' })).toBeDisabled();
       await dialog.getByLabel('QuickBooks refused').nth(1).check();
       await dialog.getByLabel(/What QuickBooks said/).fill('Account missing');
-      await expect(dialog.getByText(/fix it in Accounts, then withdraw and sign again/i)).toBeVisible();
+      await expect(dialog.getByText(/fix it in Accounts \(and use the same new name in QuickBooks\), then withdraw and sign again/i)).toBeVisible();
       await dialog.getByRole('button', { name: 'Save results' }).click();
       await expect(page.getByText(/1 entry marked refused and ready to retry/)).toBeVisible();
 
@@ -331,7 +333,16 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       await page.getByLabel(/Yes, include Jan 22, 2026 payday.*PR-0001/).check();
       await expect(downloadBtn).toBeEnabled();
       await downloadBtn.click();
-      expect(downloads[0]).toEqual({ edition: 'quickbooks_online', signed_entry_ids: [703], confirmed_repeat_entry_ids: [703] });
+      expect(downloads[0]).toEqual({
+        edition: 'quickbooks_online',
+        signed_entry_ids: [703],
+        confirmed_repeats: [{
+          signed_entry_id: 703,
+          latest_batch_id: null,
+          export_status: 'not_exported',
+          prior_journal_numbers: ['PR-0001'],
+        }],
+      });
 
       // Show older reveals older download and displays the Withdrawn label.
       await page.getByRole('button', { name: 'Show older' }).click();

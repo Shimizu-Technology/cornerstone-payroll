@@ -123,7 +123,12 @@ describe('PaydayReview withdraw warnings', () => {
     fireEvent.click(within(dialog).getByLabelText(/PR-0001/));
     expect(confirmBtn.disabled).toBe(false);
     fireEvent.click(confirmBtn);
-    await waitFor(() => expect(withdraw).toHaveBeenCalledWith(501, 'Updating account', true));
+    await waitFor(() => expect(withdraw).toHaveBeenCalledWith(501, 'Updating account', {
+      expectedExportStatus: 'downloaded',
+      expectedJournalNumber: 'PR-0001',
+      acknowledgeImported: false,
+      acknowledgeExported: true,
+    }));
 
     // Marked imported uses imported wording instead of unmarked-download wording.
     cleanup();

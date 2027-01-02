@@ -5,12 +5,12 @@ module Books
   #
   # Every amount, side, date and account comes directly from BooksSignedEntry's
   # saved lines — never re-derived from payroll. Person and payee names are
-  # looked up fresh in bounded batch queries only when a receivable or payable
-  # line needs a Name in QuickBooks.
+  # looked up fresh in bounded batch queries only when an entry has a receivable
+  # or payable account line that needs a Name in QuickBooks.
   class ExportReader
     AR_AP_ACCOUNT = /\b(?:accounts?\s+(?:receivable|payable)|a\/[rp])\b/i
-    POSSIBLE_PAYABLE_ACCOUNT = /\b(?:payable|payables|vendor|vendors|bills?)\b/i
     KIND_ORDER = { "payday" => 0, "paycheck_reversal" => 1, "payroll_void" => 2 }.freeze
+    MAX_NAME_LENGTH = 41
 
     ExportLine = Data.define(:account_name, :description, :side, :amount_cents, :name)
     ExportEntry = Data.define(:signed_entry_id, :pay_period_id, :kind, :source_id, :journal_number, :date, :debit_cents, :credit_cents, :lines)
@@ -26,39 +26,62 @@ module Books
       seen.values
     end
 
+    # Deterministic US-ASCII form of a person/business/payee name for the
+    # QuickBooks Name column: accents transliterated to plain letters, quotes,
+    # tabs and line breaks removed, cut to 41 characters.
+    def self.plain_name(value, max_length: MAX_NAME_LENGTH)
+      text = value.to_s
+        .tr("\u2013\u2014", "-")
+        .tr("\u2018\u2019", "''")
+        .tr("\u201C\u201D\"", "")
+        .gsub(/[[:cntrl:]]+/, " ")
+      text = ActiveSupport::Inflector.transliterate(text, "") unless text.ascii_only?
+      text = text.gsub(/[ \t]+/, " ").strip
+      return nil if text.empty?
+
+      text[0, max_length].strip.presence
+    end
+
+    def self.suffixed_name(base, suffix, max_length: MAX_NAME_LENGTH)
+      head_limit = [ max_length - suffix.length, 1 ].max
+      "#{base[0, head_limit].rstrip}#{suffix}"
+    end
+
     def initialize(company:)
       @company = company
     end
 
-    def read(signed_entries)
+    def read(signed_entries, periods: nil)
       ordered = order_entries(signed_entries)
       return [] if ordered.empty?
 
       line_sets = ordered.map(&:lines)
-      names = EntryReview.names(@company, line_sets)
-      authorities = liability_authorities(line_sets)
-      periods = pay_periods(ordered)
+      names, authorities = export_names_for(line_sets)
+      period_map = periods || pay_periods(ordered)
 
-      ordered.map { |copy| build_entry(copy, names:, authorities:, period: periods[copy.pay_period_id]) }
+      ordered.map { |copy| build_entry(copy, names:, authorities:, period: period_map[copy.pay_period_id]) }
     end
 
-    # Bounded pre-download diagnostics for the export page: missing Name
-    # explanations (since BooksAccount only stores asset/liability/equity/
-    # income/expense, not QuickBooks A/P or A/R subtype) and Desktop blockers.
-    def preflight(signed_entries)
+    # Bounded pre-download diagnostics for the export page: exact Names that
+    # will be written to QuickBooks, missing-Name warnings on A/R or A/P
+    # accounts, and pre-download Online/Desktop account blockers.
+    def preflight(signed_entries, periods: nil)
       ordered = order_entries(signed_entries)
       return {} if ordered.empty?
 
       line_sets = ordered.map(&:lines)
-      names = EntryReview.names(@company, line_sets)
-      authorities = liability_authorities(line_sets)
-      periods = pay_periods(ordered)
+      names, authorities = export_names_for(line_sets)
+      period_map = periods || pay_periods(ordered)
 
       ordered.each_with_object({}) do |copy, out|
-        entry = build_entry(copy, names:, authorities:, period: periods[copy.pay_period_id])
+        period = period_map[copy.pay_period_id]
+        entry = build_entry(copy, names:, authorities:, period: period)
+        label = Exports.payday_label(copy, period)
         out[copy.id] = {
+          quickbooks_names: entry.lines.filter_map(&:name).uniq.sort_by(&:downcase),
           missing_name_warnings: missing_name_warnings_for(copy, names:, authorities:),
-          desktop_blockers: QuickbooksDesktopIif.blockers_for(entry)
+          online_blockers: QuickbooksOnlineCsv.blockers_for(entry, label: label),
+          desktop_blockers: QuickbooksDesktopIif.blockers_for(entry, label: label)
         }
       end
     end
@@ -117,35 +140,31 @@ module Books
       )
     end
 
+    # Only warn on accounts that are clearly Accounts Receivable or Accounts
+    # Payable to vendors/customers. Suggested payroll liability names like
+    # "Payroll taxes payable" or "Take-home pay payable" never trigger one.
     def missing_name_warnings_for(copy, names:, authorities:)
       warnings = []
       displayed = EntryReview.display_lines(copy.lines || [])
       displayed.each do |line|
         account_name = line.dig("account", "name").to_s.strip
-        account_type = line.dig("account", "type").to_s
-        next if account_name.blank?
+        next unless account_name.match?(AR_AP_ACCOUNT)
 
         entity_name = line_name(line, account_name, names:, authorities:)
         next if entity_name.present?
 
         category = line["category"].to_s
-        treatment = line["treatment"].to_s
         label = line["label"].to_s.strip.presence || line["description"].to_s.strip.presence || ChoiceRules.label(category)
-
-        if account_name.match?(AR_AP_ACCOUNT)
-          warnings << "Name is blank on #{account_name} (#{label}) because no payee or person is recorded on that line. QuickBooks requires a Name on Accounts Receivable and Accounts Payable lines."
-        elsif %w[garnishment child_support].include?(category) || treatment == "owed_to_lender"
-          warnings << "No payee name is saved for #{label} (#{account_name}), so the Name column is blank. If QuickBooks treats #{account_name} as Accounts Payable, QuickBooks will need a Name."
-        elsif account_type == "liability" && account_name.match?(POSSIBLE_PAYABLE_ACCOUNT)
-          warnings << "Name is blank on #{account_name}: Accounts only tracks liability, not QuickBooks Accounts Payable, so Cornerstone only fills Name automatically when the account name says Accounts Payable or A/P."
-        end
+        warnings << "Name is blank on #{account_name} (#{label}) because no payee or person is recorded on that line. QuickBooks requires a Name on Accounts Receivable and Accounts Payable lines."
       end
       warnings.uniq
     end
 
     def line_description(copy, line, period)
       base = line["description"].to_s.strip.presence || ChoiceRules.label(line["category"].to_s)
-      payday_date = (period&.dig(:pay_date) || copy.entry_date).strftime("%m/%d/%Y")
+      pay_date = period&.dig(:pay_date)
+      pay_date = Date.iso8601(pay_date) if pay_date.is_a?(String)
+      payday_date = (pay_date || copy.entry_date).strftime("%m/%d/%Y")
       run_suffix = case period&.dig(:run_type)
       when "correction" then "correction"
       when "bonus" then "bonus"
@@ -162,20 +181,23 @@ module Books
       end
     end
 
+    # Name is filled ONLY on Accounts Receivable or Accounts Payable account
+    # lines, and left blank everywhere else so it never blocks a file.
     def line_name(line, account_name, names:, authorities:)
+      return nil unless account_name.match?(AR_AP_ACCOUNT)
+
       category = line["category"].to_s
       treatment = line["treatment"].to_s
       choice_key = line["choice_key"].to_s
       employee_name = names[line.dig("source_ids", "employee_id")]
       payee = authorities[line.dig("source_ids", "liability_entry_id")]
-      ar_or_ap = account_name.match?(AR_AP_ACCOUNT)
 
       if %w[garnishment child_support].include?(category)
-        return payee.presence || (ar_or_ap ? (line["label"].to_s.strip.presence || employee_name) : nil)
+        return payee.presence || self.class.plain_name(line["label"]) || employee_name
       end
 
       if treatment == "owed_to_lender"
-        return payee.presence || (ar_or_ap ? employee_name : nil)
+        return payee.presence || employee_name
       end
 
       if %w[company_advance reimbursement_claim].include?(treatment) ||
@@ -184,20 +206,83 @@ module Books
         return employee_name
       end
 
-      return payee.presence || employee_name if ar_or_ap
+      return payee.presence if line.dig("source_ids", "liability_entry_id").present?
 
-      nil
+      payee.presence || employee_name
     end
 
-    def liability_authorities(line_sets)
-      ids = line_sets.flat_map { |lines| Array(lines).filter_map { |line| line.dig("source_ids", "liability_entry_id") } }.uniq
-      return {} if ids.empty?
+    # Loads deterministic, plain-ASCII (<= 41 char) export names for all people
+    # and payees in the client ONLY when at least one line uses an A/R or A/P
+    # account. When two different names in the same client produce the same
+    # plain form (case-insensitively), each gets a fixed ending from its record
+    # ID so it stays unique and identical on every download.
+    def export_names_for(line_sets)
+      has_ar_ap = line_sets.any? do |lines|
+        Array(lines).any? { |line| line.dig("account", "name").to_s.match?(AR_AP_ACCOUNT) }
+      end
+      return [ {}, {} ] unless has_ar_ap
 
-      PayrollLiabilityEntry.where(company_id: @company.id, id: ids)
-        .where.not(authority: ChoiceLabels::NO_PAYEE)
-        .pluck(:id, :authority)
-        .to_h { |id, authority| [ id, authority.to_s.strip.presence ] }
-        .compact
+      candidates = []
+      Employee.where(company_id: @company.id)
+        .pluck(:id, :first_name, :middle_name, :last_name, :business_name, :employment_type)
+        .each do |id, first_name, middle_name, last_name, business_name, employment_type|
+          full_name = [ first_name, middle_name, last_name ].map { |part| part.to_s.strip }.reject(&:empty?).join(" ")
+          raw = employment_type == "contractor" ? (business_name.to_s.strip.presence || full_name) : full_name
+          base = self.class.plain_name(raw)
+          next if base.blank?
+
+          candidates << { kind: :employee, key: id, base: base, suffix: " ##{id}" }
+        end
+
+      authority_min_ids = PayrollLiabilityEntry.where(company_id: @company.id)
+        .where.not(authority: [ nil, "", *ChoiceLabels::NO_PAYEE ])
+        .group(:authority)
+        .minimum(:id)
+      authority_min_ids.each do |authority, min_id|
+        cleaned_key = authority.to_s.strip
+        base = self.class.plain_name(cleaned_key)
+        next if base.blank?
+
+        candidates << { kind: :authority, key: cleaned_key, base: base, suffix: " #P#{min_id}" }
+      end
+
+      employee_names = {}
+      authority_names = {}
+      candidates.group_by { |item| item[:base].downcase }.each_value do |group|
+        if group.one?
+          item = group.first
+          assign_export_name(item, item[:base], employee_names, authority_names)
+        else
+          group.each do |item|
+            resolved = self.class.suffixed_name(item[:base], item[:suffix])
+            assign_export_name(item, resolved, employee_names, authority_names)
+          end
+        end
+      end
+
+      liability_ids = line_sets.flat_map { |lines| Array(lines).filter_map { |line| line.dig("source_ids", "liability_entry_id") } }.uniq
+      authorities = if liability_ids.empty?
+        {}
+      else
+        PayrollLiabilityEntry.where(company_id: @company.id, id: liability_ids)
+          .where.not(authority: [ nil, "", *ChoiceLabels::NO_PAYEE ])
+          .pluck(:id, :authority)
+          .each_with_object({}) do |(id, authority), out|
+            key = authority.to_s.strip
+            resolved = authority_names[key] || self.class.plain_name(key)
+            out[id] = resolved if resolved.present?
+          end
+      end
+
+      [ employee_names, authorities ]
+    end
+
+    def assign_export_name(item, resolved, employee_names, authority_names)
+      if item[:kind] == :employee
+        employee_names[item[:key]] = resolved
+      else
+        authority_names[item[:key]] = resolved
+      end
     end
 
     def pay_periods(signed_entries)

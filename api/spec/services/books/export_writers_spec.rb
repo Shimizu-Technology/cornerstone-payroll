@@ -185,7 +185,7 @@ RSpec.describe "Books QuickBooks file writers" do
         iif_parsed.lines.map { |line| [ line.account, line.debit_cents, line.credit_cents, line.name ] }
       )
       expect(csv_parsed.lines.find { |line| line.account == "Accounts Payable" }.name).to eq("Kai Builder")
-      expect(csv_parsed.lines.find { |line| line.account == "Payroll Liabilities:Garnishments" }.name).to eq("Guam Child Support Agency")
+      expect(csv_parsed.lines.find { |line| line.account == "Payroll Liabilities:Garnishments" }.name).to eq("")
       expect(csv_parsed.lines.find { |line| line.account == "Payroll:Wages" }.name).to eq("")
     end
   end
@@ -211,7 +211,7 @@ RSpec.describe "Books QuickBooks file writers" do
     expect(csv_journal.lines.find { |line| line.credit_cents == 10_000 }.name).not_to match(/[\r\n\t]/)
 
     iif_journal = QuickbooksFileParsers.parse_qbd_iif(iif_result.bytes).sole
-    expect(iif_journal.lines.find { |line| line.credit_cents == 10_000 }.name).to eq("=SUM(A1) O'Connor Line Break")
+    expect(iif_journal.lines.find { |line| line.credit_cents == 10_000 }.name).to eq("=SUM(A1) OConnor Line Break")
     expect(iif_result.bytes).not_to include('"')
   end
 
@@ -272,7 +272,7 @@ RSpec.describe "Books QuickBooks file writers" do
       end
     end
 
-    it "writes QuickBooks Desktop IIF in ASCII with plain hyphens in memos, preserves repeated spaces in accounts, and refuses non-ASCII or overlong names" do
+    it "writes QuickBooks Desktop IIF in ASCII with plain hyphens in memos, preserves repeated spaces in accounts, plain-forms person names, and refuses bad account names" do
       plain_contractor = create(:employee, company: company, employment_type: "contractor", first_name: "Kai", middle_name: nil,
         last_name: "Builder", business_name: nil)
       period = books_run(0)
@@ -291,39 +291,40 @@ RSpec.describe "Books QuickBooks file writers" do
       expect(result.bytes).to include("Contractor fees - 01/08/2026 payday")
       expect(result.bytes).to include("Payroll:Workers  A")
 
-      # Non-ASCII person/payee name is refused by name instead of silently swapping letters.
+      # Person/payee names are plain-formed to ASCII <= 41 chars and never block Desktop.
       accented_person = entry.with(lines: [
         entry.lines.first,
         entry.lines.last.with(name: "José Cruz")
       ])
-      expect { Books::QuickbooksDesktopIif.write([ accented_person ]) }
-        .to raise_error(Books::Write::Invalid, include("José Cruz"))
+      accented_result = Books::QuickbooksDesktopIif.write([ accented_person ])
+      expect(QuickbooksFileParsers.parse_qbd_iif(accented_result.bytes).sole.lines.last.name).to eq("Jose Cruz")
 
-      # Non-ASCII account name is refused by name instead of silently swapping letters.
+      long_name = "Very Long Contractor Business Name Over Forty One Chars"
+      long_name_entry = entry.with(lines: [
+        entry.lines.first,
+        entry.lines.last.with(name: long_name)
+      ])
+      long_name_result = Books::QuickbooksDesktopIif.write([ long_name_entry ])
+      parsed_long_name = QuickbooksFileParsers.parse_qbd_iif(long_name_result.bytes).sole.lines.last.name
+      expect(parsed_long_name.length).to be <= 41
+      expect(parsed_long_name).to be_ascii_only
+
+      # Non-ASCII account name is refused by name, naming the payday and Accounts.
       accented_account = entry.with(lines: [
         entry.lines.first.with(account_name: "Payroll:Café Wages"),
         entry.lines.last
       ])
-      expect { Books::QuickbooksDesktopIif.write([ accented_account ]) }
-        .to raise_error(Books::Write::Invalid, include("Payroll:Café Wages"))
+      expect { Books::QuickbooksDesktopIif.write([ accented_account ], labels: { entry.signed_entry_id => "Jan 8, 2026 payday" }) }
+        .to raise_error(Books::Write::Invalid, include("Jan 8, 2026 payday", "Payroll:Café Wages", "Accounts", "same new name"))
 
-      # Name longer than QuickBooks Desktop's 41-character NAME limit is refused, naming it.
-      long_name = "Very Long Contractor Business Name Over Forty One Chars"
-      too_long_name = entry.with(lines: [
-        entry.lines.first,
-        entry.lines.last.with(name: long_name)
-      ])
-      expect { Books::QuickbooksDesktopIif.write([ too_long_name ]) }
-        .to raise_error(Books::Write::Invalid, include(long_name))
-
-      # Account segment longer than QuickBooks Desktop's 31-character ACCNT limit is refused, naming it.
+      # Account segment longer than QuickBooks Desktop's 31-character ACCNT limit is refused, naming it and the payday.
       long_account = "Payroll:This Account Segment Exceeds Thirty One Chars"
       too_long_account = entry.with(lines: [
         entry.lines.first.with(account_name: long_account),
         entry.lines.last
       ])
-      expect { Books::QuickbooksDesktopIif.write([ too_long_account ]) }
-        .to raise_error(Books::Write::Invalid, include(long_account))
+      expect { Books::QuickbooksDesktopIif.write([ too_long_account ], labels: { entry.signed_entry_id => "Jan 8, 2026 payday" }) }
+        .to raise_error(Books::Write::Invalid, include("Jan 8, 2026 payday", long_account, "Accounts", "same new name"))
     end
 
     it "refuses Desktop journals with more than one A/R or A/P account, or one of each, while allowing multiple lines on the same A/P account" do
@@ -360,6 +361,56 @@ RSpec.describe "Books QuickBooks file writers" do
         ]
       )
       expect { Books::QuickbooksDesktopIif.write([ same_ap ]) }.not_to raise_error
+    end
+
+    it "never blocks Desktop on ordinary contractor, accented, overlong, or colliding names, uses business name only, and puts Name only on A/R or A/P lines" do
+      contractor1 = create(:employee, company: company, employment_type: "contractor", first_name: "José", middle_name: nil,
+        last_name: "Cruz", business_name: "José's Pacific Island Contractors & Builders North")
+      contractor2 = create(:employee, company: company, employment_type: "contractor", first_name: "Ana", middle_name: nil,
+        last_name: "Santos", business_name: "José's Pacific Island Contractors & Builders South")
+      period = books_run(0)
+      suri_item = books_paycheck(period, employee: suri, withholding_tax: 20, total_deductions: 50, net_pay: 50)
+      books_deduction(suri_item, "garnishment", 30, label: "Court order")
+      books_paycheck(period, employee: contractor1, earnings: { "contract_fee" => 100 }, gross_pay: 100, net_pay: 100)
+      books_paycheck(period, employee: contractor2, earnings: { "contract_fee" => 120 }, gross_pay: 120, net_pay: 120)
+      post_books_run!(period)
+      PayrollLiabilityEntry.where(company: company, category: "garnishment").update_all(authority: "Guam Child Support Agency")
+
+      choose_books_account("category:wages_regular", books_account("Payroll:Wages", "expense"))
+      choose_books_account("category:contractor_contract_fee", books_account("Payroll:Contract Labor", "expense"))
+      choose_books_account("category:guam_income_tax_withheld", books_account("Payroll taxes payable", "liability"))
+      choose_books_account("category:net_pay", books_account("Payroll Checking", "asset"))
+      choose_books_account("category:contractor_net_pay", books_account("Accounts Payable", "liability"))
+      garnishment_key = books_entries(period).sole.missing.sole[:key]
+      choose_books_account(garnishment_key, books_account("Payroll Liabilities:Garnishments", "liability"))
+
+      copy = sign_books_entry!(period)
+      entry = Books::ExportReader.new(company: company).read([ copy ]).sole.with(journal_number: "PR-0001")
+
+      # Non-A/R/A/P lines (including Garnishments liability) leave Name blank.
+      garnishment_line = entry.lines.find { |line| line.account_name == "Payroll Liabilities:Garnishments" }
+      expect(garnishment_line.name).to be_nil
+
+      # Contractor lines on Accounts Payable use plain ASCII business name only (never personal name),
+      # <= 41 chars, and distinct deterministic suffixes when two names collide after truncation.
+      ap_names = entry.lines.select { |line| line.account_name == "Accounts Payable" }.map(&:name)
+      expect(ap_names.size).to eq(2)
+      expect(ap_names.uniq.size).to eq(2)
+      ap_names.each do |name|
+        expect(name).to be_ascii_only
+        expect(name.length).to be <= 41
+        expect(name).not_to include("Cruz", "Santos")
+        expect(name).to start_with("Jose's Pacific Island Contractors")
+      end
+      expect(ap_names).to contain_exactly(a_string_ending_with("##{contractor1.id}"), a_string_ending_with("##{contractor2.id}"))
+
+      # Both CSV and Desktop IIF succeed without refusing either contractor name.
+      csv_result = Books::QuickbooksOnlineCsv.write([ entry ])
+      iif_result = Books::QuickbooksDesktopIif.write([ entry ])
+      expect(QuickbooksFileParsers.parse_qbo_csv(csv_result.bytes).sole.lines.select { |l| l.account == "Accounts Payable" }.map(&:name))
+        .to match_array(ap_names)
+      expect(QuickbooksFileParsers.parse_qbd_iif(iif_result.bytes).sole.lines.select { |l| l.account == "Accounts Payable" }.map(&:name))
+        .to match_array(ap_names)
     end
   end
 end

@@ -94,7 +94,7 @@ describe('QuickBooksExport', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'QuickBooks Desktop (IIF)' }));
     await waitFor(() => expect(saveEdition).toHaveBeenCalledWith('quickbooks_desktop'));
-    expect(screen.getByText(/must exist in QuickBooks Desktop first/)).toBeTruthy();
+    expect(screen.getByText(/IIF can create new accounts/)).toBeTruthy();
 
     const checkboxes = screen.getAllByRole('checkbox');
     fireEvent.click(checkboxes[0]);
@@ -143,7 +143,12 @@ describe('QuickBooksExport', () => {
     await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
       edition: 'quickbooks_online',
       signed_entry_ids: [10],
-      confirmed_repeat_entry_ids: [10],
+      confirmed_repeats: [{
+        signed_entry_id: 10,
+        latest_batch_id: 50,
+        export_status: 'downloaded',
+        prior_journal_numbers: [],
+      }],
     }));
   });
 
@@ -250,7 +255,7 @@ describe('QuickBooksExport', () => {
       expect(saveBtn.disabled).toBe(true);
 
       fireEvent.click(within(dialog).getAllByLabelText('QuickBooks refused')[1]);
-      expect(within(dialog).getByText(/fix it in Accounts, then withdraw and sign again/i)).toBeTruthy();
+      expect(within(dialog).getByText(/fix it in Accounts \(and use the same new name in QuickBooks\), then withdraw and sign again/i)).toBeTruthy();
       expect(saveBtn.disabled).toBe(false);
 
       fireEvent.click(saveBtn);
@@ -318,7 +323,12 @@ describe('QuickBooksExport', () => {
       await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
         edition: 'quickbooks_online',
         signed_entry_ids: [10],
-        confirmed_repeat_entry_ids: [10],
+        confirmed_repeats: [{
+          signed_entry_id: 10,
+          latest_batch_id: null,
+          export_status: 'not_exported',
+          prior_journal_numbers: ['PR-0001'],
+        }],
       }));
 
       // Switching to Desktop shows Desktop button/warning wording and blocks multi-AR/AP before download.
@@ -326,7 +336,7 @@ describe('QuickBooksExport', () => {
       expect(screen.getAllByText(/Import IIF/).length).toBeGreaterThan(0);
       expect(screen.getByText(/Import it for me\. I['’]ll fix it later\./)).toBeTruthy();
       expect(screen.queryByText(/so QuickBooks can spot a repeat/i)).toBeNull();
-      expect(screen.getByText(/Accounts Receivable, Accounts Payable/)).toBeTruthy();
+      expect(screen.getByText(/Can’t go in a QuickBooks Desktop file:.*Accounts Receivable, Accounts Payable/)).toBeTruthy();
     });
 
     it('loads older batches with Show older and labels withdrawn entries in Recent downloads', async () => {
@@ -336,8 +346,8 @@ describe('QuickBooksExport', () => {
         entries: [{ ...makeBatch().entries[0], withdrawn: true }],
       });
       const olderBatch = makeBatch({ id: 50, filename: 'older.csv' });
-      const exportsFn = vi.fn(async (_signal: AbortSignal, beforeBatchId?: number) => (
-        beforeBatchId
+      const exportsFn = vi.fn(async (_signal: AbortSignal, cursor?: { beforeBatchId?: number; beforeEntryId?: number }) => (
+        cursor?.beforeBatchId
           ? { edition: 'quickbooks_online' as const, can_export: true, signed_entries: [], batches: [olderBatch], has_more_batches: false }
           : { edition: 'quickbooks_online' as const, can_export: true, signed_entries: [], batches: [newerBatch], has_more_batches: true }
       ));
@@ -349,7 +359,7 @@ describe('QuickBooksExport', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Show older' }));
       await screen.findByText('older.csv');
-      expect(exportsFn).toHaveBeenLastCalledWith(expect.any(AbortSignal), 51);
+      expect(exportsFn).toHaveBeenLastCalledWith(expect.any(AbortSignal), { beforeBatchId: 51 });
       expect(screen.queryByRole('button', { name: 'Show older' })).toBeNull();
     });
 
@@ -406,6 +416,85 @@ describe('QuickBooksExport', () => {
 
       await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('Save failed on server'));
       expect((within(dialog).getAllByLabelText('QuickBooks refused')[0] as HTMLInputElement).checked).toBe(true);
+    });
+
+    it('sends shown state on repeat confirmations, unticks stale confirmations on 409, lists Names to set up in QuickBooks first, labels not_sent, uses refused prior-revision wording, shows Online account blockers, and shows setup advice once', async () => {
+      const apiErr = Object.assign(new Error('Jan 8, 2026 payday (PR-0002) was downloaded by Second Signer since you opened this page.'), {
+        status: 409,
+        data: { code: 'stale_confirmation', entries: [10], error: 'Jan 8, 2026 payday (PR-0002) was downloaded by Second Signer since you opened this page.' },
+      });
+      const downloadExport = vi.fn().mockRejectedValueOnce(apiErr);
+      const notSentBatch = makeBatch({
+        id: 60,
+        filename: 'aborted.csv',
+        entries: [{
+          ...makeBatch().entries[0],
+          pay_date: '2026-01-01',
+          import_status: 'not_sent' as unknown as 'downloaded',
+          import_note: 'No file was sent: payroll changed.',
+        }],
+      });
+      const { api } = makeApi({
+        edition: 'quickbooks_online',
+        can_export: true,
+        signed_entries: [
+          makeEntry({
+            id: 10,
+            prior_revision_exports: [{ signed_entry_id: 5, journal_number: 'PR-0001', import_status: 'refused', by: 'Sample Signer', at: '2026-01-08T01:00:00Z' }],
+            quickbooks_names: ['Sample Repairs', 'Jose Cruz'],
+          } as Partial<ExportableEntry>),
+          makeEntry({
+            id: 12,
+            pay_period_id: 102,
+            pay_date: '2026-01-22',
+            date: '2026-01-22',
+            online_blockers: ['Jan 22, 2026 payday: Account name "+Payroll:Wages" starts with a character that is not safe. Fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign again.'],
+          } as Partial<ExportableEntry>),
+        ],
+        batches: [notSentBatch],
+      });
+      (api as unknown as { downloadExport: typeof downloadExport }).downloadExport = downloadExport;
+
+      render(<QuickBooksExport api={api} support={false} readOnly={false} />);
+      await screen.findByText('aborted.csv');
+
+      // Setup advice appears once (not duplicated between edition card and steps).
+      expect(screen.getAllByText(/Warn if duplicate journal number is used/)).toHaveLength(1);
+
+      // Online account blocker disables entry 12 before download.
+      const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+      expect(checkboxes[1].disabled).toBe(true);
+      expect(screen.getByText(/\+Payroll:Wages/)).toBeTruthy();
+
+      // Earlier refused version does NOT tell them to delete or reverse it.
+      expect(screen.getByText(/marked refused.*shouldn.?t be in QuickBooks/i)).toBeTruthy();
+      expect(screen.queryByText(/Delete or reverse PR-0001/i)).toBeNull();
+
+      // Ticking entry 10 reveals "Names to set up in QuickBooks first" with exact file names.
+      fireEvent.click(checkboxes[0]);
+      expect(screen.getByText('Names to set up in QuickBooks first')).toBeTruthy();
+      expect(screen.getByText('Sample Repairs')).toBeTruthy();
+      expect(screen.getByText('Jose Cruz')).toBeTruthy();
+
+      // Confirm entry 10 and attempt download -> sends shown state, then 409 stale_confirmation unticks it.
+      fireEvent.click(screen.getByLabelText(/Yes, include Jan 8, 2026 payday.*PR-0001/));
+      fireEvent.click(screen.getByRole('button', { name: /Download QuickBooks Online file/ }));
+      await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
+        edition: 'quickbooks_online',
+        signed_entry_ids: [10],
+        confirmed_repeats: [{
+          signed_entry_id: 10,
+          latest_batch_id: null,
+          export_status: 'not_exported',
+          prior_journal_numbers: ['PR-0001'],
+        }],
+      }));
+      await waitFor(() => expect((screen.getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(false));
+
+      // Aborted batch displays "No file was sent" and hides import-status action buttons.
+      expect(screen.getByText(/· No file was sent$/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'I imported this' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'QuickBooks refused some' })).toBeNull();
     });
   });
 });

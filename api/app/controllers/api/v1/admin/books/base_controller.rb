@@ -25,7 +25,7 @@ module Api
             render json: { error: error.message }, status: :conflict
           end
           rescue_from ::Books::Exports::AlreadyExported do |error|
-            render json: { error: error.message, code: "already_exported", entries: error.entries }, status: :conflict
+            render json: { error: error.message, code: error.code, entries: error.entries }, status: :conflict
           end
           rescue_from ::Books::SignOff::ImportedWarning do |error|
             render json: {

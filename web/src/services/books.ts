@@ -10,7 +10,8 @@ export type Treatments = Partial<Record<Treatment, AccountType[] | null>>;
 export type EntryKind = 'payday' | 'payroll_void' | 'paycheck_reversal';
 export type QuickBooksEdition = 'quickbooks_online' | 'quickbooks_desktop';
 export type ExportStatus = 'not_exported' | 'downloaded' | 'imported' | 'refused';
-export type ImportOutcome = 'downloaded' | 'imported' | 'refused';
+export type ImportOutcome = 'downloaded' | 'imported' | 'refused' | 'not_sent';
+export type StaffImportOutcome = 'downloaded' | 'imported' | 'refused';
 
 export interface LatestExport {
   batch_id: number;
@@ -176,7 +177,9 @@ export interface ExportableEntry extends EntryIdentity {
   latest_export: LatestExport | null;
   payroll_changed?: boolean;
   prior_revision_exports?: PriorRevisionExport[];
+  quickbooks_names?: string[];
   missing_name_warnings?: string[];
+  online_blockers?: string[];
   desktop_blockers?: string[];
 }
 export interface ExportBatchEntry {
@@ -223,18 +226,31 @@ export interface BooksExportsResponse {
   can_export: boolean;
   max_entries_per_export?: number;
   signed_entries: ExportableEntry[];
+  has_more_entries?: boolean;
   batches: ExportBatch[];
   has_more_batches?: boolean;
+}
+export interface ConfirmedRepeatItem {
+  signed_entry_id: number;
+  latest_batch_id: number | null;
+  export_status: ExportStatus;
+  prior_journal_numbers: string[];
 }
 export interface ExportDownloadRequest {
   edition: QuickBooksEdition;
   signed_entry_ids: number[];
-  confirmed_repeat_entry_ids?: number[];
+  confirmed_repeats?: ConfirmedRepeatItem[];
   retry_batch_id?: number;
+}
+export interface WithdrawOptions {
+  expectedExportStatus?: ExportStatus;
+  expectedJournalNumber?: string | null;
+  acknowledgeImported?: boolean;
+  acknowledgeExported?: boolean;
 }
 export interface ImportStatusUpdateItem {
   signed_entry_id: number;
-  status: ImportOutcome;
+  status: StaffImportOutcome;
   note?: string;
 }
 export interface ImportStatusUpdateOptions {
@@ -266,15 +282,22 @@ export function booksApi(companyId: number) {
       api.patch<{ account: BooksAccount }>(`${base}/accounts/${account.id}`, { ...input, lock_version: account.lock_version }, { companyId }),
     sign: (id: number, { kind, source_id, fingerprint }: BooksEntry) =>
       api.post<{ status: 'signed' | 'payroll_changed'; message: string | null }>(`${base}/entries/${id}/sign`, { kind, source_id, fingerprint }, { companyId }),
-    withdraw: (id: number, reason: string, acknowledgeExported = false) =>
+    withdraw: (id: number, reason: string, options: WithdrawOptions = {}) =>
       api.post(`${base}/signed_entries/${id}/withdraw`, {
         reason,
-        ...(acknowledgeExported ? { acknowledge_exported: true, acknowledge_imported: true } : {}),
+        ...(options.expectedExportStatus ? { expected_export_status: options.expectedExportStatus } : {}),
+        ...(options.expectedJournalNumber ? { expected_journal_number: options.expectedJournalNumber } : {}),
+        ...(options.acknowledgeImported ? { acknowledge_imported: true } : {}),
+        ...(options.acknowledgeExported ? { acknowledge_exported: true } : {}),
       }, { companyId }),
-    exports: (signal: AbortSignal, beforeBatchId?: number) =>
+    exports: (signal: AbortSignal, cursor?: { beforeBatchId?: number; beforeEntryId?: number }) =>
       api.get<BooksExportsResponse>(
         `${base}/exports`,
-        beforeBatchId ? { before_batch_id: beforeBatchId } : undefined,
+        cursor?.beforeBatchId
+          ? { before_batch_id: cursor.beforeBatchId }
+          : cursor?.beforeEntryId
+            ? { before_entry_id: cursor.beforeEntryId }
+            : undefined,
         { companyId, signal },
       ),
     saveEdition: (edition: QuickBooksEdition) =>

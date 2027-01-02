@@ -24,37 +24,51 @@ module Books
     OutputFile = Data.define(:filename, :bytes, :rows, :sha256, :journal_numbers)
     Result = Data.define(:filename, :content_type, :bytes, :files, :row_count, :file_fingerprint, :entry_parts)
 
-    def self.write(entries, base_name: nil)
-      new(entries, base_name: base_name).write
+    def self.write(entries, base_name: nil, labels: {})
+      new(entries, base_name: base_name, labels: labels).write
     end
 
-    def self.validate_account_name!(account_name)
+    def self.blockers_for(entry, label: nil)
+      entry.lines.filter_map { |line| account_name_error(line.account_name, label: label) }.uniq
+    end
+
+    def self.account_name_error(account_name, label: nil)
       text = account_name.to_s
+      prefix = label.present? ? "#{label}: " : ""
       if text.strip.empty?
-        raise Write::Invalid, "One of the signed lines is missing an account name."
+        return "#{prefix}One of the signed lines is missing an account name."
       end
       if text.match?(/[[:cntrl:]"]/)
-        raise Write::Invalid,
-          "Account name \"#{text}\" contains quotes, tabs, or line breaks that can't be exported safely. Fix it in Accounts, then withdraw and sign again."
+        return "#{prefix}Account name \"#{text}\" contains quotes, tabs, or line breaks that can't be exported safely. " \
+          "Fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign again."
       end
       if CsvFormulaGuard.formula?(text)
-        raise Write::Invalid,
-          "Account name \"#{text}\" starts with a character that isn't safe in a QuickBooks import file. Fix it in Accounts, then withdraw and sign again."
+        return "#{prefix}Account name \"#{text}\" starts with a character that isn't safe in a QuickBooks import file. " \
+          "Fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign again."
       end
 
-      text
+      nil
     end
 
-    def initialize(entries, base_name: nil)
+    def self.validate_account_name!(account_name, label: nil)
+      error = account_name_error(account_name, label: label)
+      raise Write::Invalid, error if error
+
+      account_name.to_s
+    end
+
+    def initialize(entries, base_name: nil, labels: {})
       @entries = entries
       @base_name = base_name
+      @labels = labels || {}
     end
 
     def write
       raise Write::Invalid, "Choose at least one signed entry to download." if @entries.empty?
 
       @entries.each do |entry|
-        entry.lines.each { |line| self.class.validate_account_name!(line.account_name) }
+        label = @labels[entry.signed_entry_id]
+        entry.lines.each { |line| self.class.validate_account_name!(line.account_name, label: label) }
       end
 
       chunks = split_entries(@entries)

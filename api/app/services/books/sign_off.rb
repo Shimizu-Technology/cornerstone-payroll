@@ -52,11 +52,9 @@ module Books
       PaydayEntries.new(user: user, company: company).current(signed)
     end
 
-    def withdraw!(user:, company:, id:, reason:, acknowledge_imported: false, acknowledge_exported: false)
+    def withdraw!(user:, company:, id:, reason:, acknowledge_imported: false, acknowledge_exported: false, expected_export_status: nil, expected_journal_number: nil)
       reason = reason.to_s.delete("\0").strip
       raise Write::Invalid, "Enter a reason of up to 500 characters." unless reason.length.between?(1, 500)
-
-      acknowledged = acknowledge_imported || acknowledge_exported
 
       Write.call(user: user, company: company) do |actor, locked, switch|
         copy = BooksSignedEntry.where(company_id: locked.id).includes(:event).find(id)
@@ -65,18 +63,34 @@ module Books
           raise Write::Conflict, "Withdraw the signed reversing entry first."
         end
 
-        batch_rows = BooksExportBatchEntry.where(company_id: locked.id, signed_entry_id: copy.id).order(id: :desc).to_a
+        batch_rows = BooksExportBatchEntry.sent.where(company_id: locked.id, signed_entry_id: copy.id)
+          .includes(:export_batch).order(id: :desc).to_a
         imported_row = batch_rows.find { |row| row.import_status == "imported" }
         exported_row = imported_row || batch_rows.first
-        if exported_row && !acknowledged
-          if imported_row
-            raise ImportedWarning.new(
-              "QuickBooks still has journal #{imported_row.journal_number} from this entry. Confirm that you want to withdraw it here.",
-              journal_number: imported_row.journal_number,
-              code: "imported_in_quickbooks",
-              export_status: "imported"
-            )
-          elsif exported_row.import_status == "refused"
+        live_status = if imported_row
+          "imported"
+        elsif exported_row
+          exported_row.import_status
+        else
+          "not_exported"
+        end
+        live_journal_number = exported_row&.journal_number
+
+        stale_status = expected_export_status.present? && expected_export_status.to_s != live_status
+        stale_journal = expected_journal_number.present? && live_journal_number.present? && expected_journal_number.to_s != live_journal_number
+        if stale_status || stale_journal
+          raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:)
+        end
+
+        if imported_row && !acknowledge_imported
+          raise ImportedWarning.new(
+            "QuickBooks still has journal #{imported_row.journal_number} from this entry. Confirm that you want to withdraw it here.",
+            journal_number: imported_row.journal_number,
+            code: "imported_in_quickbooks",
+            export_status: "imported"
+          )
+        elsif exported_row && !imported_row && !(acknowledge_exported || acknowledge_imported)
+          if exported_row.import_status == "refused"
             raise ImportedWarning.new(
               "Journal #{exported_row.journal_number} was downloaded in a QuickBooks file (marked refused). Confirm that you want to withdraw it here.",
               journal_number: exported_row.journal_number,
@@ -98,6 +112,41 @@ module Books
         audit!(actor, locked, switch, "books_signed_entry#withdraw", copy,
           was_exported: exported_row.present?, was_imported: imported_row.present?, journal_number: exported_row&.journal_number)
         copy.reload
+      end
+    end
+
+    def raise_stale_withdraw_warning!(imported_row:, exported_row:, live_status:)
+      if live_status == "imported" && imported_row
+        who = imported_row.import_status_updated_by_name
+        raise ImportedWarning.new(
+          "Journal #{imported_row.journal_number} was marked imported#{who ? " by #{who}" : ''} since you opened this page. Reload and confirm that you want to withdraw it here.",
+          journal_number: imported_row.journal_number,
+          code: "imported_in_quickbooks",
+          export_status: "imported"
+        )
+      elsif live_status == "downloaded" && exported_row
+        who = exported_row.export_batch.downloaded_by_name
+        raise ImportedWarning.new(
+          "Journal #{exported_row.journal_number} was downloaded by #{who} since you opened this page. Reload and check QuickBooks before withdrawing it here.",
+          journal_number: exported_row.journal_number,
+          code: "exported_in_quickbooks",
+          export_status: "downloaded"
+        )
+      elsif live_status == "refused" && exported_row
+        who = exported_row.import_status_updated_by_name
+        raise ImportedWarning.new(
+          "Journal #{exported_row.journal_number} was marked refused#{who ? " by #{who}" : ''} since you opened this page. Reload and confirm before withdrawing it here.",
+          journal_number: exported_row.journal_number,
+          code: "exported_in_quickbooks",
+          export_status: "refused"
+        )
+      else
+        raise ImportedWarning.new(
+          "This entry's QuickBooks export status changed since you opened this page. Reload and try again.",
+          journal_number: nil,
+          code: "exported_in_quickbooks",
+          export_status: "not_exported"
+        )
       end
     end
 

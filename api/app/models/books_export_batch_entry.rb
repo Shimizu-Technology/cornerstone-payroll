@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
 # One signed entry included in a recorded QuickBooks download, with its
-# per-entry QuickBooks import outcome (downloaded, imported, or refused).
+# per-entry outcome (downloaded, imported, refused, or not_sent when an
+# export aborted before any file was sent).
 class BooksExportBatchEntry < ApplicationRecord
-  IMPORT_STATUSES = %w[downloaded imported refused].freeze
+  IMPORT_STATUSES = %w[downloaded imported refused not_sent].freeze
+  STAFF_IMPORT_STATUSES = %w[downloaded imported refused].freeze
+
+  scope :sent, -> { where.not(import_status: "not_sent") }
 
   belongs_to :company
   belongs_to :export_batch, class_name: "BooksExportBatch", inverse_of: :batch_entries

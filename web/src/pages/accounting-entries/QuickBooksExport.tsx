@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { formatDate } from '@/lib/display-date';
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import type {
-  BooksApi, ExportBatch, ExportBatchEntry, ExportableEntry, ImportOutcome, ImportStatusUpdateItem, QuickBooksEdition,
+  BooksApi, ConfirmedRepeatItem, ExportBatch, ExportBatchEntry, ExportableEntry, ImportStatusUpdateItem, QuickBooksEdition, StaffImportOutcome,
 } from '@/services/books';
 import { entryName, errorMessage, field, money, panel, signerDate, target, useBooksLoad, useBooksSave, withRunType } from './review';
 
@@ -56,6 +56,9 @@ export function QuickBooksExport({ api, support, readOnly }: {
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [refusalBatch, setRefusalBatch] = useState<ExportBatch | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [olderEntries, setOlderEntries] = useState<ExportableEntry[]>([]);
+  const [hasMoreOlderEntries, setHasMoreOlderEntries] = useState<boolean | null>(null);
+  const [loadingOlderEntries, setLoadingOlderEntries] = useState(false);
   const [olderBatches, setOlderBatches] = useState<ExportBatch[]>([]);
   const [hasMoreOlder, setHasMoreOlder] = useState<boolean | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -68,11 +71,18 @@ export function QuickBooksExport({ api, support, readOnly }: {
   const canDownload = !support && !readOnly && data?.can_export !== false;
   const canChangeEdition = !readOnly;
 
-  const entries = useMemo(() => data?.signed_entries ?? [], [data?.signed_entries]);
+  const entries = useMemo(() => {
+    const recent = data?.signed_entries ?? [];
+    const seen = new Set(recent.map((entry) => entry.id));
+    return [...recent, ...olderEntries.filter((entry) => !seen.has(entry.id))];
+  }, [data?.signed_entries, olderEntries]);
+
+  const hasMoreEntries = hasMoreOlderEntries ?? Boolean(data?.has_more_entries);
   const visibleEntries = useMemo(() => filterEntries(entries, filter), [entries, filter]);
 
   const isEntryBlocked = useCallback((entry: ExportableEntry) => (
     Boolean(entry.payroll_changed)
+    || (edition === 'quickbooks_online' && (entry.online_blockers?.length ?? 0) > 0)
     || (edition === 'quickbooks_desktop' && (entry.desktop_blockers?.length ?? 0) > 0)
   ), [edition]);
 
@@ -90,6 +100,16 @@ export function QuickBooksExport({ api, support, readOnly }: {
     const picked = new Set(activeSelected);
     return entries.filter((entry) => picked.has(entry.id));
   }, [entries, activeSelected]);
+
+  const selectedQuickBooksNames = useMemo(() => {
+    const unique = new Set<string>();
+    for (const entry of selectedEntries) {
+      for (const name of entry.quickbooks_names ?? []) {
+        if (name) unique.add(name);
+      }
+    }
+    return Array.from(unique).sort((a, b) => a.localeCompare(b));
+  }, [selectedEntries]);
 
   const repeatSelected = useMemo(
     () => selectedEntries.filter((entry) => needsRepeatConfirmation(entry)),
@@ -182,9 +202,27 @@ export function QuickBooksExport({ api, support, readOnly }: {
   };
 
   const refreshAll = async () => {
+    setOlderEntries([]);
+    setHasMoreOlderEntries(null);
     setOlderBatches([]);
     setHasMoreOlder(null);
     await reload();
+  };
+
+  const loadOlderEntries = () => {
+    const oldest = entries[entries.length - 1];
+    if (!oldest || loadingOlderEntries) return;
+    setLoadingOlderEntries(true);
+    const controller = new AbortController();
+    void api.exports(controller.signal, { beforeEntryId: oldest.id }).then(
+      (page) => {
+        setOlderEntries((old) => [...old, ...page.signed_entries]);
+        setHasMoreOlderEntries(Boolean(page.has_more_entries));
+      },
+      (problem) => {
+        setNotice({ text: errorMessage(problem, 'Could not load older entries. Try again.'), error: true });
+      },
+    ).finally(() => setLoadingOlderEntries(false));
   };
 
   const loadOlderBatches = () => {
@@ -192,7 +230,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
     if (!oldest || loadingOlder) return;
     setLoadingOlder(true);
     const controller = new AbortController();
-    void api.exports(controller.signal, oldest.id).then(
+    void api.exports(controller.signal, { beforeBatchId: oldest.id }).then(
       (page) => {
         setOlderBatches((old) => [...old, ...page.batches]);
         setHasMoreOlder(Boolean(page.has_more_batches));
@@ -205,7 +243,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
 
   const download = (request: {
     signed_entry_ids: number[];
-    confirmed_repeat_entry_ids?: number[];
+    confirmed_repeats?: ConfirmedRepeatItem[];
     retry_batch_id?: number;
   }) => {
     void run(async () => {
@@ -226,6 +264,19 @@ export function QuickBooksExport({ api, support, readOnly }: {
         });
         statusRef.current?.focus();
       } catch (problem) {
+        const body = (problem as { data?: { code?: string; entries?: unknown[] } } | null)?.data;
+        if (body?.code === 'stale_confirmation' || body?.code === 'already_exported') {
+          const affectedIds = Array.isArray(body.entries)
+            ? body.entries.filter((value): value is number => typeof value === 'number')
+            : [];
+          if (affectedIds.length > 0) {
+            const drop = new Set(affectedIds);
+            setSelectedIds((old) => old.filter((id) => !drop.has(id)));
+            setConfirmedRepeatIds((old) => old.filter((id) => !drop.has(id)));
+          } else {
+            setConfirmedRepeatIds([]);
+          }
+        }
         setNotice({ text: errorMessage(problem, 'Could not build the QuickBooks file. Try again.'), error: true });
         await refreshAll();
         statusRef.current?.focus();
@@ -309,15 +360,6 @@ export function QuickBooksExport({ api, support, readOnly }: {
           })}
         </div>
         <p role="status" className="mt-2 min-h-5 text-sm text-green-900">{editionNote}</p>
-        {edition === 'quickbooks_desktop' ? (
-          <p className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-            Every account, and every person or agency in the Name column, must exist in QuickBooks Desktop first with the exact same name (including parent accounts like Payroll:Wages), because IIF can create new accounts if a name doesn’t match. QuickBooks Desktop does not block duplicate journal numbers.
-          </p>
-        ) : (
-          <p className="mt-2 rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
-            Every account, and every person or agency in the Name column, must exist in QuickBooks Online first with the exact same name (including parent accounts like Payroll:Wages). Turn on “Warn if duplicate journal number is used” and turn off account numbers before importing, then turn account numbers back on after.
-          </p>
-        )}
       </section>
 
       <section aria-labelledby="books-export-pick-title" className={panel}>
@@ -329,6 +371,10 @@ export function QuickBooksExport({ api, support, readOnly }: {
             </Button>
           )}
         </div>
+
+        <p className="mt-2 text-sm text-gray-600">
+          Cornerstone fills the Name column only on Accounts Receivable and Accounts Payable accounts (named Accounts Receivable, Accounts Payable, A/R, or A/P).
+        </p>
 
         <div role="group" aria-label="Filter signed entries"
           className="mt-3 flex gap-2 overflow-x-auto whitespace-nowrap pb-1 [scrollbar-width:none]">
@@ -397,6 +443,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
               const blocked = isEntryBlocked(entry);
               const atLimit = !checked && activeSelected.length >= maxEntries;
               const disabled = blocked || atLimit;
+              const onlineBlockers = edition === 'quickbooks_online' ? (entry.online_blockers ?? []) : [];
               const desktopBlockers = edition === 'quickbooks_desktop' ? (entry.desktop_blockers ?? []) : [];
               const missingNames = entry.missing_name_warnings ?? [];
               const priorRevs = entry.prior_revision_exports ?? [];
@@ -425,6 +472,11 @@ export function QuickBooksExport({ api, support, readOnly }: {
                           {priorRevisionSummary(priorRevs)}
                         </span>
                       )}
+                      {onlineBlockers.map((blocker, idx) => (
+                        <span key={idx} className="block font-medium text-red-900">
+                          Can’t go in a QuickBooks Online file: {blocker}
+                        </span>
+                      ))}
                       {desktopBlockers.map((blocker, idx) => (
                         <span key={idx} className="block font-medium text-red-900">
                           Can’t go in a QuickBooks Desktop file: {blocker}
@@ -451,6 +503,14 @@ export function QuickBooksExport({ api, support, readOnly }: {
           </ul>
         ))}
 
+        {hasMoreEntries && (
+          <div className="mt-3">
+            <Button variant="secondary" className={target} loading={loadingOlderEntries} onClick={loadOlderEntries}>
+              Show older entries
+            </Button>
+          </div>
+        )}
+
         {data && entries.length > 0 && (
           <div className="mt-4 space-y-3 border-t border-gray-200 pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -462,6 +522,22 @@ export function QuickBooksExport({ api, support, readOnly }: {
                 Debits {money(totalDebitCents)} · Credits {money(totalCreditCents)}
               </p>
             </div>
+
+            {selectedQuickBooksNames.length > 0 && (
+              <div className="space-y-1.5 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
+                <p className="font-semibold text-gray-950">Names to set up in QuickBooks first</p>
+                <p className="text-xs text-gray-600">
+                  These exact names go into the Name column for the ticked paydays. Make sure each one exists in {activeMeta.short} first.
+                </p>
+                <ul className="flex flex-wrap gap-2 pt-1">
+                  {selectedQuickBooksNames.map((name) => (
+                    <li key={name} className="rounded-md border border-gray-300 bg-white px-2.5 py-1 font-mono text-xs text-gray-900">
+                      {name}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {repeatSelected.length > 0 && (
               <div className="space-y-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
@@ -502,10 +578,22 @@ export function QuickBooksExport({ api, support, readOnly }: {
                   || selectedEntries.length > maxEntries
                   || !allRepeatsConfirmed
                 }
-                onClick={() => download({
-                  signed_entry_ids: selectedEntries.map((entry) => entry.id),
-                  ...(activeConfirmedRepeats.length > 0 ? { confirmed_repeat_entry_ids: activeConfirmedRepeats } : {}),
-                })}
+                onClick={() => {
+                  const confirmedRepeats: ConfirmedRepeatItem[] = repeatSelected
+                    .filter((entry) => activeConfirmedRepeats.includes(entry.id))
+                    .map((entry) => ({
+                      signed_entry_id: entry.id,
+                      latest_batch_id: entry.latest_export?.batch_id ?? null,
+                      export_status: entry.export_status,
+                      prior_journal_numbers: Array.from(
+                        new Set((entry.prior_revision_exports ?? []).map((item) => item.journal_number)),
+                      ).sort(),
+                    }));
+                  download({
+                    signed_entry_ids: selectedEntries.map((entry) => entry.id),
+                    ...(confirmedRepeats.length > 0 ? { confirmed_repeats: confirmedRepeats } : {}),
+                  });
+                }}
               >
                 <Download aria-hidden className="size-4" />
                 {activeMeta.button}
@@ -531,9 +619,10 @@ export function QuickBooksExport({ api, support, readOnly }: {
             <>
               <ul className="mt-3 divide-y divide-gray-200">
                 {allBatches.map((batch) => {
-                  const waitingEntries = batch.entries.filter((entry) => entry.import_status === 'downloaded');
-                  const refusedEntries = batch.entries.filter((entry) => entry.import_status === 'refused');
-                  const retryable = batch.entries.filter((entry) => entry.can_retry);
+                  const sentEntries = batch.entries.filter((entry) => entry.import_status !== 'not_sent');
+                  const waitingEntries = sentEntries.filter((entry) => entry.import_status === 'downloaded');
+                  const refusedEntries = sentEntries.filter((entry) => entry.import_status === 'refused');
+                  const retryable = sentEntries.filter((entry) => entry.can_retry);
                   return (
                     <li key={batch.id} className="space-y-3 py-4 first:pt-1">
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -548,7 +637,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
                             {' · '}Debits {money(batch.debit_cents)} · Credits {money(batch.credit_cents)}
                           </p>
                         </div>
-                        {canDownload && (
+                        {canDownload && sentEntries.length > 0 && (
                           <div className="flex flex-wrap gap-2">
                             {waitingEntries.length > 0 && (
                               <Button variant="secondary" className={target} disabled={saving} onClick={() => markWaitingImported(batch)}>
@@ -584,7 +673,7 @@ export function QuickBooksExport({ api, support, readOnly }: {
 
                       {refusedEntries.length > 0 && (
                         <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
-                          If QuickBooks refused an account name: fix the name in QuickBooks and retry this file, or fix it in Accounts, then withdraw and sign the entry again.
+                          If QuickBooks refused an account name: fix the name in QuickBooks and retry this file, or fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign the entry again.
                         </p>
                       )}
 
@@ -652,14 +741,14 @@ function ImportSteps({ edition }: { edition: QuickBooksEdition }) {
       </h2>
       {edition === 'quickbooks_online' ? (
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-sm text-gray-800">
-          <li>Make sure every account, and every person or agency in the Name column, already exists in QuickBooks Online with the exact same name (use Parent:Subaccount for subaccounts).</li>
+          <li>Make sure every account, and every person or agency listed above for the Name column, already exists in QuickBooks Online with the exact same name (use Parent:Subaccount for subaccounts).</li>
           <li>In QuickBooks Online, open <strong>Settings (Gear)</strong> → <strong>Account and settings</strong> → <strong>Advanced</strong> → <strong>Other preferences</strong> and turn on <strong>Warn if duplicate journal number is used</strong>. Temporarily turn off account numbers before importing.</li>
           <li>Open <strong>Settings (Gear)</strong> → <strong>Import Data</strong> → <strong>Journal Entries</strong>, upload the CSV file (if you downloaded a ZIP, unzip it and import each CSV file in order), match the columns (JournalNo, JournalDate, AccountName, Description, Debits, Credits, Name), and choose date format <strong>MM/DD/YYYY</strong>.</li>
           <li>Turn account numbers back on if you use them, then mark the result under Recent downloads below.</li>
         </ol>
       ) : (
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-sm text-gray-800">
-          <li>Back up your QuickBooks Desktop company file, switch to <strong>Single-User Mode</strong>, and make sure every account, and every person or agency in the Name column, already exists with the exact same name (IIF can create new accounts if a name is different).</li>
+          <li>Back up your QuickBooks Desktop company file, switch to <strong>Single-User Mode</strong>, and make sure every account, and every person or agency listed above for the Name column, already exists in QuickBooks Desktop with the exact same name (IIF can create new accounts if a name is different).</li>
           <li>In QuickBooks Desktop, open <strong>File</strong> → <strong>Utilities</strong> → <strong>Import</strong> → <strong>IIF Files</strong>, click <strong>Import IIF</strong>, and pick the downloaded <code>.iif</code> file. Do not choose “Import it for me. I’ll fix it later.”</li>
           <li>Review QuickBooks Desktop’s import results and check any error file for refused entries. QuickBooks Desktop does not check for duplicate journal numbers, so check before importing an entry more than once.</li>
           <li>Come back here and mark which entries imported or if QuickBooks refused any, so you can retry only the missing ones.</li>
@@ -676,13 +765,14 @@ function ImportOutcomeDialog({ batch, saving, errorText, onClose, onSave }: {
   onClose: () => void;
   onSave: (updates: ImportStatusUpdateItem[]) => void;
 }) {
+  const sentEntries = batch.entries.filter((entry) => entry.import_status !== 'not_sent');
   // Nothing is chosen by default so unchecked entries are never silently flipped to imported.
-  const [statuses, setStatuses] = useState<Partial<Record<number, ImportOutcome>>>({});
+  const [statuses, setStatuses] = useState<Partial<Record<number, StaffImportOutcome>>>({});
   const [notes, setNotes] = useState<Record<number, string>>(() =>
-    Object.fromEntries(batch.entries.map((entry) => [entry.signed_entry_id, entry.import_note ?? ''])),
+    Object.fromEntries(sentEntries.map((entry) => [entry.signed_entry_id, entry.import_note ?? ''])),
   );
 
-  const chosenUpdates: ImportStatusUpdateItem[] = batch.entries.flatMap((entry) => {
+  const chosenUpdates: ImportStatusUpdateItem[] = sentEntries.flatMap((entry) => {
     const picked = statuses[entry.signed_entry_id];
     if (!picked) return [];
     return [{
@@ -709,7 +799,7 @@ function ImportOutcomeDialog({ batch, saving, errorText, onClose, onSave }: {
         </DialogHeader>
         <form onSubmit={submit} className="mt-4 space-y-4">
           <ul className="max-h-72 space-y-3 overflow-y-auto pr-1">
-            {batch.entries.map((entry) => {
+            {sentEntries.map((entry) => {
               const status = statuses[entry.signed_entry_id];
               return (
                 <li key={entry.id} className="space-y-2 rounded-lg border border-gray-200 p-3 text-sm">
@@ -749,7 +839,7 @@ function ImportOutcomeDialog({ batch, saving, errorText, onClose, onSave }: {
                         />
                       </label>
                       <p className="text-xs text-amber-900">
-                        If QuickBooks refused an account name, fix the name in QuickBooks and retry, or fix it in Accounts, then withdraw and sign again.
+                        If QuickBooks refused an account name, fix the name in QuickBooks and retry, or fix it in Accounts (and use the same new name in QuickBooks), then withdraw and sign again.
                       </p>
                     </div>
                   )}
@@ -778,6 +868,9 @@ function needsRepeatConfirmation(entry: ExportableEntry) {
 
 function priorRevisionSummary(priorRevs: NonNullable<ExportableEntry['prior_revision_exports']>) {
   const nums = Array.from(new Set(priorRevs.map((item) => item.journal_number))).join(', ');
+  if (priorRevs.every((item) => item.import_status === 'refused')) {
+    return `Earlier signed version (${nums}) was marked refused and shouldn’t be in QuickBooks. Take a look before including this version.`;
+  }
   const anyImported = priorRevs.some((item) => item.import_status === 'imported');
   const statusDetail = anyImported ? 'marked imported' : 'import status not marked';
   return `Earlier signed version (${nums}, ${statusDetail}) was in a QuickBooks file. Delete or reverse ${nums} in QuickBooks first.`;
@@ -797,6 +890,9 @@ function repeatConfirmationText(
     return `Yes, include ${title} (${num}) again — QuickBooks Desktop does not block duplicate journal numbers, so I checked QuickBooks first.`;
   }
   const nums = Array.from(new Set(priorRevs.map((item) => item.journal_number))).join(', ');
+  if (priorRevs.every((item) => item.import_status === 'refused')) {
+    return `Yes, include ${title} — earlier journal ${nums} was marked refused and I checked that it is not in QuickBooks.`;
+  }
   return `Yes, include ${title} — I deleted or reversed earlier journal ${nums} in QuickBooks (or confirmed it was not imported).`;
 }
 
@@ -852,6 +948,7 @@ function batchEntryStatus(entry: ExportBatchEntry) {
   switch (entry.import_status) {
     case 'imported': return 'Imported';
     case 'refused': return 'Refused by QuickBooks';
+    case 'not_sent': return 'No file was sent';
     case 'downloaded': return 'Waiting to import';
   }
 }
