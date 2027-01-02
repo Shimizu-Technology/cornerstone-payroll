@@ -12,7 +12,7 @@ describe('getCompanySwitchRedirect', (): void => {
 
   it('keeps the close-out checklist open for the newly selected client', (): void => {
     expect(getCompanySwitchRedirect('/companies/7/closeout-checklist', 12)).toEqual({
-      notice: 'Switched clients. Showing the close-out checklist for the selected client.',
+      notice: 'Switched clients. Showing the payday checklist for the selected client.',
       to: '/companies/12/closeout-checklist',
     });
   });

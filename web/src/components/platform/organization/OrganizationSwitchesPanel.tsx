@@ -26,8 +26,8 @@ import type { OrganizationPanelProps } from './access';
 /** What each switch does, and what turning it off means, in plain English. */
 const SWITCH_COPY: Record<string, { what: string; off: string }> = {
   'org.firm_ops.enabled': {
-    what: 'Turns on the firm’s operational workflows for every client, starting with the close-out checklist added to each pay run.',
-    off: 'New pay runs stop getting the firm’s close-out checklist. Checklists already on pay runs, and every firm record, stay as they are.',
+    what: 'Turns on the firm’s operational workflows for every client, starting with the payday checklist added to each pay run.',
+    off: 'New pay runs stop getting the firm’s payday checklist. Checklists already on pay runs, and every firm record, stay as they are.',
   },
   'org.tax_staff_shared_login': {
     what: 'Lets staff with a Tax access grant sign in to the tax practice with their payroll login.',

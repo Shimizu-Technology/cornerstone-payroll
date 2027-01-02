@@ -80,7 +80,7 @@ const change: AuditLogEntry = {
 function response(data: AuditLogEntry[], page: number, totalPages: number) {
   return {
     data,
-    meta: { current_page: page, per_page: 50, total_count: 2, total_pages: totalPages },
+    meta: { current_page: page, per_page: 20, total_count: 2, total_pages: totalPages },
   };
 }
 
@@ -113,13 +113,13 @@ describe('AuditLogs pagination', () => {
       ], 2, 2));
 
     render(<MemoryRouter><AuditLogs /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Load more activity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 20 more' }));
 
-    expect(await screen.findAllByText('Morgan Manager downloaded the payroll register · 2 access records')).toHaveLength(2);
-    expect(apiMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, per_page: 50 }));
+    expect(await screen.findByText('Morgan Manager downloaded the payroll register · 2 access records')).toBeTruthy();
+    expect(apiMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, per_page: 20 }));
   });
 
-  it('shows Clerk account and session IDs in the selected row’s technical evidence', async () => {
+  it('shows Clerk account and session IDs in the selected row’s technical details', async () => {
     const activity = {
       ...change,
       metadata: { clerk_sign_in_as: { account_id: 'user_fixture_dashboard', actor_session_id: 'sess_fixture_actor', session_id: 'sess_fixture_sign_in' } },
@@ -127,17 +127,42 @@ describe('AuditLogs pagination', () => {
     apiMocks.list.mockResolvedValueOnce(response([activity], 1, 1));
 
     render(<MemoryRouter><AuditLogs /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('row', { name: /Morgan Manager updated Ada Payroll/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Morgan Manager updated Ada Payroll/ }));
 
-    expect(screen.getAllByText('Technical evidence')).toHaveLength(2);
+    expect(screen.getByText('Technical details')).toBeTruthy();
     const labelsAndIds = [
       ['Clerk account ID', 'user_fixture_dashboard'],
       ['Clerk actor session ID', 'sess_fixture_actor'],
       ['Clerk sign-in session ID', 'sess_fixture_sign_in'],
     ];
     for (const [label, id] of labelsAndIds) {
-      expect(screen.getAllByText(label).map(term => term.nextElementSibling?.textContent)).toEqual([id, id]);
+      expect(screen.getAllByText(label).map(term => term.nextElementSibling?.textContent)).toEqual([id]);
     }
+  });
+
+  it('shows one line an entry under its Guam day, and opens it to everything recorded', async () => {
+    const earlier = { ...change, id: 202, display_action: 'Morgan Manager updated Bo Lindqvist', request_id: 'request-202', created_at: '2026-09-22T10:00:00Z',
+      written_from: 'Run by an operator, not from the app',
+      changes: { notes: [], groups: [{ record: 'Time rules', event: 'Changed', changes: [
+        { label: 'Weekly alert', before: 'blank', after: '40 hours', hidden: false }, { label: 'Early clock in', before: '5 minutes', after: '10 minutes', hidden: false }] }] } };
+    apiMocks.list.mockResolvedValueOnce(response([change, earlier], 1, 1));
+    render(<MemoryRouter><AuditLogs /></MemoryRouter>);
+
+    const today = await screen.findByRole('region', { name: 'Wednesday, Sep 23, 2026' });
+    expect(today.querySelectorAll('li')).toHaveLength(1);
+    const line = screen.getByRole('button', { name: /updated Bo Lindqvist/ });
+    expect(screen.getByRole('region', { name: 'Tuesday, Sep 22, 2026' }).contains(line)).toBe(true);
+    expect(line.textContent).toContain('Weekly alert set to 40 hours · 1 more');
+    // The address and exact time wait in the details.
+    expect(document.body.textContent).not.toContain('192.0.2.10');
+    expect(screen.getByText('Showing 2 of 2')).toBeTruthy();
+
+    fireEvent.click(line);
+    expect(line.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('region', { name: 'What changed' }).textContent).toMatch(/Weekly alert set to 40 hours.*Early clock in: 5 minutes.*10 minutes/);
+    expect(screen.getByText('Run by an operator, not from the app · IP 192.0.2.10')).toBeTruthy();
+    fireEvent.click(line);
+    expect(screen.queryByRole('region', { name: 'What changed' })).toBeNull();
   });
 
   it('retries a failed page without replacing the rows already loaded', async () => {
@@ -149,13 +174,13 @@ describe('AuditLogs pagination', () => {
       ], 2, 2));
 
     render(<MemoryRouter><AuditLogs /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Load more activity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 20 more' }));
 
     expect(await screen.findByText('Older activity could not be loaded')).toBeTruthy();
-    expect(screen.getAllByText('Morgan Manager downloaded the payroll register')).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Try loading more activity again' }));
+    expect(screen.getByText('Morgan Manager downloaded the payroll register')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
-    expect(await screen.findAllByText('Morgan Manager downloaded the payroll register · 2 access records')).toHaveLength(2);
+    expect(await screen.findByText('Morgan Manager downloaded the payroll register · 2 access records')).toBeTruthy();
     expect(apiMocks.list).toHaveBeenCalledTimes(3);
   });
 
@@ -178,7 +203,7 @@ describe('AuditLogs pagination', () => {
         <Navigation /><AuditLogs />
       </MemoryRouter>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Load more activity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 20 more' }));
     expect((await screen.findAllByText('Kitchen change page 2')).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole('button', { name: 'Browser back' }));
@@ -186,7 +211,7 @@ describe('AuditLogs pagination', () => {
     expect(screen.queryAllByText(/Kitchen change|Firm change page 2/)).toHaveLength(0);
     expect(apiMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, company_id: undefined }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load more activity' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show 20 more' }));
     expect((await screen.findAllByText('Firm change page 2')).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: 'Menu link' }));
     await waitFor(() => expect(apiMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 })));
@@ -202,11 +227,11 @@ describe('AuditLogs pagination', () => {
     });
 
     render(<MemoryRouter><AuditLogs /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Load more activity' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 20 more' }));
     await waitFor(() => expect(apiMocks.list).toHaveBeenCalledWith(expect.objectContaining({ page: 2 })));
 
     fireEvent.change(screen.getByLabelText('Search'), { target: { value: 'employees' } });
-    expect(await screen.findAllByText('Morgan Manager updated Ada Payroll')).toHaveLength(2);
+    expect(await screen.findByText('Morgan Manager updated Ada Payroll')).toBeTruthy();
 
     await act(async () => {
       pendingPage.resolve(response([
@@ -216,7 +241,7 @@ describe('AuditLogs pagination', () => {
     });
 
     expect(screen.queryByText('Morgan Manager downloaded the payroll register · 2 access records')).toBeNull();
-    expect(screen.getAllByText('Morgan Manager updated Ada Payroll')).toHaveLength(2);
+    expect(screen.getByText('Morgan Manager updated Ada Payroll')).toBeTruthy();
   });
 
   it('applies record filters from a record history link and clears them with the URL', async () => {
@@ -301,7 +326,7 @@ describe('AuditLogs client and worker filters', () => {
     }], 1, 1));
     render(<MemoryRouter><AuditLogs /></MemoryRouter>);
 
-    expect(await screen.findAllByText('Pay rate: $18.00 → $20.00 · starts Dec 1, 2026')).toHaveLength(2);
+    expect(await screen.findByText('Pay rate: $18.00 → $20.00 · starts Dec 1, 2026')).toBeTruthy();
   });
 
   it('offers to show everyone when the worker in a link is not one this person can see', async () => {

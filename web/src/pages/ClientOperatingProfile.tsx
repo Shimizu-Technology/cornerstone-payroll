@@ -193,13 +193,13 @@ function FirmDefaultsBody({ layered, companyId, canAdopt, onAdopt }: {
     <div className="space-y-3 text-sm text-neutral-700">
         {layered.legacy_pinned ? (
           <Alert tone="warning" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <span>This client is kept at its earlier values (Pinned to client), so the firm’s defaults don’t apply to it yet. Adopting makes every firm-defaultable setting follow the firm.</span>
+            <span>This client is kept at its earlier settings, so the firm’s defaults don’t apply to it yet. Adopting makes every firm-defaultable setting follow the firm.</span>
             {canAdopt && <Button type="button" variant="outline" className="flex-none" onClick={onAdopt}>Adopt firm defaults</Button>}
           </Alert>
         ) : (
           <p>{overrides === 0
             ? `Every firm-defaultable setting is inherited (${sourceText}).`
-            : `${overrides} firm-defaultable ${overrides === 1 ? 'setting is' : 'settings are'} this client’s own value (Client override)${overrides < layered.settings.length ? `; the rest are inherited (${sourceText})` : ''}.`}</p>
+            : `${overrides} firm-defaultable ${overrides === 1 ? 'setting is' : 'settings are'} this client’s own${overrides < layered.settings.length ? `; the rest are inherited (${sourceText})` : ''}.`}</p>
         )}
         <p>{layered.firm_default
           ? `Firm defaults version ${layered.firm_default.version} has been in effect since ${formatDate(layered.firm_default.effective_on)} · Guam (ChST).`
@@ -209,7 +209,7 @@ function FirmDefaultsBody({ layered, companyId, canAdopt, onAdopt }: {
             ? <Link className={INLINE_LINK} to={organizationPackagePath(FIRM_DEFAULTS_TAB)}>Firm defaults</Link>
             : <span>An organization admin manages the firm defaults.</span>}
           {canConfigureChecklist && (
-            <Link className={INLINE_LINK} to={companyCloseoutChecklistPath(companyId)}>Close-out checklist</Link>
+            <Link className={INLINE_LINK} to={companyCloseoutChecklistPath(companyId)}>Payday checklist</Link>
           )}
         </p>
     </div>

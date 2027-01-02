@@ -1,4 +1,4 @@
-import type { AuditLogEntry } from '@/services/api';
+import type { AuditLogChange, AuditLogEntry } from '@/services/api';
 import { formatDate } from '@/lib/display-date';
 
 export interface AuditChange {
@@ -177,6 +177,30 @@ export function auditChangeSummary(log: AuditLogEntry): string | null {
   return `Changed: ${names.join(', ')}${changes.length > 4 ? ` and ${changes.length - 4} more` : ''}`;
 }
 
+/** One change as a sentence part: "Pay rate: $15.00 → $16.00", "Weekly alert set to 40 hours". */
+function changeText(change: AuditLogChange): string {
+  if (change.hidden) return `${change.label} changed`;
+  if (isBlank(change.before)) return `${change.label} set to ${change.after}`;
+  if (isBlank(change.after)) return `${change.label} cleared, was ${change.before}`;
+  if (change.before === null || change.after === null) return `${change.label}: ${change.after ?? `was ${change.before}`}`;
+  return `${change.label}: ${change.before} → ${change.after}`;
+}
+
+/** The word payroll records for an empty value, as opposed to null: that side was never kept. */
+export function isBlank(value: string | null): boolean {
+  return value === 'blank';
+}
+
+/** What changed, short enough for the end of a list line. The opened entry lists every change. */
+export function auditRowSummary(log: AuditLogEntry): string | null {
+  const summary = auditChangeSummary(log);
+  // A pay change and a payroll calculation have their own shorter wording.
+  if (summary && (log.action === COMPENSATION_ACTION || (log.detail_lines?.length ?? 0) > 0)) return summary;
+  const changes = (log.changes?.groups ?? []).flatMap((group) => group.changes);
+  if (changes.length > 0) return `${changeText(changes[0])}${changes.length > 1 ? ` · ${changes.length - 1} more` : ''}`;
+  return log.changes?.notes[0] ?? summary;
+}
+
 /** Where an entry came from: an address, what the server knows about background work, or that nothing was kept. */
 export function auditOrigin(log: AuditLogEntry): string {
   const address = log.ip_address ? `IP ${log.ip_address}` : null;
@@ -254,7 +278,8 @@ function groupIdentity(log: AuditLogEntry): string {
   return [log.user_id ?? log.actor_email ?? log.user_name, log.company_id, report, format, target, log.display_action ?? ''].join('|');
 }
 
-function guamCalendarDay(timestamp: string): string {
+/** The Guam day a moment fell on, as YYYY-MM-DD. */
+export function guamCalendarDay(timestamp: string): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Pacific/Guam',
     year: 'numeric',

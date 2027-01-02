@@ -575,14 +575,14 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await page.goto('/companies/8/operating-profile');
     await openPart(page, 'Client portal', { edit: true });
     const sensitiveB = page.locator('[data-setting-meta="client_portal.sensitive_documents_visible"]');
-    await expect(sensitiveB.getByText('Source: Client override', { exact: true })).toBeVisible();
+    await expect(sensitiveB.getByText('Source: Client’s own setting', { exact: true })).toBeVisible();
     await sensitiveB.getByRole('button', { name: 'Reset Sensitive documents visible to client users to inherited' }).click();
     const dialog = page.getByRole('dialog', { name: 'Reset Sensitive documents visible to client users to inherited?' });
     await expect(dialog.getByLabel('Effective date · Guam (ChST)')).toHaveValue(today);
     await dialog.getByLabel('Reason for this change').fill('Follow the platform again');
     await dialog.getByRole('button', { name: 'Reset to inherited' }).click();
-    await expect(page.getByText(/reset to inherited, in effect today\. Sensitive documents visible to client users: Hidden from client users \(Platform default\)/)).toBeVisible();
-    await expect(sensitiveB.getByText('Source: Platform default', { exact: true })).toBeVisible();
+    await expect(page.getByText(/reset to inherited, in effect today\. Sensitive documents visible to client users: Hidden from client users \(Standard setting\)/)).toBeVisible();
+    await expect(sensitiveB.getByText('Source: Standard setting', { exact: true })).toBeVisible();
     expect(world.writes.at(-1)!.body).toEqual({ effective_on: today, reason: 'Follow the platform again', lock_version: 5, reset_override_keys: ['client_portal.sensitive_documents_visible'] });
 
     // Then Client B overrides its access window while its employee app is still off, from the next draft period.
@@ -601,7 +601,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     const metaB = page.locator('[data-setting-meta="employee_portal.former_access_years"]');
     await expect(employeeApp.getByText(/A change is already set to start Dec 14, 2026/)).toBeVisible();
     await employeeApp.getByRole('button', { name: /^Edit / }).click();
-    await expect(metaB.getByText('Source: Client override', { exact: true })).toBeVisible();
+    await expect(metaB.getByText('Source: Client’s own setting', { exact: true })).toBeVisible();
     await expect(metaB.getByText('Inherited value: 5 years.')).toBeVisible();
     await expect(yearsB).toHaveValue('3');
     expect(world.profiles[8].explicit).toEqual({});
@@ -610,9 +610,9 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     // A legacy-pinned client adopts the firm defaults; its tip value moves, so it starts at the next draft period.
     await page.goto('/companies/10/operating-profile');
     await openPart(page, 'Firm defaults');
-    await expect(page.getByText(/This client is kept at its earlier values \(Pinned to client\)/)).toBeVisible();
+    await expect(page.getByText(/This client is kept at its earlier settings/)).toBeVisible();
     await openPart(page, 'Payroll files you import', { edit: true });
-    await expect(page.getByText('Source: Pinned to client', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await expect(page.getByText('Source: Kept its earlier setting', { exact: true }).filter({ visible: true }).first()).toBeVisible();
     await openPart(page, 'Firm defaults');
     await page.getByRole('button', { name: 'Adopt firm defaults' }).click();
     const adopt = page.getByRole('dialog', { name: 'Adopt firm defaults for Harbor Bakery?' });
@@ -655,7 +655,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await own.getByLabel('Category').selectOption('benefits_remittance');
     await own.getByRole('button', { name: 'Add item' }).click();
     await page.getByRole('button', { name: 'Save checklist' }).click();
-    await expect(page.getByText(/Close-out checklist saved/)).toBeVisible();
+    await expect(page.getByText(/Payday checklist saved/)).toBeVisible();
     expect(world.writes.at(-1)!.body).toEqual({ items: [expect.objectContaining({ item_key: 'company_401_k_remittance', label: '401(k) remittance' })],
       expected_revision: '0'.repeat(64) });
 
@@ -758,7 +758,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       world.checklistSaves[7] = 1;
       await page.getByRole('table').getByRole('checkbox', { name: 'Include Confirm EFTPS deposit on pay runs' }).uncheck();
       await page.getByRole('button', { name: 'Save checklist' }).click();
-      const conflict = page.getByRole('alert').filter({ hasText: 'Someone else changed this client’s close-out checklist' });
+      const conflict = page.getByRole('alert').filter({ hasText: 'Someone else changed this client’s payday checklist' });
       await expect(conflict).toBeVisible();
       expect(world.overrides[7]).toEqual([theirs]);
       await expect(page.getByRole('button', { name: 'Save checklist' })).toBeDisabled();

@@ -64,9 +64,9 @@ describe('Firm close-out checklist defaults', () => {
     const user = userEvent.setup();
     const [core, items] = await screen.findAllByRole('table');
     const drop = within(core).getByRole('row', { name: /Drop off tax checks/ });
-    expect(within(drop).getByText('Platform default')).toBeTruthy();
+    expect(within(drop).getByText('Standard setting')).toBeTruthy();
     await user.selectOptions(within(drop).getByRole('combobox', { name: 'Due days from payday for Drop off tax checks' }), '2');
-    expect(within(drop).getByText('Firm default')).toBeTruthy();
+    expect(within(drop).getByText('Set by your firm')).toBeTruthy();
     await user.click(within(core).getByRole('checkbox', { name: 'Include Prepare payroll checks' }));
 
     fireEvent.change(within(items).getByRole('textbox', { name: 'Name of firm item 2' }), { target: { value: 'Email client the payroll summary' } });
@@ -111,8 +111,8 @@ describe('Firm close-out checklist defaults', () => {
   it('explains when new pay runs do not get the checklist yet, with a way to the switch', async () => {
     vi.mocked(closeoutChecklistsApi.getOrganization).mockResolvedValue(status({ generation: { firm_ops_permitted: true, firm_ops_switch_on: false, active: false } }));
     open();
-    expect(await screen.findByText('Payday checklists are off. Turn on Firm Operations to add this checklist to the next pay run you commit.')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open organization switches' }).getAttribute('href')).toContain('tab=switches');
+    expect(await screen.findByText('Payday checklists are off. Turn on Firm Operations to add this checklist to the next payroll you finish.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Go to the switch' }).getAttribute('href')).toContain('tab=switches');
   });
 
   it('blocks a blank item name and shows a server refusal without losing the draft', async () => {
@@ -176,11 +176,11 @@ describe('Firm close-out checklist defaults', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Payroll is briefly paused for maintenance. Nothing was saved. Try again in a few minutes.');
   });
 
-  it('shows positive read-only due offsets with a plus sign', async () => {
+  it('shows positive read-only due offsets in words', async () => {
     vi.mocked(closeoutChecklistsApi.getOrganization).mockResolvedValue(status());
     open({ lock: { kind: 'contained', companyName: 'Demo Diner', liveCompany: null } });
     const [core] = await screen.findAllByRole('table');
-    expect(within(within(core).getByRole('row', { name: /Drop off tax checks/ })).getByText('+1')).toBeTruthy();
+    expect(within(within(core).getByRole('row', { name: /Drop off tax checks/ })).getByText('1 day after payday')).toBeTruthy();
   });
 
   it('gives a re-added item a new key, so it never picks up an archived item’s client changes', async () => {

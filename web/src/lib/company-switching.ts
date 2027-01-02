@@ -16,7 +16,7 @@ export function getCompanySwitchRedirect(pathname: string, nextCompanyId?: numbe
   if (nextCompanyId && matchPath('/companies/:companyId/closeout-checklist', pathname)) {
     // Unsaved checklist drafts are stored per client, so nothing carries across.
     return {
-      notice: 'Switched clients. Showing the close-out checklist for the selected client.',
+      notice: 'Switched clients. Showing the payday checklist for the selected client.',
       to: companyCloseoutChecklistPath(nextCompanyId),
     };
   }

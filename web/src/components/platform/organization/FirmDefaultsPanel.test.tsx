@@ -61,22 +61,34 @@ afterEach(() => { cleanup(); setClerkImpersonating(false); });
 
 // Typing-heavy journeys; leave room on a busy CI runner.
 describe('Firm configuration defaults', { timeout: 15_000 }, () => {
-  it('shows the current firm defaults beside the platform defaults, with two-way links', async () => {
+  it('shows each setting’s value in use once, with two-way links', async () => {
     open();
-    const table = await screen.findByRole('table');
-    const tips = within(table).getByRole('row', { name: /Default tip treatment/ });
-    expect(within(tips).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Paid on the check', 'Paid on the check', 'Yes']);
-    expect(within(table).getByRole('row', { name: /Overtime calculation mode/ }).textContent).toContain('No firm default');
-    expect(screen.getByText(/4 clients inherit firm defaults today/)).toBeTruthy();
-    expect(screen.getByText(/Version 3, in effect since Dec 1, 2026 · Guam \(ChST\)/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'See how Example Client inherits them' }).getAttribute('href')).toBe('/companies/7/operating-profile');
+    // The form shows each value in use once; there is no second list of the same settings above it.
+    const tips = await screen.findByRole('region', { name: 'Are tips on an imported payroll paid on the check?' });
+    expect(within(tips).getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'paid_in_check');
+    const overtime = screen.getByRole('region', { name: 'How is overtime worked out?' });
+    expect(overtime.textContent).toContain('Used now: Weekly split, Aligned (standard setting)');
+    expect(within(overtime).queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByText('4 clients follow these settings.')).toBeTruthy();
+    expect(screen.getByText(/Used since Dec 1, 2026 · Guam \(ChST\) \(version 3\)/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'See what Example Client uses' }).getAttribute('href')).toBe('/companies/7/operating-profile');
     expect(screen.getByRole('link', { name: 'Payday checklist' }).getAttribute('href')).toContain('tab=checklists');
+  });
+
+  it('says first that no client follows these settings, and that saving changes none', async () => {
+    vi.mocked(firmConfigDefaultsApi.get).mockResolvedValue(defaults({ inheriting_company_count: 0 }));
+    open();
+    const notice = await screen.findByText('No clients follow these settings right now.');
+    expect(notice.compareDocumentPosition(screen.getByRole('form', { name: 'Change firm defaults' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.setup().selectOptions(screen.getByRole('combobox', { name: 'Default tip treatment' }), 'already_paid_out');
+    expect(screen.getByText('Saving changes 0 clients. It applies once a client follows these settings.')).toBeTruthy();
   });
 
   it('shows the firm defaults but no form to change them during Sign in as, and says why once', async () => {
     setClerkImpersonating(true);
     open();
-    expect(await screen.findByRole('table')).toBeTruthy();
+    expect(await screen.findByRole('list', { name: 'Used now' })).toBeTruthy();
     expect(screen.getAllByText(SUPPORT_SESSION_ACCESS_NOTE)).toHaveLength(1);
     expect(screen.queryByRole('form', { name: 'Change firm defaults' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save firm defaults' })).toBeNull();
@@ -91,15 +103,15 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     const form = await screen.findByRole('form', { name: 'Change firm defaults' });
     expect(within(form).getByLabelText('Effective date · Guam (ChST)')).toHaveProperty('value', '2026-12-07');
     await user.selectOptions(within(form).getByRole('combobox', { name: 'Default tip treatment' }), 'already_paid_out');
-    const overtime = within(form).getByRole('region', { name: 'Overtime and workweek alignment' });
-    await user.click(within(overtime).getByLabelText('Set a firm default'));
+    const overtime = within(form).getByRole('region', { name: 'How is overtime worked out?' });
+    await user.click(within(overtime).getByLabelText('Choose for your firm'));
     await user.selectOptions(within(overtime).getByLabelText('Overtime calculation mode'), 'source_reports');
     await user.selectOptions(within(overtime).getByLabelText('Workweek alignment policy'), 'warn_if_offset');
-    const sensitive = within(form).getByRole('region', { name: 'Sensitive documents visible to client users' });
-    await user.click(within(sensitive).getByLabelText('Set a firm default'));
+    const sensitive = within(form).getByRole('region', { name: 'Can client users see documents marked sensitive?' });
+    await user.click(within(sensitive).getByLabelText('Choose for your firm'));
     await user.selectOptions(within(sensitive).getByRole('combobox', { name: 'Sensitive documents visible to client users' }), 'true');
-    const years = within(form).getByRole('region', { name: 'Former employee portal access window (years)' });
-    await user.click(within(years).getByLabelText('Set a firm default'));
+    const years = within(form).getByRole('region', { name: 'How long can former employees still sign in?' });
+    await user.click(within(years).getByLabelText('Choose for your firm'));
     const input = within(years).getByRole('spinbutton', { name: 'Former employee portal access window (years)' });
     await user.clear(input);
     await user.type(input, '5');
@@ -117,12 +129,12 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     expect(window.sessionStorage.getItem('firm-defaults-draft:2:1')).toBeNull();
   });
 
-  it('explains the 29 CFR §778.104 pairing and blocks Warn if offset without Source reports before submit', async () => {
+  it('explains the one-week-at-a-time overtime rule in plain words and blocks Warn if offset without Source reports before submit', async () => {
     open();
     const user = userEvent.setup();
-    const overtime = await screen.findByRole('region', { name: 'Overtime and workweek alignment' });
-    expect(within(overtime).getByText(/29 CFR §778.104:/)).toBeTruthy();
-    await user.click(within(overtime).getByLabelText('Set a firm default'));
+    const overtime = await screen.findByRole('region', { name: 'How is overtime worked out?' });
+    await user.click(within(overtime).getByLabelText('Choose for your firm'));
+    expect(within(overtime).getByText(/Overtime is counted one week at a time/)).toBeTruthy();
     const alignment = within(overtime).getByLabelText('Workweek alignment policy');
     expect(within(alignment).getByRole('option', { name: 'Warn if offset (needs Source reports)' })).toBeTruthy();
     await user.selectOptions(alignment, 'warn_if_offset');
@@ -167,8 +179,8 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Nothing was saved: this would change pay Harbor Bakery already calculated.');
-    expect(alert.textContent).toContain('Blocking client: Harbor Bakery');
-    expect(alert.textContent).toContain('Earliest safe effective date: Dec 14, 2026 · Guam (ChST)');
+    expect(alert.textContent).toContain('Client in the way: Harbor Bakery');
+    expect(alert.textContent).toContain('Earliest date that works: Dec 14, 2026 · Guam (ChST)');
     await user.click(within(alert).getByRole('button', { name: 'Use Dec 14, 2026 as the effective date' }));
     expect(screen.getByLabelText('Effective date · Guam (ChST)')).toHaveProperty('value', '2026-12-14');
     await user.click(screen.getByRole('button', { name: 'Save firm defaults' }));
@@ -198,10 +210,10 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2027-02-01' } });
     // The tip default shown is the Jan 1 value the Feb 1 version would start from.
     expect(within(form).getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'already_paid_out');
-    const sensitive = within(form).getByRole('region', { name: 'Sensitive documents visible to client users' });
-    await user.click(within(sensitive).getByLabelText('Set a firm default'));
+    const sensitive = within(form).getByRole('region', { name: 'Can client users see documents marked sensitive?' });
+    await user.click(within(sensitive).getByLabelText('Choose for your firm'));
     await user.selectOptions(within(sensitive).getByRole('combobox', { name: 'Sensitive documents visible to client users' }), 'true');
-    expect(within(form).getByText(/Sensitive documents visible to client users: no firm default → Visible to client users/)).toBeTruthy();
+    expect(within(form).getByText(/Sensitive documents visible to client users: standard setting → Visible to client users/)).toBeTruthy();
     expect(within(form).queryByText(/Default tip treatment:/)).toBeNull();
     await user.type(within(form).getByLabelText('Reason for this change'), 'Portal policy');
     await user.click(within(form).getByRole('button', { name: 'Save firm defaults' }));
@@ -216,8 +228,8 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     vi.mocked(firmConfigDefaultsApi.get).mockResolvedValue(defaults({ current_version: 4, scheduled: [scheduled] }));
     open();
     const form = await screen.findByRole('form', { name: 'Change firm defaults' });
-    const years = within(form).getByRole('region', { name: 'Former employee portal access window (years)' });
-    await userEvent.setup().click(within(years).getByLabelText('Set a firm default'));
+    const years = within(form).getByRole('region', { name: 'How long can former employees still sign in?' });
+    await userEvent.setup().click(within(years).getByLabelText('Choose for your firm'));
     fireEvent.change(within(years).getByRole('spinbutton', { name: 'Former employee portal access window (years)' }), { target: { value: '7' } });
     fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2027-03-01' } });
     expect(within(form).getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'already_paid_out');
@@ -232,7 +244,7 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     const form = await screen.findByRole('form', { name: 'Change firm defaults' });
     fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2027-01-01' } });
     fireEvent.change(within(form).getByLabelText('Reason for this change'), { target: { value: 'Nothing new' } });
-    expect(within(form).getByText('Change a default above to save.')).toBeTruthy();
+    expect(within(form).getByText('Nothing to save yet.')).toBeTruthy();
     expect(within(form).getByRole('button', { name: 'Save firm defaults' })).toHaveProperty('disabled', true);
     // A date before it still offers to cancel it.
     fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2026-12-20' } });
@@ -247,7 +259,7 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     const user = userEvent.setup();
     const form = await screen.findByRole('form', { name: 'Change firm defaults' });
     fireEvent.change(within(form).getByLabelText('Effective date · Guam (ChST)'), { target: { value: '2027-02-01' } });
-    const overtime = within(form).getByRole('region', { name: 'Overtime and workweek alignment' });
+    const overtime = within(form).getByRole('region', { name: 'How is overtime worked out?' });
     // Only the mode changes; alignment is recorded as it stands (Aligned).
     await user.selectOptions(within(overtime).getByRole('combobox', { name: 'Overtime calculation mode' }), 'daily_records');
     // Back before the scheduled version, where the firm sets no overtime pair: the pair goes out whole, not half.
@@ -304,16 +316,16 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
     clock.today = '2026-12-08';
     act(() => { window.dispatchEvent(new Event('focus')); });
     await waitFor(() => expect(firmConfigDefaultsApi.get).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText(/in effect since Dec 8, 2026/)).toBeTruthy();
-    expect(within(screen.getByRole('table')).getByRole('row', { name: /Former employee portal access window/ }).textContent).toContain('4 years');
+    expect(await screen.findByText(/Used since Dec 8, 2026/)).toBeTruthy();
+    expect(screen.getByRole('spinbutton', { name: 'Former employee portal access window (years)' })).toHaveProperty('value', '4');
     expect(screen.getByRole('combobox', { name: 'Default tip treatment' })).toHaveProperty('value', 'already_paid_out');
   });
 
   it('rejects an out-of-range former access window before submit', async () => {
     open();
     const user = userEvent.setup();
-    const years = await screen.findByRole('region', { name: 'Former employee portal access window (years)' });
-    await user.click(within(years).getByLabelText('Set a firm default'));
+    const years = await screen.findByRole('region', { name: 'How long can former employees still sign in?' });
+    await user.click(within(years).getByLabelText('Choose for your firm'));
     const input = within(years).getByRole('spinbutton', { name: 'Former employee portal access window (years)' });
     fireEvent.change(input, { target: { value: '12' } });
     expect(within(years).getByRole('alert').textContent).toBe('Enter a whole number from 1 to 10.');
@@ -366,13 +378,13 @@ describe('Firm configuration defaults', { timeout: 15_000 }, () => {
   it('explains the lock to a plain admin without calling the API', async () => {
     open({ role: 'admin' });
     expect(screen.getByText(/only organization admins and platform administrators can see and change them/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'See how Example Client inherits them' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'See what Example Client uses' })).toBeTruthy();
     expect(firmConfigDefaultsApi.get).not.toHaveBeenCalled();
   });
 
   it('shows the defaults read only while a demo or practice client is selected', async () => {
     open({ lock: { kind: 'contained', companyName: 'Demo Diner', liveCompany: null } });
-    expect(await screen.findByRole('table')).toBeTruthy();
+    expect(await screen.findByRole('list', { name: 'Used now' })).toBeTruthy();
     expect(screen.queryByRole('form', { name: 'Change firm defaults' })).toBeNull();
     expect(screen.getByText('Firm defaults can be reviewed here. To change them, switch to a live client first.')).toBeTruthy();
   });

@@ -86,7 +86,7 @@ export function AuditEventDetails({ group }: AuditEventDetailsProps): ReactEleme
       )}
 
       {hasTechnicalEvidence && (
-        <Disclosure label="Technical evidence">
+        <Disclosure label="Technical details">
           <div className="space-y-3 rounded-xl bg-neutral-50 p-4 text-sm">
             {group.entries.map((entry) => (
               <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2" key={entry.id}>

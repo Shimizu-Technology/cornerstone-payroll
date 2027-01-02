@@ -15,7 +15,7 @@ import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
 import { cn, formatGuamDateTime } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  CHECKLIST_LABEL_MAX_LENGTH, CORE_STEP_LABELS, MAX_FIRM_TEMPLATES, categoryLabel, closeoutChecklistsApi, newFirmItemKey, signalLabel,
+  CHECKLIST_LABEL_MAX_LENGTH, CORE_STEP_LABELS, MAX_FIRM_TEMPLATES, categoryLabel, closeoutChecklistsApi, dueFromPaydayLabel, newFirmItemKey, signalLabel,
   type ChecklistCategory, type AutoCheckSignal, type CoreStepKey, type CoreStepSettings, type CustomItemTemplate, type OrganizationChecklistDefaults,
 } from '@/services/closeout-checklists';
 import type { OrganizationPanelProps } from './access';
@@ -134,7 +134,7 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
     <div className="space-y-5">
       <div className="space-y-2 text-sm leading-6 text-neutral-700">
         <p>
-          This checklist includes the four core steps and the firm’s own steps. Clients can rename or turn off steps and add their own.
+          This checklist includes the four standard steps and the firm’s own steps. Clients can rename or turn off steps and add their own.
           Once checklists are on, new or changed steps show up on pay runs you commit after you save. Earlier checklists keep their steps.
         </p>
         <p className="flex flex-wrap gap-x-4 gap-y-1">
@@ -143,17 +143,17 @@ export function ChecklistDefaultsPanel({ access }: OrganizationPanelProps) {
         </p>
       </div>
       {!generation.firm_ops_permitted ? (
-        <Alert tone="info">Firm Operations isn’t in the organization’s package, so pay runs don’t get a payday checklist yet. You can still prepare these defaults; a platform administrator can add Firm Operations under Organization package.</Alert>
+        <Alert tone="info">Your plan doesn’t include the payday checklist yet. Ask support to add Firm Operations. You can still set up these steps; they start once it’s on.</Alert>
       ) : !generation.firm_ops_switch_on ? (
         <Alert tone="info" className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <span>Payday checklists are off. Turn on Firm Operations to add this checklist to the next pay run you commit.</span>
-          <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to="?tab=switches">Open organization switches</Link>
+          <span>Payday checklists are off. Turn on Firm Operations to add this checklist to the next payroll you finish.</span>
+          <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to="?tab=switches">Go to the switch</Link>
         </Alert>
       ) : <p className="text-sm font-medium text-success-800">Payday checklists are on.</p>}
       {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
       <ChecklistDefaultsEditor key={`${data.updated_at ?? 'new'}:${access.canManageFirmDefaults}:${saves}`} data={data} canManage={access.canManageFirmDefaults} userId={access.userId}
         organizationId={organizationId} lockedReason={access.lock?.kind === 'contained' ? 'To change these defaults, switch to a live client first.' : null}
-        onSaved={(next) => { setData(next); setSaves((count) => count + 1); setSaved('Payday checklist saved. Pay runs committed from now on use it; pay runs that already have a checklist keep theirs.'); }} />
+        onSaved={(next) => { setData(next); setSaves((count) => count + 1); setSaved('Payday checklist saved. Payrolls you finish from now on use it; payrolls that already have a checklist keep theirs.'); }} />
       {/* Below the editor, beside the Save button the person just pressed. */}
       {saved && <Alert tone="success" role="status">{saved}</Alert>}
     </div>
@@ -262,14 +262,14 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
       {!canManage && lockedReason && <Alert tone="info">{lockedReason}</Alert>}
 
       <Card>
-        <CardHeader><CardTitle>Core steps</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Standard steps</CardTitle></CardHeader>
         <CardContent className="space-y-3">
-          <p id={coreCaption} className="text-sm text-neutral-600">Due dates count days from payday (negative means before payday). A client’s own step settings override these.</p>
-          <Table aria-describedby={coreCaption} containerClassName="max-h-[24rem] rounded-xl border border-neutral-200">
+          <p id={coreCaption} className="text-sm text-neutral-600">A client’s own step settings win over these.</p>
+          <Table aria-describedby={coreCaption} containerClassName="rounded-xl border border-neutral-200">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <th scope="col" className={STICKY_CORNER_CELL}>Step</th>
-                {['Included', 'Due (days from payday)', 'Proof required', 'Source'].map((label) => <th key={label} scope="col" className={STICKY_HEADER_CELL}>{label}</th>)}
+                {['Included', 'Due', 'Proof required', 'Source'].map((label) => <th key={label} scope="col" className={STICKY_HEADER_CELL}>{label}</th>)}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -288,13 +288,12 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
                     </td>
                     <td className={BODY_CELL}>
                       {canManage
-                        ? <select aria-label={`Due days from payday for ${label}`} disabled={!editable} className={cn(control, 'w-28')}
+                        ? <select aria-label={`Due days from payday for ${label}`} disabled={!editable} className={cn(control, 'w-48')}
                           value={settings.due_offset_days_from_payday} onChange={(event) => setCore(step, { due_offset_days_from_payday: Number(event.target.value) })}>
                           {Array.from({ length: data.catalog.due_offset_range[1] - data.catalog.due_offset_range[0] + 1 }, (_, index) => data.catalog.due_offset_range[0] + index)
-                            .map((days) => <option key={days} value={days}>{days === 0 ? 'Payday' : days > 0 ? `+${days}` : String(days)}</option>)}
+                            .map((days) => <option key={days} value={days}>{dueFromPaydayLabel(days)}</option>)}
                         </select>
-                        : settings.due_offset_days_from_payday === 0 ? 'Payday'
-                          : settings.due_offset_days_from_payday > 0 ? `+${settings.due_offset_days_from_payday}` : settings.due_offset_days_from_payday}
+                        : dueFromPaydayLabel(settings.due_offset_days_from_payday)}
                     </td>
                     <td className={BODY_CELL}>
                       {canManage
@@ -302,7 +301,7 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
                           onChange={(event) => setCore(step, { proof_required: event.target.checked })} />
                         : settings.proof_required ? 'Yes' : 'No'}
                     </td>
-                    <td className={BODY_CELL}><Badge variant={fromFirm ? 'info' : 'default'}>{fromFirm ? 'Firm default' : 'Platform default'}</Badge></td>
+                    <td className={BODY_CELL}><Badge variant={fromFirm ? 'info' : 'default'}>{fromFirm ? 'Set by your firm' : 'Standard setting'}</Badge></td>
                   </TableRow>
                 );
               })}
@@ -312,20 +311,20 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
       </Card>
 
       <Card>
-        <CardHeader><CardTitle>Firm custom items</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Your firm’s items</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <p id={itemsCaption} className="text-sm text-neutral-600">
-            Added to each committed pay run after the core steps, in this order. A status hint only shows what the records say; it never checks an item off.
+            Added to each payroll you finish after the standard steps, in this order. “Show from records” tells staff what payroll has recorded; it never ticks the item for them.
           </p>
           {draft.templates.length === 0
             ? <div className="rounded-xl border border-dashed border-neutral-300 p-6 text-center text-sm text-neutral-700">
               No firm items yet. {canManage ? 'Add one below, for example “Confirm EFTPS deposit”.' : 'An organization admin can add them.'}
             </div>
-            : <Table aria-describedby={itemsCaption} containerClassName="max-h-[30rem] rounded-xl border border-neutral-200">
+            : <Table aria-describedby={itemsCaption} containerClassName="rounded-xl border border-neutral-200">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <th scope="col" className={STICKY_CORNER_CELL}>Item</th>
-                  {['Category', 'On new pay runs', 'Status hint', 'Proof required', ...(canManage ? ['Order and archive'] : [])].map((label) => (
+                  {['Category', 'On new pay runs', 'Show from records', 'Proof required', ...(canManage ? ['Order and archive'] : [])].map((label) => (
                     <th key={label} scope="col" className={STICKY_HEADER_CELL}>{label}</th>
                   ))}
                 </TableRow>
@@ -358,7 +357,7 @@ function ChecklistDefaultsEditor({ data, canManage, userId, organizationId, lock
                     </td>
                     <td className={BODY_CELL}>
                       {canManage
-                        ? <select aria-label={`Status hint for ${template.label || `item ${index + 1}`}`} disabled={!editable} className={cn(control, 'min-w-[13rem]')} value={template.auto_check_signal}
+                        ? <select aria-label={`Show from records for ${template.label || `item ${index + 1}`}`} disabled={!editable} className={cn(control, 'min-w-[13rem]')} value={template.auto_check_signal}
                           onChange={(event) => setTemplate(index, { auto_check_signal: event.target.value as AutoCheckSignal })}>
                           {data.catalog.auto_check_signals.map((signal) => <option key={signal} value={signal}>{signalLabel(signal)}</option>)}
                         </select>
@@ -470,7 +469,7 @@ function AddFirmItem({ disabled, full, categories, signals, onAdd }: {
           </select>
         </div>
         <div className="min-w-0 space-y-1.5">
-          <label htmlFor={signalId} className="text-sm font-medium text-neutral-900">Status hint</label>
+          <label htmlFor={signalId} className="text-sm font-medium text-neutral-900">Show from records</label>
           <select id={signalId} value={signal} disabled={disabled} className={control} onChange={(event) => setSignal(event.target.value as AutoCheckSignal)}>
             {signals.map((value) => <option key={value} value={value}>{signalLabel(value)}</option>)}
           </select>

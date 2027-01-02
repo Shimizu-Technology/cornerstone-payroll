@@ -36,12 +36,12 @@ module PlatformConfigCatalog
     Option.new(
       key: "tips.default", keys: %w[tips.default].freeze, owning_module: "core.payroll", pay_calc: true,
       validation: "One of #{OperatingProfileCatalog::TIPS_DEFAULTS.join(', ')}.",
-      help_text: "How imported tips default for clients that inherit it: paid on the check, or already paid out."
+      help_text: "For tips that come in on an imported file: paid on the check, or already paid out by the client."
     ),
     Option.new(
       key: "overtime.mode+workweek.alignment", keys: OVERTIME_PAIR, owning_module: "core.payroll", pay_calc: true,
       validation: "Set both together. Warn if offset requires Source reports (29 CFR 778.104).",
-      help_text: "How overtime is determined and whether an offset pay period may proceed with a warning."
+      help_text: "Where overtime hours come from, and whether a pay period that doesn't match the workweek can go ahead with a warning."
     ),
     # The payday settings propose dates for pay periods not yet created and
     # for payday edits; a stored pay date never moves when they change. So
@@ -56,13 +56,13 @@ module PlatformConfigCatalog
     Option.new(
       key: PaydayRule::CALENDAR_SETTING, keys: [ PaydayRule::CALENDAR_SETTING ].freeze, owning_module: "core.payroll", pay_calc: false,
       validation: "One of #{BankingCalendar::CALENDARS.join(', ')}.",
-      help_text: "Whether Guam-only holidays count as bank closures for paydays (fed_and_guam) or only Federal Reserve holidays (fed_only)."
+      help_text: "Whether paydays also move off Guam-only holidays, or only off Federal Reserve holidays."
     ),
     Option.new(
       key: "withholding.supplemental_method", keys: %w[withholding.supplemental_method].freeze,
       owning_module: "core.payroll", pay_calc: true,
       validation: "One of #{OperatingProfileCatalog::SUPPLEMENTAL_WITHHOLDING_METHODS.join(', ')}.",
-      help_text: "How bonus and commission runs withhold income tax for clients that inherit it: flat 22%, or aggregated with regular pay."
+      help_text: "A flat 22%, or worked out together with regular pay."
     ),
     Option.new(
       key: "client_portal.sensitive_documents_visible", keys: %w[client_portal.sensitive_documents_visible].freeze,

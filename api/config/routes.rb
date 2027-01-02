@@ -873,6 +873,7 @@ Rails.application.routes.draw do
           get :payday_calendar
           get :payday_proposal
           get :upcoming_paydays
+          get :payday_preview
         end
         resource :fulfillment_step_defaults, only: [ :show, :update ]
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do

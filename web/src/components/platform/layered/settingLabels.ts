@@ -52,13 +52,13 @@ export function settingValueLabel(key: string, value: SettingValue | undefined):
 }
 
 export const PROVENANCE_LABELS: Record<ProvenanceKey, string> = {
-  platform: 'Platform default',
-  workbook: 'Workbook default',
-  adapter: 'Adapter/Legacy settings',
+  platform: 'Standard setting',
+  workbook: 'From its payroll workbook',
+  adapter: 'From its file import',
   plan: 'Plan default',
   firm: 'Firm default',
-  client: 'Client override',
-  legacy_pinned: 'Pinned to client',
+  client: 'Client’s own setting',
+  legacy_pinned: 'Kept its earlier setting',
 };
 
 const PROVENANCE_HELP: Record<ProvenanceKey, string> = {

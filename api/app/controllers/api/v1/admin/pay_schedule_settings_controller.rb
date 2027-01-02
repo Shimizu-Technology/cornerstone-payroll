@@ -111,7 +111,48 @@ module Api
             status: :unprocessable_entity
         end
 
+        # GET /api/v1/admin/pay_schedule_settings/payday_preview
+        # What an unsaved schedule change does to paydays, from the date it
+        # would start: the coming paydays now, and the ones the change would
+        # make. The change is never saved, or even added to the company.
+        def payday_preview
+          effective_on = Date.iso8601(params.require(:effective_on).to_s)
+          draft = CompanyPaySchedule.new(
+            params.permit(*PAYDAY_PREVIEW_SCHEDULE_FIELDS).to_h.merge(company_id: current_company_id, effective_on: effective_on)
+          )
+          rule = params[:payday_non_business_day_rule].presence
+          raise ArgumentError if rule && PaydayRule::RULES.exclude?(rule)
+
+          catalog = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
+          current = upcoming_entries(catalog, UPCOMING_PAYDAY_COUNT, from: effective_on)
+            .filter_map { |entry| preview_row(catalog, entry) }
+          problem = draft_schedule_problem(draft)
+          proposed = problem ? [] : proposed_preview_rows(catalog, draft, rule)
+          render json: { current_paydays: current, proposed_paydays: proposed,
+            reason: problem || (PREVIEW_MANUAL_REASON if proposed.empty?) }
+        rescue ActionController::ParameterMissing, ArgumentError, TypeError, RangeError, Date::Error
+          render json: { error: "Enter a valid start date and pay schedule to see the paydays." }, status: :unprocessable_entity
+        end
+
         private
+
+        PAYDAY_PREVIEW_SCHEDULE_FIELDS = %i[frequency period_rule period_start_weekday period_anchor_date
+          semimonthly_weekday semimonthly_first_ordinal semimonthly_second_ordinal pay_date_rule pay_date_offset_days].freeze
+        PREVIEW_MANUAL_REASON = "With pay dates set by hand, each payday is chosen when its payroll is made."
+        # The parts of an unfinished form that leave paydays impossible to work
+        # out. Everything else (who confirmed it, exceptions) is checked on save.
+        PREVIEW_PROBLEMS = {
+          frequency: "Choose how often people are paid.",
+          period_rule: "Choose how pay periods are set.",
+          period_start_weekday: "Choose the day pay periods start.",
+          period_anchor_date: "Enter a known period start date that falls on the day pay periods start.",
+          semimonthly_weekday: "Choose the payday weekday.",
+          semimonthly_first_ordinal: "Choose the first payday of the month.",
+          semimonthly_second_ordinal: "Choose a second payday at least two weeks after the first.",
+          pay_date_rule: "Choose a pay-date rule that works with these pay periods."
+        }.freeze
+        # Long enough for six twice-a-month paydays.
+        PREVIEW_WINDOW = 130.days
 
         UPCOMING_PAYDAY_COUNT = 6
         UPCOMING_PAYDAY_MAX = 12
@@ -126,6 +167,37 @@ module Api
           return if PaydayRule.pay_date_follows_schedule?(entry.schedule, entry.end_date, pay_date, pay_period: catalog.live_pay_period(entry))
 
           PaydayRule.proposed_pay_date(entry.schedule, entry.end_date)&.iso8601
+        end
+
+        def draft_schedule_problem(draft)
+          draft.valid?
+          PREVIEW_PROBLEMS.find { |field, _| draft.errors.include?(field) }&.last
+        end
+
+        def proposed_preview_rows(catalog, draft, rule)
+          # A change that starts in the past still only moves paydays to come.
+          from = [ draft.effective_on, configuration_date - UPCOMING_PAYDAY_LOOKBACK ].max
+          through = [ from, configuration_date ].max + PREVIEW_WINDOW
+          entries = catalog.scheduled_cycles(draft, from: from, through: through)
+          with_saved_periods(catalog, entries)
+          entries.filter_map do |entry|
+            decision = PaydayRule.decide_for(draft, entry.end_date, rule: rule)
+            next unless decision
+
+            # As PaydayRule.proposed_pay_date: a date the rule can't settle
+            # stays as scheduled until a person confirms it.
+            entry.pay_date = decision.shifted? ? decision.pay_on : decision.scheduled_on
+            preview_row(catalog, entry, needs_decision: decision.needs_decision?)
+          end.select { |row| row[:pay_date] >= configuration_date.iso8601 }.first(UPCOMING_PAYDAY_COUNT)
+        end
+
+        def preview_row(catalog, entry, needs_decision: false)
+          pay_date = catalog.pay_date_for(entry)
+          return unless pay_date
+
+          made = catalog.live_pay_period(entry).present?
+          { start_date: entry.start_date.iso8601, end_date: entry.end_date.iso8601, pay_date: pay_date.iso8601,
+            payroll_made: made, needs_decision: needs_decision && !made }
         end
 
         # Unsaved Files due / Approve by offsets, or nil when neither is sent.
@@ -158,10 +230,11 @@ module Api
         # payday stays listed through its own pay date (Guam days), so a
         # period that has ended still shows until it is paid. Where one
         # schedule ends, the list goes on with the next one that is saved.
-        def upcoming_entries(catalog, count)
+        # from: starts at the cycle that includes this date instead.
+        def upcoming_entries(catalog, count, from: nil)
           today = configuration_date
           entries = []
-          reference = today - UPCOMING_PAYDAY_LOOKBACK
+          reference = [ today - UPCOMING_PAYDAY_LOOKBACK, from ].compact.max
           while entries.count { |entry| entry.end_date >= today } < count && entries.size < UPCOMING_PAYDAY_CYCLE_LIMIT
             entry = catalog.next_scheduled_entry(on_or_after: reference)
             unless entry
@@ -176,15 +249,20 @@ module Api
             reference = entry.end_date.next_day
           end
 
-          catalog.preload_live_pay_periods(entries)
-          saved = PayrollSubmissionPeriod.where(company_id: current_company.id, start_date: entries.map(&:start_date))
-            .index_by { |record| [ record.start_date, record.end_date ] }
-          entries.each { |entry| entry.record ||= saved[[ entry.start_date, entry.end_date ]] }
+          with_saved_periods(catalog, entries)
           entries.select do |entry|
             pay_date = catalog.pay_date_for(entry)
             # A pay date set by hand and not set yet: the period is current until it ends.
             pay_date ? pay_date >= today : entry.end_date >= today
           end.first(count)
+        end
+
+        # Gives each cycle its saved portal period and live pay run, if any.
+        def with_saved_periods(catalog, entries)
+          catalog.preload_live_pay_periods(entries)
+          saved = PayrollSubmissionPeriod.where(company_id: current_company.id, start_date: entries.map(&:start_date))
+            .index_by { |record| [ record.start_date, record.end_date ] }
+          entries.each { |entry| entry.record ||= saved[[ entry.start_date, entry.end_date ]] }
         end
 
         def automatic?(schedule)

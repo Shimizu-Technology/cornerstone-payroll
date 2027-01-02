@@ -55,7 +55,7 @@ class ChecklistBoundary extends Component<{ children: ReactNode }, { failed: boo
 
   render() {
     return this.state.failed
-      ? <Alert tone="error" role="alert">The close-out checklist couldn’t be shown. The rest of this pay run is unaffected; reload the page to try again.</Alert>
+      ? <Alert tone="error" role="alert">The payday checklist couldn’t be shown. The rest of this pay run is unaffected; reload the page to try again.</Alert>
       : this.props.children;
   }
 }
@@ -88,7 +88,7 @@ function CloseoutChecklistCard({ companyId, payPeriodId, voided }: { companyId: 
         if (controller.signal.aborted) return;
         // Not available to this login or this run: nothing to show, rather than an error on every pay run.
         if (problem instanceof ApiError && (problem.status === 403 || problem.status === 404)) setList(normalized(null, payPeriodId));
-        else setLoadError('The close-out checklist could not be loaded.');
+        else setLoadError('The payday checklist could not be loaded.');
       },
     );
     return () => controller.abort();
@@ -110,7 +110,7 @@ function CloseoutChecklistCard({ companyId, payPeriodId, voided }: { companyId: 
   return (
     <Card id="closeout-checklist">
       <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-        <CardTitle>Close-out checklist</CardTitle>
+        <CardTitle>Payday checklist</CardTitle>
         <p className="text-sm text-neutral-700" aria-live="polite">
           {active > 0 ? `${done} of ${active} done` : 'No open items'}{cancelled ? ` · ${cancelled} cancelled` : ''}
         </p>

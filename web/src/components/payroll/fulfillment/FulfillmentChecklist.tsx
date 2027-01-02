@@ -285,7 +285,7 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
 
       {view.custom_items.length > 0 && (
         <section aria-labelledby={`custom-items-${payPeriodId}`} className="space-y-2">
-          <h3 id={`custom-items-${payPeriodId}`} className="text-sm font-semibold text-neutral-950">Close-out checklist</h3>
+          <h3 id={`custom-items-${payPeriodId}`} className="text-sm font-semibold text-neutral-950">Payday checklist</h3>
           <ul className="space-y-2">
             {view.custom_items.map(item => (
               <li key={item.id}>

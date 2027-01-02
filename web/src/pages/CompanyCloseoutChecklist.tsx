@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router';
 import { ArrowDown, ArrowUp, Plus, Trash2, Undo2 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { FulfillmentStepDefaultsCard } from '@/components/payroll/fulfillment/FulfillmentStepDefaultsCard';
+import { PaydayChecklistOff } from '@/components/payroll/fulfillment/PaydayChecklistOff';
 import { BODY_CELL, STICKY_CORNER_CELL, STICKY_HEADER_CELL, STICKY_ROW_HEADER } from '@/components/platform/layered/stickyTable';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
@@ -21,7 +22,7 @@ import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-acc
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  CHECKLIST_LABEL_MAX_LENGTH, COMPANY_ITEM_KEY_PREFIX, categoryLabel, closeoutChecklistsApi, itemKeyFor, signalLabel,
+  CHECKLIST_LABEL_MAX_LENGTH, COMPANY_ITEM_KEY_PREFIX, categoryLabel, closeoutChecklistsApi, dueFromPaydayLabel, itemKeyFor, signalLabel,
   type CompanyChecklist, type CompanyChecklistItem, type CompanyChecklistItemInput, type CustomItemTemplate,
 } from '@/services/closeout-checklists';
 
@@ -46,7 +47,6 @@ interface Row {
 interface StoredDraft { base: string; rows: Row[] }
 
 const storageKey = (userId: number, companyId: number) => `${DRAFT_PREFIX}${userId}:${companyId}`;
-const dueOffsetLabel = (days: number) => (days === 0 ? 'Payday' : days > 0 ? `+${days}` : String(days));
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
 function rowFrom(item: CompanyChecklistItem): Row {
@@ -110,7 +110,7 @@ function failureMessage(problem: unknown, action: 'load' | 'save'): string {
     if (problem.status === 401) return 'Your sign-in has ended. Sign in again, then try again.';
     if (problem.status === 403 && data.code === 'view_as_forbidden') return 'Support views can’t change a client’s checklist. Nothing was changed.';
     if (problem.status === 403 || problem.status === 404) {
-      return action === 'load' ? 'This client’s close-out checklist isn’t available to your login.' : `${problem.message || 'Your login can’t change this checklist.'} Nothing was saved.`;
+      return action === 'load' ? 'This client’s payday checklist isn’t available to your login.' : `${problem.message || 'Your login can’t change this checklist.'} Nothing was saved.`;
     }
     if (problem.status === 409) return `${problem.message || 'This client changed since the page loaded.'} Nothing was saved.`;
     if (problem.status === 429) return 'Too many tries in a short time. Wait a minute, then try again.';
@@ -119,7 +119,7 @@ function failureMessage(problem: unknown, action: 'load' | 'save'): string {
     }
     if (action === 'save' && problem.status === 422) return `${problem.message} Nothing was saved.`;
   }
-  return action === 'load' ? 'The close-out checklist could not be loaded. Check your connection and try again.'
+  return action === 'load' ? 'The payday checklist could not be loaded. Check your connection and try again.'
     : 'Payroll couldn’t confirm whether the checklist saved. Reload it to see where it stands before trying again.';
 }
 
@@ -170,10 +170,10 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
   }, [companyId]);
 
   const header = <Header title="Payday checklist" contextValue={data?.company_name ?? (activeCompany?.id === companyId ? activeCompany.name : undefined)} contextLabel="Client"
-    description="The core steps and custom items each committed pay run gets for this client." />;
+    description="What’s left to do after each payroll is finished for this client." />;
 
   // Until the client list loads, whether this login may change the checklist isn't known yet.
-  if (companyLoading || (!data && !loadError)) return <>{header}<WorkspaceLoader label="Loading close-out checklist" /></>;
+  if (companyLoading || (!data && !loadError)) return <>{header}<WorkspaceLoader label="Loading payday checklist" /></>;
   if (loadError || !data) {
     return <>{header}<div className="mx-auto max-w-5xl space-y-3 p-4 sm:p-6 lg:p-8">
       <Alert tone="error" role="alert">{loadError}</Alert><Button variant="outline" onClick={reload}>Try again</Button>
@@ -187,33 +187,28 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
     <>
       {header}
       <div className="mx-auto max-w-5xl min-w-0 space-y-5 p-4 sm:p-6 lg:p-8">
+        {!data.generation.active && <PaydayChecklistOff scope="firm" companyId={companyId} companyName={data.company_name} />}
         <div className="space-y-2 text-sm leading-6 text-neutral-700">
-          <p>
-            Firm items follow the firm’s defaults until you change them here. Items you add belong to this client only and never replace a firm
-            item, including ones the firm adds later. Changes apply to pay runs committed afterwards.
-          </p>
+          <p>Your firm’s items are the same for every client until you change one here. Items you add belong to this client only. {data.generation.active ? 'Changes apply to payrolls you finish after saving.' : 'You can set these up now: they’re saved, and start once the checklist is on.'}</p>
           <p className="flex flex-wrap gap-x-4 gap-y-1">
             {hasCapability('manage_organization_modules')
-              ? <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={organizationPackagePath(FIRM_CHECKLISTS_TAB)}>Firm checklists</Link>
+              ? <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={organizationPackagePath(FIRM_CHECKLISTS_TAB)}>Payday checklist for all clients</Link>
               : <span>An organization admin manages the firm’s items.</span>}
             <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={companyOperatingProfilePath(companyId)}>How this client runs</Link>
           </p>
         </div>
-        {!data.generation.active && (
-          <Alert tone="info">Pay runs don’t get a close-out checklist yet: Firm Operations has to be in the organization’s package and its switch turned on. You can still prepare this client’s items.</Alert>
-        )}
         {viewAs && <Alert tone="info">This is a support view, so the checklist is read only.</Alert>}
         {!viewAs && !canConfigure && <Alert tone="info">You can review this checklist. Changing it needs Client configuration access for this client.</Alert>}
         {!viewAs && canConfigure && !canWrite && <Alert tone="info">{companyReadOnlyMessage(activeCompany)}</Alert>}
-        {/* Core fulfillment steps appear above custom checklist items, mirroring Firm checklists. */}
-        {canConfigure && <FulfillmentStepDefaultsCard key={companyId} companyId={companyId} canEdit={canEdit} />}
+        {/* The standard steps come first, as they do on the firm's own checklist. */}
+        {canConfigure && <FulfillmentStepDefaultsCard key={companyId} companyId={companyId} companyName={data.company_name} canEdit={canEdit} firmOff={!data.generation.active} />}
         {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
         <ChecklistEditor key={`${baseOf(data)}:${canEdit}:${saves}`} data={data} canEdit={canEdit} userId={user?.id ?? 0} companyId={companyId}
           onRefresh={refresh}
           onSaved={(next) => {
             setData(next);
             setSaves((count) => count + 1);
-            setSaved('Close-out checklist saved. Pay runs committed from now on use it; pay runs that already have a checklist keep theirs.');
+            setSaved('Payday checklist saved. Payrolls you finish from now on use it; payrolls that already have a checklist keep theirs.');
           }} />
         {/* Below the editor, beside the Save button the person just pressed. */}
         {saved && <Alert tone="success" role="status">{saved}</Alert>}
@@ -337,18 +332,18 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved, onRefresh 
         </Alert>
       )}
       <Card>
-        <CardHeader><CardTitle>Checklist items</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Other items</CardTitle></CardHeader>
         <CardContent className="space-y-3">
-          <p id={captionId} className="text-sm text-neutral-600">Each committed pay run lists these after the core steps, in this order. Turned-off items are skipped.</p>
+          <p id={captionId} className="text-sm text-neutral-600">Listed after the standard steps, in this order. Items you turn off are skipped.</p>
           {rows.length === 0
             ? <div className="rounded-xl border border-dashed border-neutral-300 p-6 text-center text-sm text-neutral-700">
-              No custom items yet. The firm hasn’t added any{canEdit ? ', and you can add this client’s own below, for example “401(k) remittance”.' : '.'}
+              No other items yet. Your firm hasn’t added any{canEdit ? ', and you can add this client’s own below, for example “401(k) remittance”.' : '.'}
             </div>
-            : <Table aria-describedby={captionId} containerClassName="max-h-[34rem] rounded-xl border border-neutral-200">
+            : <Table aria-describedby={captionId} containerClassName="rounded-xl border border-neutral-200">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <th scope="col" className={STICKY_CORNER_CELL}>Item</th>
-                  {['Source', 'On pay runs', 'Category', 'Status hint', 'Proof required', 'Due (days from payday)', ...(canEdit ? ['Actions'] : [])].map((label) => (
+                  {['From', 'On payrolls', 'Category', 'Show from records', 'Proof required', 'Due', ...(canEdit ? ['Actions'] : [])].map((label) => (
                     <th key={label} scope="col" className={STICKY_HEADER_CELL}>{label}</th>
                   ))}
                 </TableRow>
@@ -373,8 +368,8 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved, onRefresh 
                         ) : <span className="break-words">{row.label}</span>}
                       </th>
                       <td className={BODY_CELL}>
-                        {!row.firm ? <Badge variant="outline">Client item</Badge>
-                          : row.override ? <Badge variant="success">Company override</Badge> : <Badge variant="info">Firm default</Badge>}
+                        {!row.firm ? <Badge variant="outline">This client only</Badge>
+                          : row.override ? <Badge variant="success">Changed here</Badge> : <Badge variant="info">Your firm</Badge>}
                       </td>
                       <td className={BODY_CELL}>
                         {canEdit
@@ -392,7 +387,7 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved, onRefresh 
                       </td>
                       <td className={BODY_CELL}>
                         {canEdit
-                          ? <select aria-label={`Status hint for ${name}`} disabled={!editable} className={cn(control, 'min-w-[13rem]')} value={row.auto_check_signal}
+                          ? <select aria-label={`Show from records for ${name}`} disabled={!editable} className={cn(control, 'min-w-[13rem]')} value={row.auto_check_signal}
                             onChange={(event) => change(index, { auto_check_signal: event.target.value })}>
                             {data.catalog.auto_check_signals.map((signal) => <option key={signal} value={signal}>{signalLabel(signal)}</option>)}
                           </select>
@@ -406,22 +401,22 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved, onRefresh 
                       </td>
                       <td className={BODY_CELL}>
                         {canEdit
-                          ? <select aria-label={`Due days from payday for ${name}`} disabled={!editable} className={cn(control, 'w-32')}
+                          ? <select aria-label={`Due days from payday for ${name}`} disabled={!editable} className={cn(control, 'w-48')}
                             value={row.due_offset_days_from_payday ?? ''}
                             onChange={(event) => change(index, { due_offset_days_from_payday: event.target.value === '' ? null : Number(event.target.value) })}>
                             <option value="">No due date</option>
-                            {dueOffsets.map((days) => <option key={days} value={days}>{dueOffsetLabel(days)}</option>)}
+                            {dueOffsets.map((days) => <option key={days} value={days}>{dueFromPaydayLabel(days)}</option>)}
                           </select>
-                          : row.due_offset_days_from_payday === null ? 'No due date' : dueOffsetLabel(row.due_offset_days_from_payday)}
+                          : row.due_offset_days_from_payday === null ? 'No due date' : dueFromPaydayLabel(row.due_offset_days_from_payday)}
                       </td>
                       {canEdit && (
                         <td className={cn(BODY_CELL, 'whitespace-nowrap')}>
                           {row.firm ? (
                             row.override
                               ? <Button type="button" variant="ghost" size="sm" disabled={!editable} onClick={() => revertToFirm(index)}>
-                                <Undo2 aria-hidden="true" className="mr-1 h-4 w-4" />Use firm default
+                                <Undo2 aria-hidden="true" className="mr-1 h-4 w-4" />Match your firm
                               </Button>
-                              : <span className="text-neutral-600">Inherited</span>
+                              : <span className="text-neutral-600">Same as your firm</span>
                           ) : (
                             <div className="flex gap-1">
                               <Button type="button" variant="ghost" size="sm" aria-label={`Move ${name} up`} disabled={!editable || companyIndex <= 0} onClick={() => move(index, -1)}>
@@ -453,7 +448,7 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved, onRefresh 
           </div>
           {stale && (
             <Alert tone="warning" role="alert" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <span>Someone else changed this client’s close-out checklist after you opened it, so nothing was saved. Refresh to see the latest checklist, then make your changes again.</span>
+              <span>Someone else changed this client’s payday checklist after you opened it, so nothing was saved. Refresh to see the latest checklist, then make your changes again.</span>
               <Button type="button" variant="outline" className="shrink-0" loading={refreshing} loadingLabel="Refreshing…" onClick={() => void refresh()}>Refresh checklist</Button>
             </Alert>
           )}
@@ -508,7 +503,7 @@ function AddClientItem({ disabled, full, categories, signals, onAdd }: {
           </select>
         </div>
         <div className="min-w-0 space-y-1.5">
-          <label htmlFor={signalId} className="text-sm font-medium text-neutral-900">Status hint</label>
+          <label htmlFor={signalId} className="text-sm font-medium text-neutral-900">Show from records</label>
           <select id={signalId} value={signal} disabled={disabled} className={control} onChange={(event) => setSignal(event.target.value)}>
             {signals.map((value) => <option key={value} value={value}>{signalLabel(value)}</option>)}
           </select>

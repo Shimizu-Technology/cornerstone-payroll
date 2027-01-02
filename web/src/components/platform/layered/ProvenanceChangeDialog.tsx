@@ -132,7 +132,7 @@ export function ProvenanceChangeDialog({ change, profile, companyId, layered = p
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
           {change.kind === 'reset' && layered.legacy_pinned && (
             <p className="text-sm text-neutral-700">
-              This client is kept at its earlier values (Pinned to client). Resetting this setting unpins it: every other firm-defaultable setting keeps
+              This client is kept at its earlier settings. Resetting this setting unpins it: every other firm-defaultable setting keeps
               exactly the value it has now, saved as this client’s own value.
             </p>
           )}
