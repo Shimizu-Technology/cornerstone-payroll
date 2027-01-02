@@ -134,7 +134,7 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole('button', { name: 'Activate', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'View details', exact: true })).toHaveCount(2);
     const taxYears = await page.getByRole('heading', { name: 'Tax years', exact: true }).boundingBox();
-    const retirement = await page.getByRole('heading', { name: 'Annual 401(k) limits' }).boundingBox();
+    const retirement = await page.getByRole('heading', { name: '401(k) limits for 2027' }).boundingBox();
     expect(taxYears!.y).toBeLessThan(retirement!.y);
     expect(await page.evaluate(() => window.document.documentElement.scrollWidth - innerWidth)).toBe(0);
 

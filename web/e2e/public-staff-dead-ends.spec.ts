@@ -274,7 +274,7 @@ for (const viewport of VIEWPORTS) {
       if (!after) return;
       await expect(page.getByText(/How this client runs/).first()).toBeVisible();
       await expect(page.getByRole('link', { name: /(Turn it on|See Modules) for First client/ })).toBeVisible();
-      await expect(page.getByRole('button', { name: /Log Agency Notice/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /Log a letter/ })).toHaveCount(0);
     });
   });
 }

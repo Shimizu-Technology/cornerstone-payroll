@@ -468,7 +468,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(accountantPage).toHaveURL(/\/app$/);
     await accountantPage.goto('/settings/audit-logs');
     await expect(accountantPage.getByRole('heading', { name: 'Activity history' })).toBeVisible();
-    await expect(accountantPage.getByText(`recorded actions for Synthetic Payroll Company`)).toBeVisible();
+    await expect(accountantPage.getByText(/recorded actions? for Synthetic Payroll Company/)).toBeVisible();
     await accountantContext.close();
   });
 
