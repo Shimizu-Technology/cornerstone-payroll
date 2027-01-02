@@ -100,6 +100,7 @@ export function PayRunBlockers({
   openIntakeAdapter,
   processing,
   reloadClientReview,
+  setClientOverrideOpen,
   loanSchedule,
   onLoanScheduleChanged,
   payPeriod,
@@ -280,7 +281,7 @@ export function PayRunBlockers({
                   </div>}
                   {canOverride && payPeriod.company_id && <div className="space-y-2 rounded-lg bg-white/70 p-3">
                     <ClientApprovalOverride key={review.id} companyId={payPeriod.company_id} periodId={payPeriod.id}
-                      revisionId={review.id} onDone={reloadClientReview} />
+                      revisionId={review.id} onDone={reloadClientReview} onOpenChange={setClientOverrideOpen} />
                     <p className="text-sm text-neutral-700">Use this when the client said yes by phone or in person. Your firm approves for the client. The client can see the reason you give.</p>
                   </div>}
                 </div>

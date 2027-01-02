@@ -32,3 +32,22 @@ it('points staff to the time check when employee time changed after Cornerstone 
     window.removeEventListener(PAYROLL_SOURCE_FRESHNESS_EVENT, refreshed);
   }
 });
+
+it('stays open, and says so, until the payday has reloaded', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })));
+  let reloaded!: () => void;
+  const onOpenChange = vi.fn();
+  render(<ClientApprovalOverride companyId={3} periodId={12} revisionId={91} onOpenChange={onOpenChange}
+    onDone={() => new Promise<void>(resolve => { reloaded = resolve; })} />);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve for client' }));
+  expect(onOpenChange.mock.calls).toEqual([[true]]);
+  fireEvent.change(screen.getByLabelText(/Override reason/), { target: { value: 'Client said yes by phone.' } });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
+  await waitFor(() => expect(reloaded).toBeTypeOf('function'));
+  expect(onOpenChange.mock.calls).toEqual([[true]]);
+  reloaded();
+  await waitFor(() => expect(onOpenChange.mock.calls).toEqual([[true], [false]]));
+  expect(screen.getByRole('button', { name: 'Approve for client' })).toBeTruthy();
+});

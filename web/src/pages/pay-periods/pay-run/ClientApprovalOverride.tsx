@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -9,14 +9,21 @@ import { notifyPayrollSourceFreshness } from '@/lib/payroll-source-freshness-eve
 
 const acknowledgement = 'I am approving this exact payroll revision for the client under Cornerstone authority.';
 
-export function ClientApprovalOverride({ companyId, periodId, revisionId, onDone }: {
+export function ClientApprovalOverride({ companyId, periodId, revisionId, onDone, onOpenChange }: {
   companyId: number;
   periodId: number;
   revisionId: number;
-  onDone: () => void;
+  onDone: () => void | Promise<unknown>;
+  /** Open until the payday has reloaded, so nothing else reloads it under the form. */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const reasonId = useId();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return undefined;
+    onOpenChange?.(true);
+    return () => onOpenChange?.(false);
+  }, [open, onOpenChange]);
   const [reason, setReason] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -37,13 +44,13 @@ export function ClientApprovalOverride({ companyId, periodId, revisionId, onDone
       const response = await request();
       if (!response.ok) {
         const data = await response.json().catch(() => null);
-        if (data?.code === 'stale_payroll_review_revision') onDone();
+        if (data?.code === 'stale_payroll_review_revision') await onDone();
         // Time changed after Cornerstone approved: the pay run's time check
         // shows the changes and how to resolve them (p2.10).
         if (data?.code === 'payroll_time_changed') notifyPayrollSourceFreshness();
         throw new Error(stepUpErrorMessage(data, 'Could not approve for the client.'));
       }
-      onDone();
+      await onDone();
       setOpen(false);
       setReason('');
       setConfirmed(false);

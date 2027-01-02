@@ -35,6 +35,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
 import { hasOpenChangeRequest } from '@/lib/payrollClientCommitReason';
+import { useClientApprovalWatch } from './useClientApprovalWatch';
 import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollSourceFreshness, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
@@ -148,7 +149,9 @@ export function usePayRunController({
   activePageScopeRef.current = { companyId, payRunId };
   const { activeCompany } = useCompany();
   const [paymentMethodItem, setPaymentMethodItem] = useState<PayrollItem | null>(null);
+  const [unapproveAction, setUnapproveAction] = useState<ActionReason | null>(null);
   const [clientApprovalOpen, setClientApprovalOpen] = useState(false);
+  const [clientOverrideOpen, setClientOverrideOpen] = useState(false);
   const [clientApprovalLoading, setClientApprovalLoading] = useState(false);
   const [clientApprovers, setClientApprovers] = useState<Array<{ id: number; name: string; email: string }>>([]);
   const [clientApproverId, setClientApproverId] = useState('');
@@ -416,6 +419,7 @@ export function usePayRunController({
         ),
       );
       const keepLocalInputs = retainInputs && !(remoteDraftChanged && !worksheetDraftUnsavedRef.current);
+      payPeriodRef.current = ppResponse.pay_period;
       setPayPeriod(ppResponse.pay_period);
       setLoanSchedule(loanScheduleResponse?.loan_schedule ?? null);
       setPayrollItems(ppResponse.pay_period.payroll_items || []);
@@ -1227,6 +1231,18 @@ export function usePayRunController({
     }
   };
 
+  useClientApprovalWatch({
+    payPeriod, companyId, enabled: active && payPeriod?.id === payRunId,
+    paused: loading || processing || clientApprovalOpen || clientApprovalLoading || clientOverrideOpen || unapproveAction !== null || savedImportReloadRequired,
+    reload: async () => await loadPayPeriod(payRunId, true, true) === 'loaded' ? payPeriodRef.current : null,
+    onAnswer: review => {
+      if (hasOpenChangeRequest(review)) notify({ tone: 'info', message: 'The client asked for changes.' });
+      else if (review.status === 'approved') {
+        notify({ tone: 'success', message: review.approval_method === 'cornerstone_override' ? 'Your firm approved for the client.' : 'Client approved.' });
+      }
+    },
+  });
+
   const sendClientApproval = useOptionalStepUpRequest((token: string, periodId: number, data: object) =>
     sendPayrollApprovalRequest(token, companyId, `/admin/pay_periods/${periodId}/record_client_approval`, 'POST', data));
 
@@ -1256,8 +1272,6 @@ export function usePayRunController({
       setClientApprovalLoading(false);
     }
   };
-
-  const [unapproveAction, setUnapproveAction] = useState<ActionReason | null>(null);
 
   // "Unapprove to make changes" passes the revision it acts on.
   const handleUnapprove = (changeRequestRevisionId?: number): void => {
@@ -2032,11 +2046,11 @@ export function usePayRunController({
     return displayEmployees;
   })();
 
-  const reloadClientReview = () => {
+  const reloadClientReview = async (): Promise<void> => {
     const current = activePageScopeRef.current;
     if (current.companyId === companyId && current.payRunId === payPeriod.id &&
         correctionRouteGeneration === commitRouteGenerationRef.current) {
-      void loadPayPeriod(payPeriod.id, true);
+      await loadPayPeriod(payPeriod.id, true);
     }
   };
 
@@ -2062,7 +2076,7 @@ export function usePayRunController({
       onPreviewDownloaded: (revision: number) => setPayPeriod(current => current?.id === payRunId && current.company_id === companyId
       ? { ...current, last_preview_download: { revision, downloaded_at: new Date().toISOString() } } : current), hasManualHours: Object.values(hoursMap).some(entry => toNumber(entry.regular) + toNumber(entry.overtime) > 0), calculationFailures, canEditPayPeriod, canImportMosa, canImportSpikeIntake, canImportTimeTracking, canLinkAireRecord, companyId, correctionCalculationHeld, enabledIntakeAdapters, financialActionsHeld, handleApprove, handleRunPayroll, handleUnapprove, hasLinkedAireRecord, hasPendingCalculationChanges, hasStagedWorksheetChanges, isApproved, isCalculated, isCommitted, isDraft, isVoided, openIntakeAdapter, openPayDateCorrection, payPeriod, payRunId, payrollItems, processing, processingAction, returnTo, savedImportReloadRequired, setAireRecordsOpen, setCommitPeriodId, setImportModalOpen, setPayrollIntakeImportOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, standaloneLoanConflicts },
     feedback: { calculationFailures, calculationNotice, calendarRefreshError, companyId, currentPath, documentBlockedEmployees, employees, error, errorFeedbackAttempt, payPeriod, payrollItems, processing, reloadSavedSourceImport, savedImportReloadRequired, timeTrackingImportOpen, worksheetRefreshWarning },
-    blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, loanSchedule, onLoanScheduleChanged: handleLoanScheduleChanged, openClientApproval, openIntakeAdapter, processing, reloadClientReview, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
+    blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, loanSchedule, onLoanScheduleChanged: handleLoanScheduleChanged, openClientApproval, openIntakeAdapter, processing, reloadClientReview, setClientOverrideOpen, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
     source: { sourceCoverageProcessing: processing, onReviewSourceCoverage: isDraft || isCalculated ? () => { if (!processing) void handleRunPayroll(); } : undefined, aireSourceRefreshToken, companyId, currentAireRecord, hoursMap, invalidateAireSource, loadPayPeriod, payPeriod, setTimeTrackingAutoPreview, setTimeTrackingImportOpen },
     metadata: { formatCorrectionPayDate, isApproved, isCalculated, isCommitted, isCorrection, isVoided, payDateCorrections, payPeriod, processedBy, statusConfig },
     refreshDialog: { error, handleRefreshSetup, processing, refreshBaseSalary, refreshRecurring, refreshSetupOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, sourceCoverageOpen },
