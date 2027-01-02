@@ -140,6 +140,7 @@ export function NativeHoursWorksheetPreview({
   };
 
   const busy = loading || projecting;
+  const oldClockProblem = data?.old_clock_hours?.status === 'not_final' ? data.old_clock_hours.message : null;
 
   return (
     <Card className="border-indigo-200 bg-indigo-50/30" aria-label="Native hours preview">
@@ -212,6 +213,7 @@ export function NativeHoursWorksheetPreview({
           heldDayCount={runHeldDayCount}
           hasStagedChanges={hasStagedChanges}
           previewBusy={busy}
+          oldClockMessage={oldClockProblem}
           onApplyingChange={onApplyingChange}
           onApplied={onApplied}
         />
@@ -221,6 +223,13 @@ export function NativeHoursWorksheetPreview({
         {error && (
           <div role="alert" className="rounded-lg border border-danger-200 bg-danger-50 p-3 text-xs text-danger-800">
             {error}
+          </div>
+        )}
+
+        {!error && oldClockProblem && (
+          <div role="status" className="mb-3 rounded-lg border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900">
+            <p className="font-semibold">Overtime can’t be worked out yet</p>
+            <p className="mt-0.5">{oldClockProblem}</p>
           </div>
         )}
 
@@ -271,13 +280,24 @@ export function NativeHoursWorksheetPreview({
                           </>
                         ) : (
                           <span className="text-warning-900">
-                            <strong>Weekly OT split:</strong> Incomplete workweek context
+                            <strong>Weekly OT split:</strong>{' '}
+                            {emp.workweeks.some((ww) => ww.old_clock && ww.old_clock.hours == null)
+                              ? 'Waiting on hours from the old clock'
+                              : 'Incomplete workweek context'}
                           </span>
                         )}
                         <span>
                           <strong>Total worked:</strong> {emp.compensable_hours.total_hours.toFixed(2)}h
                         </span>
                       </div>
+
+                      {emp.workweeks.map((ww) =>
+                        ww.old_clock && ww.old_clock.hours != null ? (
+                          <p key={ww.workweek_started_on} className="text-xs text-neutral-700">
+                            {ww.old_clock.message}
+                          </p>
+                        ) : null,
+                      )}
 
                       <div className="text-xs">
                         {emp.pay_preview.supported && emp.pay_preview.estimated_gross_pay != null ? (
@@ -427,10 +447,11 @@ export function NativeHoursWorksheetPreview({
                             {(emp.pay_preview.rate_segments?.length ?? 0) > 0 && (
                               <ul className="mt-1 space-y-1 text-[11px] text-neutral-700">
                                 {emp.pay_preview.rate_segments!.map((seg) => (
-                                  <li key={`${seg.workweek_started_on}-${seg.employee_wage_rate_id ?? 'base'}-${seg.rate}-${seg.label}`}>
+                                  <li key={`${seg.workweek_started_on}-${seg.employee_wage_rate_id ?? 'base'}-${seg.rate}-${seg.label}-${seg.old_clock ? 'old' : 'payroll'}`}>
                                     Week {seg.workweek_started_on} · {seg.label} at {formatCurrency(seg.rate)}/hr:{' '}
                                     {seg.workweek_worked_hours.toFixed(2)}h workweek ({formatCurrency(seg.workweek_straight_time_pay)} straight-time)
-                                    {seg.period_worked_hours !== seg.workweek_worked_hours &&
+                                    {seg.old_clock && ' · from the old clock, already paid'}
+                                    {!seg.old_clock && seg.period_worked_hours !== seg.workweek_worked_hours &&
                                       ` · ${seg.period_worked_hours.toFixed(2)}h in period (${formatCurrency(seg.period_straight_time_pay)})`}
                                   </li>
                                 ))}

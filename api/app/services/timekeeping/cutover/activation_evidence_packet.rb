@@ -491,7 +491,7 @@ module Timekeeping
               passed code blockers phone_clock_allowed_for_company phone_clock_switch_open
               phone_clock_module_switch_id employee_portal_enabled eligible_phone_clock_worker_count
               active_site_count usable_kiosk_device_count usable_kiosk_device_ids
-              active_kiosk_worker_count kiosk_identification_mode boundary_date_unlocked
+              active_kiosk_worker_count waiting_legacy_pin_worker_count kiosk_identification_mode boundary_date_unlocked
               blocking_period_lock_id cutoff_controls_switch_open verified_external_snapshot_ids
               active_external_source_count
             ],
@@ -512,6 +512,7 @@ module Timekeeping
             raise InvalidPacketError.new("count_mismatch", "#{path}.usable_kiosk_device_count must equal usable_kiosk_device_ids length.")
           end
           require_non_neg_int!(check["active_kiosk_worker_count"], "#{path}.active_kiosk_worker_count")
+          require_non_neg_int!(check["waiting_legacy_pin_worker_count"], "#{path}.waiting_legacy_pin_worker_count")
           require_enum!(check["kiosk_identification_mode"], KIOSK_IDENTIFICATION_MODES, "#{path}.kiosk_identification_mode")
           require_boolean!(check["boundary_date_unlocked"], "#{path}.boundary_date_unlocked")
           require_optional_positive_int!(check["blocking_period_lock_id"], "#{path}.blocking_period_lock_id")
@@ -963,7 +964,7 @@ module Timekeeping
             clock_ready["eligible_phone_clock_worker_count"].positive? &&
             clock_ready["active_site_count"].positive? &&
             clock_ready["usable_kiosk_device_count"].positive? &&
-            clock_ready["active_kiosk_worker_count"].positive?
+            (clock_ready["active_kiosk_worker_count"] + clock_ready["waiting_legacy_pin_worker_count"]).positive?
 
           fence_ok = fence_check["passed"] == true &&
             fence_check["fence_installed"] == true &&

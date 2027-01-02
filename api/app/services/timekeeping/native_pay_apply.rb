@@ -170,13 +170,17 @@ module Timekeeping
     # secondary rate) or at more than one wage rate. The preview and apply
     # share this rule through the preview's rate_source. A contractor is
     # always priced by bucket, so the paycheck keeps the preview's exact
-    # cents (ContractorPayrollCalculator honors them like the hourly one).
+    # cents (ContractorPayrollCalculator honors them like the hourly one). The
+    # old clock's hours in a split workweek aren't on this paycheck, so their
+    # rates need no bucket, but when they set a weighted rate its exact cents do.
     def self.rate_bucket_pay?(pay_preview)
-      segments = Array(pay_preview.to_h["rate_segments"])
+      all_segments = Array(pay_preview.to_h["rate_segments"])
+      segments = all_segments.reject { |segment| segment["old_clock"] }
       return false if segments.empty? || segments.any? { |segment| segment["employee_wage_rate_id"].nil? }
 
       pay_preview["pay_basis"] == "contractor" || pay_preview["rate_source"] == "work_category" ||
-        segments.map { |segment| segment["employee_wage_rate_id"] }.uniq.many?
+        segments.map { |segment| segment["employee_wage_rate_id"] }.uniq.many? ||
+        (segments.size < all_segments.size && pay_preview["calculation_method"] == Timekeeping::WorkweekRegularRate::WEIGHTED_METHOD)
     end
 
     # The rate buckets as approval compares them (PayrollSourceFreshness):
@@ -284,6 +288,7 @@ module Timekeeping
     def apply_locked!(company:, authorization:, manifest:, key:, fingerprint:)
       employees = Array(manifest["employees"])
       excluded_ids = @pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
+      verify_old_clock_final!(manifest, employees, excluded_ids)
       verify_complete_manifest!(manifest, employees, excluded_ids)
       employee_records = Employee.where(company_id: company.id, id: employees.map { |row| row["employee_id"] })
         .preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).index_by(&:id)
@@ -399,7 +404,7 @@ module Timekeeping
           "authorization_ends_on" => authorization.ends_on&.iso8601,
           "boundary_workweek_revisions" => manifest.dig("manifest", "boundary_workweek_revisions"),
           "lines" => lines
-        },
+        }.merge(old_clock_evidence(employees, lines)),
         applied_by: @actor,
         applied_at: Time.current
       )
@@ -411,6 +416,32 @@ module Timekeeping
           day_count: application.day_count, run_purpose: @pay_period.run_purpose,
           outcomes: lines.map { |line| line.slice("employee_id", "outcome") } })
       Result.new(application: application, replayed: false)
+    end
+
+    # The old clock's final hours decide this run's overtime in the workweek
+    # the clock changed in. Until they are final nobody's pay there is known,
+    # so the whole apply waits with the one thing to finish first.
+    def verify_old_clock_final!(manifest, employees, excluded_ids)
+      old_clock = manifest["old_clock_hours"]
+      return unless old_clock && old_clock["status"] != "final"
+      return if employees.all? { |row| excluded_ids.include?(row["employee_id"]) || old_clock_week(row).nil? }
+
+      raise Error.new("old_clock_hours_not_final", old_clock["message"], status: :conflict,
+        details: old_clock.slice("reason", "from", "to"))
+    end
+
+    def old_clock_week(row)
+      Array(row["workweeks"]).find { |week| week["old_clock"] }
+    end
+
+    # What each paid worker's overtime in the split workweek was worked out from.
+    def old_clock_evidence(employees, lines)
+      paid = lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.to_set { |line| line["employee_id"] }
+      weeks = employees.select { |row| paid.include?(row["employee_id"]) }.filter_map do |row|
+        week = old_clock_week(row)
+        { "employee_id" => row["employee_id"], **week["old_clock"].slice("from", "to", "hours", "evidence") } if week
+      end
+      weeks.empty? ? {} : { "old_clock_hours" => weeks }
     end
 
     # The manifest must hold every worker this run pays from native time, and
@@ -496,6 +527,9 @@ module Timekeeping
           CertifiedPayrollTimeEntry.where(pay_period_id: @pay_period.id, employee_id: employee.id).exists?
         return [ "certified_hours", "#{name} has certified hours on this payroll. Native and certified hours can't be combined yet." ]
       end
+      if (week = old_clock_week(row)) && week["incomplete_reason"] == Timekeeping::NativeHoursWorksheetPreview::OLD_CLOCK_UNSETTLED
+        return [ "old_clock_hours_unsettled", "#{name}: #{week.dig('old_clock', 'message')} Or leave them out of this run." ]
+      end
       unless row.dig("review_disposition", "all_days_approved") && hours["allocation_complete"]
         return [ "incomplete_workweek", "#{name}'s regular and overtime split is not complete. " \
           "#{pay['suppression_reason'] || 'Confirm the workweek and work profile first.'}" ]
@@ -578,6 +612,8 @@ module Timekeeping
       segments = Array(pay["rate_segments"])
       current = employee.wage_rates_on(@pay_period.end_date).index_by(&:id)
       segments.each do |segment|
+        next if segment["old_clock"]
+
         rate = current[segment["employee_wage_rate_id"]]
         next if rate && rate.rate.to_d.round(2) == rate.rate.to_d && rate.rate.to_d == BigDecimal(segment["rate"].to_s)
 
@@ -593,9 +629,10 @@ module Timekeeping
       segments.group_by { |segment| segment["workweek_started_on"] }.each do |week, week_segments|
         calc = calculations.fetch(week)
         week_seconds = week_segments.sum { |segment| segment["workweek_worked_seconds"].to_i }
-        straight = week_segments.sum(0r) { |segment| segment["workweek_worked_seconds"].to_i * current.fetch(segment["employee_wage_rate_id"]).rate.to_r }
+        # The old payroll's hours count at the rate it paid them, current or not.
+        straight = week_segments.sum(0r) { |segment| segment["workweek_worked_seconds"].to_i * BigDecimal(segment["rate"].to_s).to_r }
         regular_rate = week_seconds.positive? ? straight / week_seconds : 0r
-        parts = week_segments.flat_map do |segment|
+        parts = week_segments.reject { |segment| segment["old_clock"] }.flat_map do |segment|
           id = segment["employee_wage_rate_id"]
           rate = current.fetch(id).rate.to_r
           overtime = segment["period_overtime_seconds"].to_i

@@ -138,6 +138,8 @@ module WorkweekRegularRateParity
         first = day_entries.first
         employee_id = first[:work_profile]&.employee_id
         day_rates = recorder.day_rates[[ preview.object_id, employee_id, first[:work_date] ]]
+        # An old-clock day's rates come from the old payroll, by its own hours.
+        day_rates ||= day_entries.map { |entry| entry.values_at(:rate, :label, :employee_wage_rate_id, :worked_seconds) } if first[:old_clock]
         day_rates ||= day_entries.map { |entry| [ entry[:rate], entry[:label], entry[:employee_wage_rate_id], 1 ] } if day_entries.one?
         next recorder.compare(:apportion_day, "day rates recorded", "none recorded", first[:work_date]) unless day_rates
 
@@ -149,7 +151,7 @@ module WorkweekRegularRateParity
           overtime_seconds: day_entries.sum { |entry| entry[:overtime_seconds] },
           day_rates: day_rates
         )
-        recorder.compare(:apportion_day, day_entries.map { |entry| entry.except(:work_profile) }, ours, first[:work_date])
+        recorder.compare(:apportion_day, day_entries.map { |entry| entry.except(:work_profile, :old_clock) }, ours, first[:work_date])
         tally!(:apportion_multi_rate_day_with_overtime) if day_rates.many? && first[:in_period] && day_entries.sum { |e| e[:overtime_seconds] }.positive?
       end
     end

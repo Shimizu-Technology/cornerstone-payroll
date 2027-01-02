@@ -52,6 +52,7 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
         "usable_kiosk_device_count" => 1,
         "usable_kiosk_device_ids" => [ 3 ],
         "active_kiosk_worker_count" => 2,
+        "waiting_legacy_pin_worker_count" => 0,
         "kiosk_identification_mode" => "pin_only",
         "boundary_date_unlocked" => true,
         "blocking_period_lock_id" => nil,

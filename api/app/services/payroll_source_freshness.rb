@@ -103,7 +103,8 @@ class PayrollSourceFreshness
     "exception" => "Meal or split-shift attestation",
     "workweek" => "Workweek overtime setting",
     "work_choice" => "Shift site and work category",
-    "category_switch" => "Work category change"
+    "category_switch" => "Work category change",
+    "old_clock_hours" => "Hours from the old clock"
   }.freeze
   # Evidence version 2 (#1324) adds each shift's work choice and category
   # switches, which decide the rate that pays it. A seal or Payroll time
@@ -562,6 +563,8 @@ class PayrollSourceFreshness
         ])
         stamps[rows.last.fetch("key")] = row.updated_at
       end
+
+    old_clock_entries(employee_ids, stamps).each { |row| rows << row }
 
     native_rows = []
     native_records = {}
@@ -1499,6 +1502,35 @@ class PayrollSourceFreshness
       ]), row.created_at, row.shift_id)
     end
     entries
+  end
+
+  # When the clock change splits a workweek this run pays days in, the hours
+  # the old clock paid earlier that week decide its overtime. Each worker they
+  # can change gets a row, so correcting, reopening or voiding the old payroll
+  # makes this run stale like any changed clock time. Every other run, and
+  # every company without an enforcing ownership fence, has no such rows.
+  def old_clock_entries(employee_ids, stamps)
+    return [] if employee_ids.empty?
+
+    span = Timekeeping::Cutover::SpanningWorkweekEvidence.span_for_run(pay_period)
+    return [] unless span
+
+    worked = DailyTimeRecord.current.native_clock
+      .where(company_id: pay_period.company_id, employee_id: employee_ids, work_date: span.native_dates)
+      .where("actual_worked_hours > 0").distinct.pluck(:employee_id, :work_date)
+    with_overtime = worked.reject { |employee_id, work_date|
+      profile = EmployeeWorkProfile.for_date(employee_id, work_date)
+      profile&.exempt? || profile&.pay_basis == "contractor"
+    }.map(&:first).uniq.sort
+    return [] if with_overtime.empty?
+
+    hours = Timekeeping::Cutover::SpanningWorkweekEvidence.new(company_id: pay_period.company_id, span: span).call
+    with_overtime.map do |employee_id|
+      entry("old_clock_hours", employee_id, employee_id, span.prior_ends_on,
+        Timekeeping::Cutover::SpanningWorkweekEvidence.facts(hours, employee_id)).tap do |row|
+          stamps[row.fetch("key")] = hours[:as_of] if hours[:as_of]
+        end
+    end
   end
 
   def shifts_for(subject_ids, starts_on, ends_on)

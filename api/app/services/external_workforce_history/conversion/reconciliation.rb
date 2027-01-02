@@ -38,7 +38,7 @@ module ExternalWorkforceHistory
         {
           snapshot: { id: snapshot.id, snapshot_key: snapshot.snapshot_key, status: snapshot.status, bundle_sha256: snapshot.bundle_sha256 },
           run: run && Workspace.run_summary(run).slice(:id, :status, :attempt_count, :last_attempt_at, :completed_at),
-          entities: entities, hours: hours, approvals: approvals, leave: leave,
+          entities: entities, hours: hours, approvals: approvals, leave: leave, flexible_hours: flexible_hours_report(items),
           out_of_scope: out_of_scope(source_counts, snapshot, company),
           differences: { total: differences.size, listed: differences.first(MAX_LISTED), truncated: differences.size > MAX_LISTED },
           unexplained_difference_total: unexplained, reconciled: run&.finished? == true && unexplained.zero?
@@ -173,6 +173,17 @@ module ExternalWorkforceHistory
         end
         { source_by_status: source.sort.to_h, converted_native_by_status: native.sort.to_h, unmatched_source_by_status: unmatched_source.sort.to_h,
           converted_native_overtime: overtime.sort.to_h, unexplained_difference: mismatch }
+      end
+
+      # Workers this conversion set up, and how many started with Flexible hours
+      # because the company doesn't schedule them (as set at conversion; anyone
+      # can be changed since).
+      def flexible_hours_report(items)
+        set_up = items.select { |item| item.record_type == "worker" && item.done? && item.facts["assignment_id"] }
+        given = set_up.count { |item| item.facts["flexible_hours"] == true }
+        { workers_set_up: set_up.size, given_flexible_hours: given,
+          note: "#{given} of #{set_up.size} converted workers were given Flexible hours because the company doesn't require schedules and they have none. " \
+            "Their ordinary shifts can approve themselves." }
       end
 
       def leave_report(company, snapshot, run)
