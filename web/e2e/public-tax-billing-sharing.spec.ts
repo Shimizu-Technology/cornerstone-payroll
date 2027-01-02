@@ -752,8 +752,11 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect(page.getByTestId('consent-text')).toHaveText(CONSENT_TEXT);
 
       await page.getByRole('link', { name: 'Sharing' }).first().click();
-      const waiting = page.getByText('Waiting for Sample Tax Firm to invite Tomas Sample');
-      await expect(waiting).toBeVisible();
+      // Not among the people who can see the taxes: under a heading that says they can't yet.
+      const waiting = page.getByRole('region', { name: 'Waiting. They can’t see anything yet' }).getByRole('listitem');
+      await expect(waiting).toContainText('Tomas Sample');
+      await expect(waiting).toContainText('Waiting for Sample Tax Firm to invite them.');
+      await expect(page.getByRole('region', { name: 'Who can see your taxes' }).getByRole('listitem')).toHaveCount(1);
       await shot(page, 'client-waiting', width, waiting);
       await noSidewaysScroll(page);
     });
