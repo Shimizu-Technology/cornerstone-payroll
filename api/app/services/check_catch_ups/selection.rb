@@ -2,6 +2,8 @@
 
 module CheckCatchUps
   class Selection
+    PAYROLL_ON_HOLD = "payroll_on_hold"
+
     def initialize(company:, cutoff:)
       @company = company
       @cutoff = cutoff
@@ -76,7 +78,11 @@ module CheckCatchUps
       reason = exclusion(check)
       return result.merge(exclusion: reason) if reason
 
-      result.merge!(@fit.for(check))
+      link = @fit.for(check)
+      payroll_id = link[:pay_period_id] || check.pay_period_id
+      return result.merge(exclusion: PAYROLL_ON_HOLD, pay_period_id: payroll_id) if !link[:exclusion] && on_hold?(payroll_id)
+
+      result.merge!(link)
       if collisions.any?
         result[:collision] = collisions.any? { |item| item.net_pay == check.amount } ? "supersede_only" : "separate_instrument_required"
       end
@@ -94,6 +100,17 @@ module CheckCatchUps
       return "inconsistent_print_history" if !check.printed? && check.print_count.positive?
 
       "current_package" if CheckPackagePreparation.current_for?(check)
+    end
+
+    # Catching a check up records it as paid, so with the hold rule on it
+    # waits like every other payment of a payroll on hold.
+    def on_hold?(pay_period_id)
+      return false unless pay_period_id && PayrollSourceFreshness.rule_on?
+
+      @holds ||= {}
+      @holds.fetch(pay_period_id) do
+        @holds[pay_period_id] = PayrollSourceFreshness.release_hold(company.pay_periods.find(pay_period_id)).present?
+      end
     end
 
     def payroll_snapshot(item)

@@ -2951,6 +2951,10 @@ export interface EarningsStatementItem {
 
 export interface CheckListMeta {
   earnings_statement_count?: number;
+  /** Sent only while the payment hold rule is on. */
+  hold_rule?: 'on';
+  /** This payroll's own payment hold, sent only while the rule is on. A voided check carries none, but reissuing it makes a new one. */
+  payment_hold_code?: string;
   statement_only_count?: number;
   total: number;
   direct_deposit_count: number;
@@ -3021,6 +3025,8 @@ export interface CheckPrintQueueResponse {
       lock_version: number;
       updated_at: string;
     } | null;
+    /** Sent only while the payment hold rule is on. */
+    hold_rule?: 'on';
   };
 }
 
@@ -3169,6 +3175,8 @@ export interface CheckRegisterRow {
   issued_outside_app?: boolean;
   /** An unprepared paycheck whose number was printed or saved for printing before, so paper may exist. */
   check_exposure_recorded?: boolean;
+  /** This check's payroll is on a payment hold, so it can't print or be handed out. Sent only while the hold rule is on. */
+  payment_hold_code?: string;
   latest_reconciliation_event: CheckReconciliationEvent | null;
 }
 

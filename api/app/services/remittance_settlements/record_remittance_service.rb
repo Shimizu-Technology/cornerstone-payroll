@@ -4,6 +4,17 @@ module RemittanceSettlements
   class RecordRemittanceService
     Result = Data.define(:settlement, :review_message)
     class Error < StandardError; end
+    # A payroll this receipt pays is on a payment hold: nothing was recorded.
+    class PayRunOnHold < Error
+      attr_reader :code, :pay_period_id
+
+      def initialize(hold)
+        @code = hold.code
+        @pay_period_id = hold.pay_period_id
+        super(hold.message)
+      end
+    end
+
     class DuplicateReceipt < Error
       attr_reader :settlement_id, :recorded_on, :can_apply_reviewed_duplicate
 
@@ -53,6 +64,8 @@ module RemittanceSettlements
           record!(activation, attributes)
         end
       end
+    rescue NonEmployeeCheck::PayRunOnHold => error
+      raise PayRunOnHold.new(error)
     rescue NonEmployeeCheck::PaymentStateError => error
       raise Error, error.message
     end

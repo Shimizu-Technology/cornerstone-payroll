@@ -411,6 +411,8 @@ module Api
           render json: { non_employee_check: check_payload(@check.reload) }
         rescue ReviewedCheckState::Changed => e
           render json: e.payload.merge(non_employee_check: check_payload(@check.reload)), status: :conflict
+        rescue NonEmployeeCheck::PayRunOnHold => e
+          render_on_hold(e)
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -453,6 +455,8 @@ module Api
           render json: { non_employee_check: check_payload(@check.reload) }
         rescue ReviewedCheckState::Changed => e
           render json: e.payload.merge(non_employee_check: check_payload(@check.reload)), status: :conflict
+        rescue NonEmployeeCheck::PayRunOnHold => e
+          render_on_hold(e)
         rescue ActionController::ParameterMissing, ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -511,6 +515,8 @@ module Api
             filename: non_employee_batch_filename(checks)
         rescue ReviewedCheckState::Changed, ChangedWhilePreparing => e
           render json: e.payload, status: :conflict
+        rescue PayRunOnHold => e
+          render_on_hold(e)
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue LoadError
@@ -538,6 +544,8 @@ module Api
           render json: { marked_printed: marked_count }
         rescue ReviewedCheckState::Changed => e
           render json: e.payload, status: :conflict
+        rescue NonEmployeeCheck::PayRunOnHold => e
+          render_on_hold(e)
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
@@ -591,6 +599,8 @@ module Api
             filename: filename
         rescue ReviewedCheckState::Changed, ChangedWhilePreparing => e
           render json: e.payload, status: :conflict
+        rescue PayRunOnHold => e
+          render_on_hold(e)
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -687,9 +697,18 @@ module Api
           period_ids = rendered.values.reject(&:voided).filter_map(&:pay_period_id).uniq
           PayPeriod.where(company_id: current_company_id, id: period_ids).order(:id).each do |period|
             PayrollSourceFreshness.fence_release!(period)
+          rescue PayrollSourceFreshness::Error => e
+            raise PayRunOnHold.new(e, period)
           end
-        rescue PayrollSourceFreshness::Error => e
-          raise ArgumentError, e.message
+        end
+
+        # With the hold rule on, the refusal names the hold and its payroll,
+        # so the page can say what is on hold in its own words and link there.
+        # With it off, the answer is the sentence alone.
+        def render_on_hold(hold)
+          payload = { error: hold.message }
+          payload.merge!(code: hold.code, pay_period_id: hold.pay_period_id) if PayrollSourceFreshness.rule_on? && hold.code
+          render json: payload, status: :unprocessable_entity
         end
 
         # The check a member route acts on, read again under the check write
@@ -872,6 +891,17 @@ module Api
         # Optional text fields whose blank ("" or whitespace-only) values
         # should be stored as NULL. Centralised so `check_params` and
         # `audit_snapshot` agree on the normalisation.
+        # The payroll this check belongs to is on a payment hold.
+        class PayRunOnHold < ArgumentError
+          attr_reader :code, :pay_period_id
+
+          def initialize(hold, pay_period)
+            @code = hold.code if hold.respond_to?(:code)
+            @pay_period_id = pay_period.id
+            super(hold.message)
+          end
+        end
+
         # A check changed between reading it and releasing its PDF.
         class ChangedWhilePreparing < StandardError
           MESSAGE = "This check changed while its PDF was being prepared. Nothing was released. Refresh and try again."

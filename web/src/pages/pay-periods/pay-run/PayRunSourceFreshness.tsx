@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,12 +12,15 @@ import {
   ALREADY_LATE,
   CONFIRM_SUCCESS,
   CONFIRMED_RUN_CHANGED_BODY,
+  HOLD_SECTION_ID,
+  NOTHING_LEFT_TO_CONFIRM,
   OWED_NEXT_STEP,
   REVIEW_TIME_ACTION,
   SOURCE_HOLD_BODY,
   SOURCE_HOLD_TITLE,
   UNCONFIRMED_NEXT_STEP_ADMIN,
   UNCONFIRMED_NEXT_STEP_OTHERS,
+  VOIDED_NOTHING_TO_CONFIRM,
   payrollSourceHoldCode,
 } from '@/lib/payrollSourceHold';
 import { PayrollTimeConfirmDialog } from './PayrollTimeConfirmDialog';
@@ -33,7 +36,7 @@ import type {
 } from '@/types';
 
 type Props = {
-  payPeriod: Pick<PayPeriod, 'id' | 'company_id' | 'status' | 'updated_at' | 'payroll_review'>;
+  payPeriod: Pick<PayPeriod, 'id' | 'company_id' | 'status' | 'updated_at' | 'payroll_review' | 'correction_status'>;
   // Approving or linking a late-correction plan needs admin authority on a writable client.
   canApprovePlan: boolean;
   // Confirming which time a committed payroll already paid (W-F): an
@@ -52,6 +55,7 @@ type PayingPath = PayrollLateCorrectionDisposition['paying_path'];
 
 const CHANGE_WORDS: Record<PayrollSourceChange['change'], string> = { added: 'added', changed: 'changed', removed: 'removed' };
 const CHANGE_LIMIT = 5;
+const PLAN_CHANGED_AGAIN = 'Time changed again while you were reviewing, so no plan was saved. Look over the changes above, then approve the plan.';
 const LINK_LATER_HINT: Record<PayingPath, string> = {
   next_regular_payroll: 'No later regular payroll exists yet. Once it is created, link it here before you commit it.',
   corrective_paycheck: 'Issue the corrective paycheck for this payroll first, then link it here.',
@@ -96,20 +100,25 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
   const [confirmOpen, setConfirmOpen] = useState(false);
   // What the admin just did: shown while the run is still in the state it left.
   const [justConfirmed, setJustConfirmed] = useState<'paid' | 'owed' | null>(null);
+  // The confirm window closed because there was nothing left to confirm.
+  const [nothingLeft, setNothingLeft] = useState(false);
   const statusRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef(0);
+  const newestLoad = useRef<Promise<boolean> | null>(null);
   const lastRelease = useRef<{ scope: string; held: boolean } | null>(null);
   const headingId = useId();
   const committed = payPeriod.status === 'committed';
   // Payment release only exists once payroll is committed.
   const hidden = placement === 'release' && !committed;
 
-  const load = useCallback(async (background = false) => {
+  // Resolves true once the newest answer is on screen. A load that a newer
+  // one overtook waits for that one, and gives its result.
+  const fetchNewest = useCallback(async (background: boolean): Promise<boolean | 'overtaken'> => {
     const request = ++requestRef.current;
     if (!background) setLoading(true);
     try {
       const response = await payPeriodsApi.sourceFreshness(payPeriod.id, payPeriod.company_id ?? undefined);
-      if (request !== requestRef.current) return;
+      if (request !== requestRef.current) return 'overtaken';
       const next = response.source_freshness;
       if (onReleaseChanged) {
         const scope = `${payPeriod.company_id}:${payPeriod.id}`;
@@ -121,13 +130,24 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
       setFreshness(next);
       onFreshness?.(next);
       setLoadError('');
+      return true;
     } catch (err) {
-      if (request !== requestRef.current) return;
+      if (request !== requestRef.current) return 'overtaken';
       if (!background) setLoadError(err instanceof Error ? err.message : 'Could not check time changes for this payroll.');
+      return false;
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
   }, [payPeriod.id, payPeriod.company_id, onFreshness, onReleaseChanged]);
+  const load = useCallback((background = false): Promise<boolean> => {
+    const mine: Promise<boolean> = fetchNewest(background).then((result) => {
+      if (result !== 'overtaken') return result;
+      // Nothing newer is loading only when this page moved on or closed.
+      return newestLoad.current && newestLoad.current !== mine ? newestLoad.current : false;
+    });
+    newestLoad.current = mine;
+    return mine;
+  }, [fetchNewest]);
 
   // The client's answer is part of the check, and doesn't change the pay period's own updated_at.
   const review = payPeriod.payroll_review;
@@ -167,6 +187,17 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
     };
   }, [watchRelease, hidden, held, loading, confirmOpen, load]);
 
+  // The hours loaded again and there is nothing left to confirm (voided,
+  // confirmed by someone else, or the time was taken off): close the window
+  // here, or it would open by itself if the hold came back.
+  const confirmable = Boolean(freshness?.applies && freshness.confirm_allowed && canConfirmTime);
+  useEffect(() => {
+    if (!confirmOpen || !freshness || confirmable) return;
+    setConfirmOpen(false);
+    setNothingLeft(true);
+    setFocusStatus(true);
+  }, [confirmOpen, freshness, confirmable]);
+
   useEffect(() => {
     if (!focusStatus) return;
     statusRef.current?.focus();
@@ -187,7 +218,8 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
 
   const awaiting = freshness.accepted_corrections_awaiting_delivery ?? [];
   if (!freshness.applies && awaiting.length === 0) {
-    return loadError ? <LoadError message={loadError} onRetry={retry} retrying={loading} /> : null;
+    if (loadError) return <LoadError message={loadError} onRetry={retry} retrying={loading} />;
+    return nothingLeft ? <Ready statusRef={statusRef}>{NOTHING_LEFT_TO_CONFIRM}</Ready> : null;
   }
 
   const changed = (next: PayrollSourceFreshness) => {
@@ -206,7 +238,7 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
     : justConfirmed === 'owed' && freshness.state === 'stale' ? OWED_NEXT_STEP : '';
 
   return (
-    <section id={placement === 'work' ? 'payroll-source-freshness' : undefined} tabIndex={-1} aria-labelledby={headingId} className="scroll-mt-16 space-y-3">
+    <section id={placement === 'work' ? HOLD_SECTION_ID : undefined} tabIndex={-1} aria-labelledby={headingId} className="scroll-mt-16 space-y-3">
       <h2 id={headingId} className="sr-only">
         {placement === 'release' ? 'Time check before payment release' : 'Time check for approval and commit'}
       </h2>
@@ -221,20 +253,21 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
           )}
           {!(confirmedNote && freshness.state === 'confirmed') && (
             <FreshnessStatus freshness={freshness} committed={committed} placement={placement} canConfirmTime={canConfirmTime}
-              onReviewTime={() => setConfirmOpen(true)} />
+              voided={payPeriod.correction_status === 'voided'} onReviewTime={() => setConfirmOpen(true)} />
           )}
           {freshness.confirmation && <ConfirmationRecord confirmation={freshness.confirmation} />}
         </div>
       )}
-      {freshness.applies && freshness.confirm_allowed && canConfirmTime && (
+      {confirmable && (
         <PayrollTimeConfirmDialog open={confirmOpen} payPeriodId={payPeriod.id} freshness={freshness} onOpenChange={setConfirmOpen}
-          onConflict={(code) => {
-            // Someone else confirmed first: close, reload to show their record,
-            // and let the page reload the other tab's time check too.
-            if (code === 'payroll_time_already_confirmed') {
-              setConfirmOpen(false);
-              onChanged?.();
-            }
+          onReload={() => load(true)}
+          onLeave={() => {
+            // Confirmed by someone else, or voided: show that, and let the page
+            // reload the payroll and the other tab's time check too.
+            setConfirmOpen(false);
+            setNothingLeft(true);
+            setFocusStatus(true);
+            onChanged?.();
             retry();
           }}
           onConfirmed={(next, owed) => {
@@ -278,6 +311,17 @@ function ConfirmationRecord({ confirmation }: { confirmation: NonNullable<Payrol
   );
 }
 
+function Ready({ statusRef, children }: { statusRef: RefObject<HTMLDivElement | null>; children: string }) {
+  return (
+    <div ref={statusRef} tabIndex={-1} className="rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-primary-500">
+      <p role="status" className="flex items-start gap-2 rounded-xl border border-success-200 bg-success-50 p-3 text-sm text-success-900">
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 break-words">{children}</span>
+      </p>
+    </div>
+  );
+}
+
 // The W-F holds an admin's review clears, or support does (section 4).
 function SourceHold({ freshness, canConfirmTime, onReviewTime }: {
   freshness: PayrollSourceFreshness;
@@ -306,14 +350,23 @@ function SourceHold({ freshness, canConfirmTime, onReviewTime }: {
   );
 }
 
-function FreshnessStatus({ freshness, committed, placement, canConfirmTime, onReviewTime }: {
+function FreshnessStatus({ freshness, committed, placement, canConfirmTime, voided, onReviewTime }: {
   freshness: PayrollSourceFreshness;
   committed: boolean;
   placement: Props['placement'];
   canConfirmTime: boolean;
+  voided: boolean;
   onReviewTime: () => void;
 }) {
   if (committed && freshness.state === 'unsealed' && payrollSourceHoldCode(freshness.message, freshness.code)) {
+    if (voided) {
+      return (
+        <p role="status" className="flex items-start gap-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 break-words">{VOIDED_NOTHING_TO_CONFIRM}</span>
+        </p>
+      );
+    }
     return <SourceHold freshness={freshness} canConfirmTime={canConfirmTime} onReviewTime={onReviewTime} />;
   }
   if (freshness.state === 'confirmed') {
@@ -480,8 +533,12 @@ function LateCorrectionForm({ freshness, payPeriod, committed, onRecorded, onCon
       });
       onRecorded(response.source_freshness);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not record the late-correction plan. Your entries are still here.');
-      if (apiErrorCode(err) === 'payroll_source_changed_again') onConflict();
+      const changedAgain = apiErrorCode(err) === 'payroll_source_changed_again';
+      // The list above loads again by itself, so with the rule on nothing asks
+      // the person to reload. Off and shadow keep the server's words.
+      if (changedAgain && (freshness.hold_rule === 'on' || freshness.stage === 'release_confirmation')) setError(PLAN_CHANGED_AGAIN);
+      else setError(err instanceof Error ? err.message : 'Could not record the late-correction plan. Your entries are still here.');
+      if (changedAgain) onConflict();
     } finally {
       submitting.current = false;
       setSaving(false);

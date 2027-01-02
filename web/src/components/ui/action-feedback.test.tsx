@@ -14,6 +14,17 @@ function NotifyButton({ tone = 'error' }: { tone?: 'error' | 'success' }) {
 }
 
 describe('shared action feedback', () => {
+  it('adds no general advice under an error that brings its own body', () => {
+    let notify: ReturnType<typeof useFeedback>['notify'] = () => {};
+    function Capture() { notify = useFeedback().notify; return null; }
+    render(<FeedbackProvider><Capture /></FeedbackProvider>);
+    act(() => notify({ tone: 'error', message: 'The server refused this.', children: <p>Payment is on hold. Ask an administrator.</p> }));
+    expect(screen.getByText('Payment is on hold. Ask an administrator.')).toBeTruthy();
+    expect(screen.queryByText('What to do:')).toBeNull();
+    act(() => notify({ tone: 'error', message: 'Something else went wrong.' }));
+    expect(screen.getByText('What to do:')).toBeTruthy();
+  });
+
   it('dismisses only the caller\'s own copy of a shared error message', () => {
     function Source({ label }: { label: string }): ReactElement {
       const { notify, dismiss } = useFeedback();

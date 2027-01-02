@@ -13,6 +13,8 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { lostCheckState } from '@/components/checks/lostCheck';
+import type { PaymentHoldCode } from '@/lib/payrollSourceHold';
+import { PaymentHoldNote } from './PaymentHoldNote';
 import { StopPaymentQuestion } from '@/components/checks/StopPaymentQuestion';
 
 interface ReprintCheckModalProps {
@@ -22,6 +24,8 @@ interface ReprintCheckModalProps {
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   onComplete: () => Promise<void>;
+  /** The payroll's hold, while the payment hold rule is on: no new check can be made until it is cleared. */
+  hold?: { code: PaymentHoldCode; companyId: number; payPeriodId: number };
 }
 
 const reasonExamples = [
@@ -30,7 +34,7 @@ const reasonExamples = [
   'Original check never received',
 ];
 
-export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue', onClose, onComplete, returnFocusRef }: ReprintCheckModalProps) {
+export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue', onClose, onComplete, returnFocusRef, hold }: ReprintCheckModalProps) {
   const lost = purpose === 'lost';
   const lostState = lostCheckState(item);
   const [reason, setReason] = useState('');
@@ -42,7 +46,7 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
   const trimmedReason = reason.trim();
   const trimmedReplacementCheckNumber = replacementCheckNumber.trim();
   const replacementCheckNumberInvalid = trimmedReplacementCheckNumber.length > 0 && !/^\d+$/.test(trimmedReplacementCheckNumber);
-  const canSubmit = Boolean(lost ? bankAnswer : trimmedReason) && !replacementCheckNumberInvalid && !loading;
+  const canSubmit = Boolean(lost ? bankAnswer : trimmedReason) && !replacementCheckNumberInvalid && !loading && !hold;
   const previousReissue = useMemo(() => {
     const reissues = item.events?.filter((event) => event.event_type === 'reprinted') || [];
     return reissues[reissues.length - 1];
@@ -95,6 +99,13 @@ export function ReprintCheckModal({ item, readOnly = false, purpose = 'reissue',
               </p>
             )}
           </div>
+
+          {hold && (
+            <div role="note" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm leading-6 text-warning-900">
+              <p className="font-semibold">This payroll is on hold. The new check can&apos;t be made until the hold is cleared.</p>
+              <PaymentHoldNote {...hold} onFollow={onClose} />
+            </div>
+          )}
 
           {lost && (
             <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm leading-6 text-blue-950">

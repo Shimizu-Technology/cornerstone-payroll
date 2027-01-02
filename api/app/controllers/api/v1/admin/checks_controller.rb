@@ -110,7 +110,10 @@ module Api
               printed: loaded_items.count { |i| i.check_status == "printed" },
               unprinted: loaded_items.count { |i| i.check_status == "unprinted" },
               voided: loaded_items.count(&:voided),
-              check_stock_type: @pay_period.company.check_stock_type
+              check_stock_type: @pay_period.company.check_stock_type,
+              # Only with the payment hold rule on: the page then uses its
+              # words and links for every hold, a time change included.
+              **payment_hold_meta
             }
           }
         end
@@ -376,7 +379,7 @@ module Api
             disposition: "attachment",
             filename: filename
         rescue ArgumentError => e
-          render json: { error: e.message }, status: :unprocessable_entity
+          render json: { error: e.message }.merge(payment_hold_named(e)), status: :unprocessable_entity
         end
 
         # -----------------------------------------------------------------------
@@ -1080,18 +1083,37 @@ module Api
             if blocker || item.voided?
               [ blocker, nil ]
             else
-              hold = source_freshness_hold(item)
+              hold = source_freshness_hold(item.pay_period_id) { item.pay_period }
               [ hold&.fetch(:message), hold&.fetch(:code) ]
             end
           end
         end
 
-        def source_freshness_hold(item)
+        # The block loads the payroll, only the first time it's needed.
+        def source_freshness_hold(pay_period_id)
           @source_freshness_holds ||= {}
-          unless @source_freshness_holds.key?(item.pay_period_id)
-            @source_freshness_holds[item.pay_period_id] = PayrollSourceFreshness.release_hold(item.pay_period)
+          unless @source_freshness_holds.key?(pay_period_id)
+            @source_freshness_holds[pay_period_id] = PayrollSourceFreshness.release_hold(yield)
           end
-          @source_freshness_holds[item.pay_period_id]
+          @source_freshness_holds[pay_period_id]
+        end
+
+        # The list's own word on the hold, only with the rule on. A voided
+        # check carries no hold, but reissuing it makes a new check, so the
+        # page reads the payroll's hold here.
+        def payment_hold_meta
+          return {} unless PayrollSourceFreshness.rule_on?
+
+          { hold_rule: "on", payment_hold_code: source_freshness_hold(@pay_period.id) { @pay_period }&.fetch(:code) }.compact
+        end
+
+        # With the rule on, a refusal that is the payroll's hold names it and
+        # its payroll, as a tax check's does. Any other refusal is its sentence.
+        def payment_hold_named(error)
+          hold = error.cause
+          return {} unless PayrollSourceFreshness.rule_on? && hold.is_a?(PayrollSourceFreshness::StaleError)
+
+          { code: hold.code, pay_period_id: @payroll_item.pay_period_id }
         end
 
         def check_item_json(item, packaged_numbers: nil)

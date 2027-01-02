@@ -40,7 +40,7 @@ class CheckRegisterService
     {
       from: from,
       to: to,
-      rows: page ? rows.slice((page - 1) * per_page, per_page) || [] : rows,
+      rows: page ? with_payment_holds(rows.slice((page - 1) * per_page, per_page) || []) : rows,
       summary: summary(rows),
       pagination: page && { page:, per_page:, total_count: rows.size, total_pages:, next_page: (page + 1 if page < total_pages) }
     }.compact
@@ -56,6 +56,21 @@ class CheckRegisterService
 
     numbers = [ row[:check_number], row.dig(:number_release, :number), *row[:previous_check_numbers] ].compact.map(&:to_s)
     numbers.any? { |number| number.include?(term) || (term.match?(/\A\d+\z/) && number.sub(/\A0+(?=\d)/, "") == term.sub(/\A0+(?=\d)/, "")) }
+  end
+
+  # With the payment hold rule on, a check not handed out yet says its
+  # payroll is on hold (payment_hold_code), so the page doesn't tell someone
+  # to print what can't print. With it off, no row carries the field. Only
+  # the page on screen is checked, once per payroll.
+  def with_payment_holds(rows)
+    return rows unless PayrollSourceFreshness.rule_on?
+
+    waiting = rows.select { |row| row[:pay_period_id] && row[:issue_state] != "issued" && row[:status].in?(%w[unprepared prepared]) }
+    holds = PayPeriod.where(company_id: company.id, id: waiting.pluck(:pay_period_id).uniq).to_h do |period|
+      [ period.id, PayrollSourceFreshness.release_hold(period)&.fetch(:code) ]
+    end
+    waiting.each { |row| row[:payment_hold_code] = holds[row[:pay_period_id]] if holds[row[:pay_period_id]] }
+    rows
   end
 
   def whole_number(value, name)
