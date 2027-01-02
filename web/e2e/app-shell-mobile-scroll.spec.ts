@@ -195,7 +195,7 @@ test.describe('app shell on an iPhone', () => {
       document.documentElement.style.setProperty('--staging-context-height', '80px');
     });
     await first.selectOption('digest');
-    const bar = page.getByText('Unsaved notification settings');
+    const bar = page.getByText('Not saved yet');
     await expect(bar).toBeVisible();
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     const barBottom = await bar.evaluate((node) => node.closest('.sticky')!.getBoundingClientRect().bottom);

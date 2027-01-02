@@ -40,12 +40,12 @@ describe('NotificationSettings', () => {
 
   it('shows defaults, the delivery-off notice and what happened to recent alerts', async () => {
     render(<NotificationSettings />);
-    expect(await screen.findByText(/Your choices are saved and alerts are recorded/)).toBeTruthy();
+    expect(await screen.findByText(/Emails are off right now, so none of these are being sent/)).toBeTruthy();
     expect((screen.getByLabelText('Client messages') as HTMLSelectElement).value).toBe('immediate');
     expect((screen.getByLabelText('Employee change requests') as HTMLSelectElement).value).toBe('digest');
-    expect(screen.getByText(/Daily digests arrive at 7:00 AM Guam time/)).toBeTruthy();
-    expect(screen.getByText('Email delivery is off for now.')).toBeTruthy();
-    expect(screen.getByText(/In the next daily digest/)).toBeTruthy();
+    expect(screen.getByText(/The morning email comes at\s+7:00 AM Guam time/)).toBeTruthy();
+    expect(screen.getByText('Emails were off.')).toBeTruthy();
+    expect(screen.getByText(/In the next morning email/)).toBeTruthy();
     expect(screen.queryByText('Clients with no account team')).toBeNull();
   });
 
@@ -59,7 +59,7 @@ describe('NotificationSettings', () => {
     cleanup();
     mocks.isClient = false;
     render(<NotificationSettings />);
-    await screen.findByText('Email alerts');
+    await screen.findByText('When to email you');
     expect(screen.queryByText('Reminder before files are due')).toBeNull();
   });
 
@@ -67,18 +67,19 @@ describe('NotificationSettings', () => {
     mocks.isClient = true;
     mocks.isClientViewer = true;
     render(<NotificationSettings />);
-    await screen.findByText('Email alerts');
+    await screen.findByText('When to email you');
     expect(screen.queryByText('Reminder before files are due')).toBeNull();
   });
 
   it('saves only after a change and confirms', async () => {
     render(<NotificationSettings />);
-    const save = await screen.findByRole('button', { name: 'Save settings' });
-    expect(save.hasAttribute('disabled')).toBe(true);
+    await screen.findByLabelText('Employee change requests');
+    // Nothing to save yet, so no bar sits over the page.
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
     fireEvent.change(screen.getByLabelText('Employee change requests'), { target: { value: 'off' } });
-    fireEvent.click(save);
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith({ client_messages: 'immediate', employee_changes: 'off' }));
-    expect(await screen.findByText('Notification settings saved.')).toBeTruthy();
+    expect(await screen.findByText('Email choices saved.')).toBeTruthy();
   });
 
   it('lets administrators open a client that has nobody to notify', async () => {
@@ -105,33 +106,33 @@ describe('NotificationSettings', () => {
     let resolveLoad!: (value: { data: Settings }) => void;
     mocks.get.mockImplementationOnce(() => new Promise((resolve) => { resolveLoad = resolve; }));
     render(<NotificationSettings />);
-    expect(screen.getByText('Loading notification settings…')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull();
+    expect(screen.getByText('Loading your email choices…')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
     resolveLoad({ data: settings });
-    expect(await screen.findByRole('button', { name: 'Save settings' })).toBeTruthy();
-    expect(screen.queryByText('Loading notification settings…')).toBeNull();
+    expect(await screen.findByLabelText('Client messages')).toBeTruthy();
+    expect(screen.queryByText('Loading your email choices…')).toBeNull();
   });
 
   it('shows empty recent alerts and an empty administrator list', async () => {
     mocks.get.mockResolvedValue({ data: { ...settings, email_delivery_enabled: true, recent_alerts: [],
       administration: { clients_without_recipients: [] } } });
     render(<NotificationSettings />);
-    expect(await screen.findByText('No portal alerts yet.')).toBeTruthy();
-    expect(screen.getByText('Every client with recent portal activity has an account team.')).toBeTruthy();
-    expect(screen.queryByText(/Email delivery is off for now/)).toBeNull();
+    expect(await screen.findByText('No alerts yet.')).toBeTruthy();
+    expect(screen.getByText('Every client with recent activity has an account team.')).toBeTruthy();
+    expect(screen.queryByText(/Emails are off right now/)).toBeNull();
   });
 
   it('keeps choices after a failed save and saves them on retry', async () => {
     mocks.update.mockRejectedValueOnce(new Error('Could not reach the server'));
     render(<NotificationSettings />);
     fireEvent.change(await screen.findByLabelText('Client messages'), { target: { value: 'digest' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(await screen.findByText('Could not reach the server')).toBeTruthy();
     expect((screen.getByLabelText('Client messages') as HTMLSelectElement).value).toBe('digest');
-    expect(screen.getByRole('button', { name: 'Save settings' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Save changes' }).hasAttribute('disabled')).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
-    expect(await screen.findByText('Notification settings saved.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Email choices saved.')).toBeTruthy();
     expect(mocks.update).toHaveBeenLastCalledWith({ client_messages: 'digest', employee_changes: 'digest' });
     expect(screen.queryByText('Could not reach the server')).toBeNull();
   });
@@ -143,13 +144,21 @@ describe('NotificationSettings', () => {
     // StrictMode starts the load twice, as in development.
     render(<StrictMode><NotificationSettings /></StrictMode>);
     fireEvent.change(await screen.findByLabelText('Employee change requests'), { target: { value: 'off' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
-    expect(await screen.findByText('Notification settings saved.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Email choices saved.')).toBeTruthy();
 
     resolveFirst({ data: settings }); // started before the save, finishes after it
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect((screen.getByLabelText('Employee change requests') as HTMLSelectElement).value).toBe('off');
-    expect(screen.getByRole('button', { name: 'Save settings' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+  });
+
+  it('tells a client who can turn emails on, above everything else', async () => {
+    mocks.isClient = true;
+    render(<NotificationSettings />);
+    const off = await screen.findByText(/Only Tasa Bookkeeping can get them turned on/);
+    expect(off.compareDocumentPosition(screen.getByText('When to email you')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('When to email you').compareDocumentPosition(screen.getByText('Reminder before files are due')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

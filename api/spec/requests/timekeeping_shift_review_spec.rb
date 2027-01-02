@@ -3594,6 +3594,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
         travel_to(review_now) do
           get "/api/v1/admin/timekeeping_reviews",
             params: { work_date_from: "2026-12-14", work_date_to: "2026-12-22" }.merge(filters), headers: headers
+          puts response.body[0, 400] unless response.ok?
           response.parsed_body
         end
       end
