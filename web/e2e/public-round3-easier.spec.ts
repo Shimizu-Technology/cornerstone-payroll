@@ -283,6 +283,86 @@ for (const viewport of VIEWPORTS) {
   });
 }
 
+// Before approving, a client reads each person's take-home pay. It used to be
+// the last column, cut off at 1280 px, in a box that showed 7 of 25 people.
+const NAMES = ['Abel', 'Bea', 'Cora', 'Dion', 'Elle', 'Finn', 'Gail', 'Hank', 'Iris', 'Joel', 'Kira', 'Lars', 'Mina', 'Nico', 'Opal', 'Paul', 'Quin', 'Rosa', 'Seth', 'Tess', 'Uma', 'Vern', 'Wade', 'Xena', 'Zoe'];
+const staffOf25 = (columns: 'usual' | 'every') => NAMES.map((name, index) => ({
+  ...item(index + 1, index === 2 ? 'Cora Maria Example-Villanueva' : `${name} Example`),
+  ...(index % 6 === 5 ? { employment_type: 'salary', salary_type: 'annual', pay_rate: 52000, total_hours: 0, hours_worked: 0 } : {}),
+  payment_method: index % 2 ? 'direct_deposit' : 'paper_check', gross_pay: 2000, reported_tips: '600.00', taxes_total: '300.00', loan_payment: '50.00',
+  total_deductions: 350, net_pay: 1650,
+  ...(columns === 'every' ? { non_taxable_additions_total: '100.00', retirement_total: '100.00', insurance_payment: '100.00', tips_paid_in_cash: '100.00',
+    other_deductions: '100.00', total_deductions: 750, net_pay: 1350 } : {}),
+}));
+const draftReview = {
+  id: 91, revision: 1, status: 'pending', published_at: '2026-12-17T01:30:00Z', checksum_short: 'aaaaaaaaaaaa', acknowledgement: 'I approve this payroll.',
+  changes_requested_at: null, changes_requested_by_name: null, change_request_note: null, approved_at: null, approved_by_name: null, approval_method: null, notification_status: 'sent',
+};
+
+for (const { state, columns } of [
+  { state: 'to approve', columns: 'usual' }, { state: 'finished', columns: 'usual' },
+  { state: 'to approve', columns: 'every' }, { state: 'finished', columns: 'every' },
+] as const) {
+  test(`a payroll ${state}, with ${columns === 'usual' ? 'the usual columns' : 'every column'}, shows all 25 people and their whole take-home pay at 1280px`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await mockClient(page);
+    const finished = state === 'finished';
+    await page.route(/\/api\/v1\/client\/pay_periods\/\d+$/, route => json(route, { pay_period: {
+      ...payday, payroll_items: staffOf25(columns), pay_date: '2026-12-18',
+      ...(finished ? {} : { status: 'approved', client_payroll_approval_required: true, can_decide_payroll_review: true, can_download_payroll: false,
+        payroll_review: draftReview, payroll_review_history: [draftReview] }),
+      ...(finished ? {} : { payroll_items: staffOf25(columns).map(row => ({ ...row, pay_stub_available: false })) }),
+    } }));
+    await page.goto('/companies/97/pay-runs/90/overview');
+    const table = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Take-home pay' }) });
+    await expect(table.getByRole('row')).toHaveCount(26);
+    await expect(page.getByRole('navigation', { name: 'Main menu' }).filter({ visible: true })).toBeVisible();
+    // The page scrolls in its own box, so the picture needs a tall window to hold all 25.
+    await page.setViewportSize({ width: 1280, height: 2900 });
+    await shot(page, `payday-${finished ? 'finished' : 'to-approve'}-${columns}-columns`);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    if (!after) return;
+
+    const look = () => table.evaluate(node => {
+      const box = node.parentElement!;
+      const area = box.getBoundingClientRect();
+      const at = [...node.querySelectorAll('thead th')].findIndex(cell => cell.textContent === 'Take-home pay');
+      const hidden = [...node.querySelectorAll('tbody tr')].filter(row => {
+        const range = document.createRange();
+        range.selectNodeContents(row.children[at]);
+        const text = range.getBoundingClientRect();
+        const name = row.children[0].getBoundingClientRect();
+        return text.width === 0 || text.left < name.right || text.right > area.right || text.bottom > area.bottom || name.left < area.left - 1;
+      }).length;
+      return { hidden, upAndDown: box.scrollHeight - box.clientHeight, sideways: box.scrollWidth - box.clientWidth };
+    });
+    const first = await look();
+    expect(first.hidden).toBe(0);
+    expect(first.upAndDown).toBeLessThanOrEqual(1);
+    if (columns === 'usual') expect(first.sideways).toBe(0);
+
+    // The page's own scroll reaches the last person.
+    const last = table.getByRole('row', { name: /Zoe Example/ });
+    await last.scrollIntoViewIfNeeded();
+    await expect(last.getByRole('cell').first()).toBeInViewport({ ratio: 1 });
+    expect(await last.evaluate(row => row.closest('table')!.parentElement!.scrollTop)).toBe(0);
+
+    // Scrolled all the way across, the name and the amount are still the top thing on the screen, side by side.
+    await table.evaluate(node => { node.parentElement!.scrollLeft = 9999; });
+    expect((await look()).hidden).toBe(0);
+    for (const [cell, text] of [[0, 'Zoe Example'], [1, columns === 'usual' ? '$1,650.00' : '$1,350.00']] as const) {
+      expect(await last.evaluate((row, at) => {
+        const range = document.createRange();
+        range.selectNodeContents(at === 0 ? row.children[0].querySelector('p')! : row.children[at]);
+        const box = range.getBoundingClientRect();
+        return [box.left + 2, box.right - 2].map(x => document.elementFromPoint(x, box.top + box.height / 2)?.closest('td') === row.children[at]);
+      }, cell)).toEqual([true, true]);
+      await expect(last.getByRole('cell').nth(cell)).toContainText(text);
+    }
+    await noSidewaysScroll(page);
+  });
+}
+
 // Round 3 testers said the side menu jumped. It didn't here: the list moves
 // exactly as far as the wheel does, and following a link leaves it in place.
 test('the side menu scrolls as far as the wheel and stays put, with every group open at 1280x800', async ({ page }) => {

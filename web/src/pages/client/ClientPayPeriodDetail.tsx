@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { MobileField } from '@/components/ui/mobile-record';
 import { clientPayrollSubmissionsApi } from '@/services/payrollSubmissions';
 import { clientPayPeriodsApi } from '@/services/api';
-import { formatCurrency } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { clientPayRunStatus } from '@/lib/clientPayrollStatus';
 import { ClientPayrollReview } from '@/components/client-portal/ClientPayrollReview';
@@ -233,7 +233,7 @@ export function ClientPayPeriodDetail(): ReactElement {
 
             <Card>
               <CardHeader>
-                <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+                <div className="flex flex-col gap-4 2xl:flex-row 2xl:items-center 2xl:justify-between">
                   <div>
                     <CardTitle>Employee payroll</CardTitle>
                     <p className="mt-1 text-sm text-gray-500">Each person’s hours, pay, taxes and how they’re paid. Take-home pay is what each person gets after taxes and deductions.</p>
@@ -262,10 +262,13 @@ export function ClientPayPeriodDetail(): ReactElement {
                   {visibleItems.length === 0 && <p className="py-8 text-center text-sm text-neutral-500">No employees match these filters.</p>}
                 </div>
                 <div className="hidden lg:block">
-                <Table stickyHeader containerClassName="max-h-[34rem]">
+                {/* Every person shows: the page scrolls, not the table. With many optional
+                    columns it may still scroll sideways under the name and take-home pay. */}
+                <Table className="[&_td]:px-3 [&_td]:py-3 [&_th]:px-3 [&_:is(td,th):first-child]:pl-6">
                   <TableHeader>
                     <TableRow>
-                      <TableHead stickyLeft>Employee</TableHead>
+                      <TableHead stickyLeft className={NAME_COLUMN}>Employee</TableHead>
+                      <TableHead stickyLeft className={TAKE_HOME_COLUMN}>Take-home pay</TableHead>
                       <TableHead>Hours</TableHead>
                       <TableHead>Rate</TableHead>
                       <TableHead>Pay before taxes</TableHead>
@@ -278,7 +281,6 @@ export function ClientPayPeriodDetail(): ReactElement {
                       {optionalColumns.tipsPaidInCash && <TableHead>Tips paid in cash</TableHead>}
                       {optionalColumns.otherDeductions && <TableHead>Other deductions</TableHead>}
                       <TableHead>Total deductions</TableHead>
-                      <TableHead>Take-home pay</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody striped>
@@ -456,10 +458,16 @@ function PayrollItemMobileCard({ item, optionalColumns, problem }: PayrollItemRo
   );
 }
 
+// The name and take-home pay stay put side by side, so the second starts where
+// the first one's fixed width (14rem) ends. "!" because TableCell sets its own.
+const NAME_COLUMN = 'w-56 min-w-56 max-w-56 border-r-0! shadow-none!';
+const TAKE_HOME_COLUMN = 'left-56!';
+
+/** Wide screens: take-home pay comes right after the name, so it's always in view. */
 function PayrollItemRow({ item, optionalColumns, problem }: PayrollItemRowProps): ReactElement {
   return (
     <TableRow>
-      <TableCell stickyLeft className="bg-inherit">
+      <TableCell stickyLeft className={cn(NAME_COLUMN, 'whitespace-normal!')}>
         <div>
           <p className="font-medium text-gray-900">{item.employee_name}</p>
           {item.pay_stub_available && <ClientPayStubButton itemId={item.id} employeeName={item.employee_name} compact />}
@@ -467,11 +475,12 @@ function PayrollItemRow({ item, optionalColumns, problem }: PayrollItemRowProps)
           {problem && <div className="-ml-3">{problem}</div>}
         </div>
       </TableCell>
+      <TableCell stickyLeft className={cn(TAKE_HOME_COLUMN, 'font-semibold tabular-nums')}>{formatCurrency(item.net_pay ?? 0)}</TableCell>
       <TableCell>{formatItemHours(item)}</TableCell>
       <TableCell>{formatItemRate(item)}</TableCell>
       <TableCell>{formatCurrency(item.gross_pay ?? 0)}</TableCell>
       {optionalColumns.tips && <TableCell>{formatCurrency(itemTips(item))}</TableCell>}
-      {item.details_error ? <TableCell colSpan={2 + optionalColumns.count}>{item.details_error}</TableCell> : <>
+      {item.details_error ? <TableCell colSpan={2 + optionalColumns.count} className="whitespace-normal!">{item.details_error}</TableCell> : <>
         {optionalColumns.nonTaxableAdditions && <TableCell>{formatCurrency(itemNonTaxableAdditions(item))}</TableCell>}
         <TableCell>{formatCurrency(itemTaxes(item))}</TableCell>
         {optionalColumns.retirement && <TableCell>{formatCurrency(itemRetirement(item))}</TableCell>}
@@ -481,7 +490,6 @@ function PayrollItemRow({ item, optionalColumns, problem }: PayrollItemRowProps)
         {optionalColumns.otherDeductions && <TableCell>{formatCurrency(itemOtherDeductions(item))}</TableCell>}
         <TableCell>{formatCurrency(item.total_deductions ?? 0)}</TableCell>
       </>}
-      <TableCell className="font-semibold tabular-nums">{formatCurrency(item.net_pay ?? 0)}</TableCell>
     </TableRow>
   );
 }
