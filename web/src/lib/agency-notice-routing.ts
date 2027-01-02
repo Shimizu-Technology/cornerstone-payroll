@@ -3,15 +3,11 @@ export const INCOME_TAX_OR_GRT_PATTERN = /(?<![\p{L}\p{Nd}_])(1040|1120(?:[- ]?s
 export const PAYROLL_WITHHOLDING_PATTERN = /(?<![\p{L}\p{Nd}_])(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form ?500|swica|fica)(?![\p{L}\p{Nd}_])/iu;
 
 export const AGENCY_NOTICE_SCOPE_CUE =
-  'Log employer payroll notices here: IRS 941/940/FTD, SSA W-2/CAWR, Guam DRT W-1/Form 500/W-2GU/SWICA, Guam DOL. '
-  + 'Individual, business income-tax, and GRT notices stay in Cornerstone Tax under Notice Response. '
-  + 'Do not double-log single-scope notices; if one agency letter covers both payroll and income tax, log the payroll '
-  + 'portion here and the income-tax portion in Cornerstone Tax, cross-referencing the notice number in both.';
+  'Payroll tax letters go here. Income tax and GRT letters go in Tax Practice. If one letter covers both, log it in both.';
 
 export const AGENCY_NOTICE_ROUTING_WARNING =
-  'This looks like an individual, business income-tax, or GRT notice. Single-scope income-tax and GRT notices stay in '
-  + 'Cornerstone Tax under Notice Response. If one agency letter covers both payroll and income tax, you can still save '
-  + 'the payroll portion here and cross-reference the notice number in Cornerstone Tax.';
+  'This looks like an income tax or GRT letter. Those go in Tax Practice, under Letters. '
+  + 'If the same letter also covers payroll tax, save it here too.';
 
 export const EASTERN_TIME_CUTOFF_MESSAGE =
   'U.S. Eastern Time cutoff applies — verify ChST deadline 14–15h ahead.';
@@ -58,13 +54,13 @@ export const DISPOSITION_OPTIONS: ReadonlyArray<{ value: AgencyNoticeDisposition
   { value: 'amended_filing_submitted', label: 'Amended filing submitted' },
   { value: 'payment_submitted', label: 'Payment submitted' },
   { value: 'penalty_abated', label: 'Penalty abated' },
-  { value: 'routed_to_tax', label: 'Routed to Cornerstone Tax' },
+  { value: 'routed_to_tax', label: 'Sent to Tax Practice' },
   { value: 'duplicate_or_no_action', label: 'Duplicate / no action required' },
   { value: 'other', label: 'Other' },
 ];
 
 export const DOCUMENT_ROLE_OPTIONS: ReadonlyArray<{ value: AgencyNoticeDocumentRole; label: string }> = [
-  { value: 'notice_copy', label: 'Notice copy' },
+  { value: 'notice_copy', label: 'Copy of the letter' },
   { value: 'response_packet', label: 'Response packet' },
   { value: 'agency_receipt', label: 'Agency receipt' },
   { value: 'supporting_evidence', label: 'Supporting evidence' },
@@ -83,28 +79,28 @@ export const DISPOSITION_LABELS: Record<AgencyNoticeDisposition, string> = {
   amended_filing_submitted: 'Amended filing submitted',
   payment_submitted: 'Payment submitted',
   penalty_abated: 'Penalty abated',
-  routed_to_tax: 'Routed to Cornerstone Tax',
+  routed_to_tax: 'Sent to Tax Practice',
   duplicate_or_no_action: 'Duplicate / no action',
   other: 'Other',
 };
 
 export const DOCUMENT_ROLE_LABELS: Record<AgencyNoticeDocumentRole, string> = {
-  notice_copy: 'Notice copy',
+  notice_copy: 'Copy of the letter',
   response_packet: 'Response packet',
   agency_receipt: 'Agency receipt',
   supporting_evidence: 'Supporting evidence',
 };
 
 export const EVENT_TYPE_LABELS: Record<string, string> = {
-  created: 'Notice logged',
+  created: 'Letter logged',
   assigned: 'Owner updated',
   note_added: 'Note added',
   document_attached: 'Proof document attached',
   document_unlinked: 'Document unlinked (retained in proof history)',
   status_changed: 'Status changed',
   response_recorded: 'Response recorded',
-  resolved: 'Notice resolved / closed',
-  reopened: 'Notice reopened',
+  resolved: 'Letter finished',
+  reopened: 'Letter reopened',
 };
 
 export function isClosedStatus(status: AgencyNoticeStatus): boolean {

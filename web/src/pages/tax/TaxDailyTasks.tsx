@@ -532,27 +532,22 @@ export function TaxDailyTasks(): ReactElement {
                 ))}
               </ul>
               <div className="hidden overflow-hidden rounded-2xl border border-neutral-200 bg-white sm:block print:block print:overflow-visible print:rounded-none print:border-0">
-                <Table
-                  stickyHeader
-                  containerClassName="max-h-[calc(100dvh-24rem)] min-h-64 print:max-h-none print:overflow-visible"
-                  aria-label="Daily tasks"
-                >
+                {/* Status comes right after the task, and people and dates share cells, so the whole table fits at 1280. */}
+                <Table containerClassName="print:overflow-visible" className="[&_td]:px-3 [&_th]:px-3" aria-label="Daily tasks">
                   <TableHeader>
                     <TableRow>
-                      <TableHead stickyLeft className="z-30 min-w-72 bg-neutral-50 print:static">Task</TableHead>
-                      <TableHead className="bg-neutral-50">Client</TableHead>
-                      <TableHead className="whitespace-nowrap bg-neutral-50">Staff</TableHead>
-                      <TableHead className="whitespace-nowrap bg-neutral-50">Reviewed by</TableHead>
-                      <TableHead className="min-w-44 bg-neutral-50 print:min-w-0">Status</TableHead>
+                      <TableHead className="min-w-56 bg-neutral-50">Task</TableHead>
+                      <TableHead className="min-w-40 bg-neutral-50 print:min-w-0">Status</TableHead>
                       <TableHead className="whitespace-nowrap bg-neutral-50">Due</TableHead>
-                      <TableHead className="bg-neutral-50">Priority</TableHead>
+                      <TableHead className="bg-neutral-50">Client</TableHead>
+                      <TableHead className="bg-neutral-50">Staff</TableHead>
                       <TableHead className="bg-neutral-50 text-right print:hidden"><span className="sr-only">Actions</span></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody className="bg-white">
                     {tasks.map((task, index) => (
                       <TableRow key={task.id} className="bg-white">
-                        <TableCell stickyLeft className="bg-white py-2 print:static">
+                        <TableCell className="whitespace-normal bg-white py-2">
                           <span className="flex items-start gap-1">
                             {selectBox(task)}
                             <span className="min-w-0 max-w-[22rem] pt-1.5 sm:pt-2 print:pt-0">
@@ -563,20 +558,24 @@ export function TaxDailyTasks(): ReactElement {
                             </span>
                           </span>
                         </TableCell>
-                        <TableCell className="py-2">{(task.tax_client_id || task.tax_return_id) ? <TaskLinks task={task} /> : <span className="text-neutral-500">—</span>}</TableCell>
-                        <TableCell className="whitespace-nowrap py-2 text-neutral-700">{task.assigned_to_name ?? 'Unassigned'}</TableCell>
-                        <TableCell className="whitespace-nowrap py-2 text-neutral-700">{task.reviewed_by_name ?? '—'}</TableCell>
                         <TableCell className="py-2">
                           <div className="print:hidden">{statusSelect(task)}</div>
                           <span className="hidden print:inline">{DAILY_STATUS_LABELS[task.status]}</span>
                         </TableCell>
                         <TableCell className="whitespace-nowrap py-2 text-neutral-700">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span>{task.due_on ? formatDate(task.due_on) : '—'}</span>
-                            {isLate(task) && <Badge variant="danger">Late</Badge>}
+                          <span className="flex flex-col items-start gap-1">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>{task.due_on ? formatDate(task.due_on) : '—'}</span>
+                              {isLate(task) && <Badge variant="danger">Late</Badge>}
+                            </span>
+                            <Badge variant={PRIORITY_VARIANT[task.priority]}>{DAILY_PRIORITY_LABELS[task.priority]}</Badge>
                           </span>
                         </TableCell>
-                        <TableCell className="py-2"><Badge variant={PRIORITY_VARIANT[task.priority]}>{DAILY_PRIORITY_LABELS[task.priority]}</Badge></TableCell>
+                        <TableCell className="whitespace-normal py-2">{(task.tax_client_id || task.tax_return_id) ? <TaskLinks task={task} /> : <span className="text-neutral-600">—</span>}</TableCell>
+                        <TableCell className="whitespace-normal py-2 text-neutral-700">
+                          <span className="block">{task.assigned_to_name ?? 'Unassigned'}</span>
+                          {task.reviewed_by_name && <span className="block text-xs text-neutral-600">Reviewed by {task.reviewed_by_name}</span>}
+                        </TableCell>
                         <TableCell className="py-2 text-right print:hidden"><span className="inline-flex justify-end">{rowActions(task, index)}</span></TableCell>
                       </TableRow>
                     ))}

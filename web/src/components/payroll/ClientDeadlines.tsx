@@ -192,12 +192,12 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
 
   const weekday = paydayWeekday !== null && !scheduleChanged && preview?.length ? usualWeekday(preview, paydayWeekday) : paydayWeekday;
 
-  return <Card id={CLIENT_DEADLINES_ANCHOR} tabIndex={-1} className="min-w-0 scroll-mt-24 xl:col-span-2">
+  return <Card id={CLIENT_DEADLINES_ANCHOR} tabIndex={-1} className="min-w-0 scroll-mt-24">
     <CardHeader>
       <div className="flex items-center gap-3"><CalendarCheck className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Files due and Approve by</CardTitle></div>
       <CardDescription>
         {firmOps
-          ? 'When the client’s payroll files are due, and when they have to approve each payroll. A weekend or Guam holiday moves the date to the business day before, but never before the pay period ends. These aren’t tax deposit dates.'
+          ? 'When the client’s payroll files are due, and when they have to approve each payroll. On a weekend or Guam holiday, these move to the business day before, but never to before the pay period ends, so one can land on a Saturday. These aren’t tax deposit dates.'
           : 'These dates are off for this client.'}
       </CardDescription>
     </CardHeader>
@@ -221,8 +221,8 @@ export function ClientDeadlinesCard({ firmOps, defaults, filesDue, approvalDue, 
         </div>
       </> : (
         <div className="space-y-2 text-sm leading-6 text-neutral-700 sm:col-span-2">
-          <p>The firm payroll tools also add the Payroll runs board in the Inbox, worksheet autosave, the steps after a payroll is finished, the client’s home page summary and payday reminders, so turning them on changes more than these dates.</p>
-          <p>An owner or admin at your firm turns them on for this client under How this client runs, Modules: “Run deadlines &amp; cycle reminders”.</p>
+          <p>Turn them on to give this client a date to send payroll files and a date to approve each payroll. The same switch also turns on payday reminders, the payday checklist, the Payroll runs board, worksheet autosave and the client’s home page summary.</p>
+          <p>An owner or admin at your firm turns on “Run deadlines &amp; cycle reminders” for this client.</p>
           {turnOnLink}
         </div>
       )}

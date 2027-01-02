@@ -4,17 +4,18 @@ import { ExternalLink, Pencil, Plus } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { annualRetirementLimitsApi, ApiError } from '@/services/api';
 import type { AnnualRetirementLimit, AnnualRetirementLimitInput } from '@/types';
+import { guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { Button } from '@/components/ui/button';
 import { controlClassName } from '@/components/ui/field-styles';
 import { NumericInput } from '@/components/ui/numeric-input';
 
 const amountFields = [
-  { key: 'elective_deferral_limit', label: 'Regular employee deferral limit', help: 'Traditional and Roth employee deferrals share this limit.' },
-  { key: 'catch_up_limit', label: 'Age 50+ catch-up allowance', help: 'Additional allowance when the plan permits catch-up.' },
-  { key: 'enhanced_catch_up_limit', label: 'Age 60–63 catch-up allowance', help: 'Replaces the ordinary catch-up allowance for these ages.' },
-  { key: 'roth_catch_up_wage_threshold', label: 'Prior-year wage threshold for Roth catch-up', help: 'Covered wages above this amount require Roth catch-up.' },
-  { key: 'annual_additions_limit', label: 'Combined annual additions limit', help: 'Employee and employer additions together; permitted catch-up is excluded.' },
-  { key: 'compensation_limit', label: 'Employer contribution compensation limit', help: 'Limits compensation used for employer contributions. It does not stop employee deferrals by itself.' },
+  { key: 'elective_deferral_limit', label: 'Most a worker can put in', help: 'Under age 50. Regular and Roth 401(k) together.' },
+  { key: 'catch_up_limit', label: 'Extra from age 50', help: 'On top of the limit, when the plan allows it. The IRS calls this catch-up.' },
+  { key: 'enhanced_catch_up_limit', label: 'Extra for ages 60–63', help: 'Used instead of the age 50 amount.' },
+  { key: 'roth_catch_up_wage_threshold', label: 'Pay last year that makes the extra Roth only', help: 'A worker paid more than this by the employer last year must put the extra in as Roth.' },
+  { key: 'annual_additions_limit', label: 'Most the worker and employer can put in together', help: 'Doesn’t count the extra from age 50. The IRS calls this annual additions.' },
+  { key: 'compensation_limit', label: 'Most pay an employer match can count', help: 'Workers can keep putting money in after their pay passes this.' },
 ] as const;
 
 type AmountKey = typeof amountFields[number]['key'];
@@ -48,7 +49,42 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
-export function AnnualRetirementLimitsPanel() {
+function YearLimits({ limit, inUse = false, onEdit, editing }: { limit: AnnualRetirementLimit; inUse?: boolean; onEdit?: () => void; editing: boolean }) {
+  const sourceUrl = safeSourceUrl(limit.source_url);
+  const base = Number(limit.elective_deferral_limit);
+  return <div className="mt-4">
+    <div className="flex items-center justify-between gap-3">
+      <h3 className="text-base font-semibold text-neutral-950">{inUse ? `Most a worker can put in during ${limit.tax_year}` : `Most a worker could put in during ${limit.tax_year}`}</h3>
+      {onEdit && <Button variant="ghost" size="sm" disabled={editing} onClick={onEdit} aria-label={`Edit ${limit.tax_year} retirement limits`}>
+        <Pencil aria-hidden="true" className="mr-1 h-4 w-4" />Edit
+      </Button>}
+    </div>
+    <dl className="mt-3 grid gap-4 sm:grid-cols-3">
+      {[
+        { label: 'Under age 50', total: base, catchUp: 0 },
+        { label: 'Ages 50–59 and 64+', total: base + Number(limit.catch_up_limit), catchUp: Number(limit.catch_up_limit) },
+        { label: 'Ages 60–63', total: base + Number(limit.enhanced_catch_up_limit), catchUp: Number(limit.enhanced_catch_up_limit) },
+      ].map((tier) => <div key={tier.label}>
+        <dt className="text-sm text-neutral-600">{tier.label}</dt>
+        <dd className="text-xl font-semibold tabular-nums text-neutral-950">{currency(tier.total)}</dd>
+        {tier.catchUp > 0 && <dd className="text-sm text-neutral-600">{currency(base)} plus {currency(tier.catchUp)} extra for their age</dd>}
+      </div>)}
+    </dl>
+    <p className="mt-3 text-sm text-neutral-600">Goes by the age a worker reaches by December 31. Regular and Roth 401(k) count together.</p>
+    <p className="mt-2 break-words text-sm text-neutral-600">Source: {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-primary-800 underline underline-offset-2">{limit.source_name}<ExternalLink aria-hidden="true" className="ml-1 inline h-3 w-3" /><span className="sr-only"> (opens in a new tab)</span></a> : limit.source_name || 'Source not recorded'}</p>
+    <details className="mt-2">
+      <summary className="min-h-11 cursor-pointer py-2 text-sm font-medium text-primary-800">Employer and Roth limits</summary>
+      <dl className="mt-2 grid gap-4 text-sm sm:grid-cols-3">
+        <div><dt className="text-neutral-600">Worker and employer together</dt><dd className="font-semibold">{currency(limit.annual_additions_limit)}</dd><dd className="mt-1 text-neutral-600">Doesn’t count the extra from age 50. Never more than the worker’s own pay.</dd></div>
+        <div><dt className="text-neutral-600">Pay an employer match can count</dt><dd className="font-semibold">{currency(limit.compensation_limit)}</dd><dd className="mt-1 text-neutral-600">Workers can keep putting money in after their pay passes this.</dd></div>
+        <div><dt className="text-neutral-600">Extra must be Roth above</dt><dd className="font-semibold">{currency(limit.roth_catch_up_wage_threshold)}</dd><dd className="mt-1 text-neutral-600">For workers the employer paid more than this in {limit.tax_year - 1}.</dd></div>
+      </dl>
+    </details>
+  </div>;
+}
+
+/** year: the tax year payrolls use today. Its limits come first, or a plain warning that they're missing. */
+export function AnnualRetirementLimitsPanel({ year = Number(guamTaxPeriod().tax_year) }: { year?: number }) {
   const { isSuperAdmin } = useAuth();
   const [serverCanManage, setServerCanManage] = useState(false);
   const canManage = isSuperAdmin && serverCanManage;
@@ -97,7 +133,7 @@ export function AnnualRetirementLimitsPanel() {
         compensation_limit: record.compensation_limit == null ? null : Number(record.compensation_limit),
         source_name: record.source_name, source_url: record.source_url, reason: '',
       } : {
-        tax_year: Math.max(new Date().getFullYear(), ...limits.map((limit) => Number(limit.tax_year) + 1)),
+        tax_year: limits.some((limit) => Number(limit.tax_year) === year) ? Math.max(year, ...limits.map((limit) => Number(limit.tax_year))) + 1 : year,
         elective_deferral_limit: null,
         catch_up_limit: null,
         enhanced_catch_up_limit: null,
@@ -151,15 +187,18 @@ export function AnnualRetirementLimitsPanel() {
     }
   };
 
+  const inUse = limits.find((limit) => Number(limit.tax_year) === year);
+  const others = limits.filter((limit) => limit !== inUse).sort((a, b) => b.tax_year - a.tax_year);
+
   return (
     <section aria-labelledby="annual-retirement-limits-title" className="rounded-xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h2 id="annual-retirement-limits-title" className="text-xl font-semibold text-neutral-950">Annual 401(k) limits</h2>
-          <p className="mt-1 text-sm text-neutral-600">Standard 401(k) limits shared across companies. Employee plan settings determine whether catch-up is permitted.</p>
+          <h2 id="annual-retirement-limits-title" className="text-xl font-semibold text-neutral-950">401(k) limits for {year}</h2>
+          <p className="mt-1 text-sm text-neutral-600">The most a worker can put into a 401(k) in the year, set by the IRS and the same for every client. A client’s own plan can allow less.</p>
         </div>
         {canManage && <Button ref={addButton} variant="outline" onClick={() => startEditor()} disabled={loading || !!loadError || !!editor} className="self-start">
-          <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add IRS retirement limits
+          <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add a year’s limits
         </Button>}
       </div>
       {success && <ActionFeedback tone="success" message={success} />}
@@ -167,46 +206,19 @@ export function AnnualRetirementLimitsPanel() {
       {loadError && <div role="alert" className="mt-4 rounded-lg bg-danger-50 p-3 text-sm text-danger-800">
         <p>{loadError}</p><Button variant="outline" className="mt-3" onClick={() => void loadLimits()}>Retry retirement limits</Button>
       </div>}
-      {!loading && !loadError && limits.length === 0 && <p className="mt-4 rounded-lg bg-neutral-50 p-4 text-sm text-neutral-600">No retirement years have been configured. A super administrator can add verified IRS limits before retirement payroll is calculated.</p>}
-      {!loading && !loadError && <div className="mt-5 space-y-5">
-        {[...limits].sort((a, b) => b.tax_year - a.tax_year).map((limit) => {
-          const sourceUrl = safeSourceUrl(limit.source_url);
-          const base = Number(limit.elective_deferral_limit);
-          return <article key={limit.id} className="rounded-lg border border-neutral-200 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-lg font-semibold text-neutral-950">{limit.tax_year} employee contribution ceilings</h3>
-              {canManage && <Button variant="ghost" size="sm" disabled={!!editor} onClick={() => startEditor(limit)} aria-label={`Edit ${limit.tax_year} retirement limits`}>
-                <Pencil aria-hidden="true" className="mr-1 h-4 w-4" />Edit
-              </Button>}
-            </div>
-            <dl className="mt-4 grid gap-4 sm:grid-cols-3">
-              {[
-                { label: 'Under age 50', total: base, catchUp: 0 },
-                { label: 'Ages 50–59 and 64+', total: base + Number(limit.catch_up_limit), catchUp: Number(limit.catch_up_limit) },
-                { label: 'Ages 60–63', total: base + Number(limit.enhanced_catch_up_limit), catchUp: Number(limit.enhanced_catch_up_limit) },
-              ].map((tier) => <div key={tier.label} className="border-l-2 border-primary-200 pl-3">
-                <dt className="text-sm text-neutral-600">{tier.label}</dt>
-                <dd className="text-xl font-semibold tabular-nums text-neutral-950">{currency(tier.total)}</dd>
-                <dd className="mt-1 text-xs text-neutral-600">{tier.catchUp ? `${currency(base)} regular + ${currency(tier.catchUp)} catch-up` : 'Regular employee deferrals'}</dd>
-              </div>)}
-            </dl>
-            <p className="mt-3 text-xs text-neutral-600">Age reached by December 31. Traditional and Roth employee deferrals share these ceilings. Lower plan limits may apply.</p>
-            <details className="mt-4 border-t border-neutral-100 pt-3">
-              <summary className="cursor-pointer text-sm font-medium text-primary-800">Other IRS limits and Roth catch-up rule</summary>
-              <dl className="mt-3 grid gap-4 text-sm sm:grid-cols-3">
-                <div><dt className="text-neutral-600">Roth catch-up wage threshold</dt><dd className="font-semibold">{currency(limit.roth_catch_up_wage_threshold)}</dd><dd className="mt-1 text-xs text-neutral-600">Covered {limit.tax_year - 1} employer wages must exceed this amount.</dd></div>
-                <div><dt className="text-neutral-600">Combined annual additions</dt><dd className="font-semibold">{currency(limit.annual_additions_limit)}</dd><dd className="mt-1 text-xs text-neutral-600">Employee and employer additions, excluding permitted catch-up; also limited by compensation.</dd></div>
-                <div><dt className="text-neutral-600">Employer contribution compensation</dt><dd className="font-semibold">{currency(limit.compensation_limit)}</dd><dd className="mt-1 text-xs text-neutral-600">Compensation used for employer contributions. Employee deferrals can continue after this ceiling.</dd></div>
-              </dl>
-            </details>
-            <p className="mt-4 break-words text-sm text-neutral-600">Source: {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-primary-800 underline underline-offset-2">{limit.source_name}<ExternalLink aria-hidden="true" className="ml-1 inline h-3 w-3" /><span className="sr-only"> (opens in a new tab)</span></a> : limit.source_name || 'Source not recorded'}</p>
-          </article>;
-        })}
+      {!loading && !loadError && !inUse && <div role="alert" className="mt-4 rounded-lg border border-danger-300 bg-danger-50 p-4 text-sm text-danger-900">
+        <p className="font-semibold">The {year} limits haven’t been added.</p>
+        <p className="mt-1">A payroll paid in {year} with 401(k) can’t be worked out until they are. {canManage ? 'Add them from the IRS notice.' : 'Ask Shimizu Technology to add them.'}</p>
       </div>}
-      {!canManage && <p className="mt-4 text-xs text-neutral-500">A super administrator maintains global annual limits outside test workspaces.</p>}
+      {inUse && <YearLimits limit={inUse} inUse onEdit={canManage ? () => startEditor(inUse) : undefined} editing={!!editor} />}
+      {others.map((limit) => <details key={limit.id} className="mt-4 border-t border-neutral-200 pt-3">
+        <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold text-primary-800">{limit.tax_year} limits</summary>
+        <YearLimits limit={limit} onEdit={canManage ? () => startEditor(limit) : undefined} editing={!!editor} />
+      </details>)}
+      {!canManage && <p className="mt-4 text-xs text-neutral-600">Shimizu Technology updates these for every firm when the IRS announces them.</p>}
       {editor && canManage && <form onSubmit={(event) => void save(event)} className="mt-6 border-t border-neutral-200 pt-5" aria-labelledby="retirement-limit-editor-title">
-        <h3 ref={editorHeading} tabIndex={-1} id="retirement-limit-editor-title" className="text-lg font-semibold text-neutral-950">{editor.id === null ? 'Add verified retirement year' : `Edit ${editor.draft.tax_year} retirement limits`}</h3>
-        <p className="mt-1 text-sm text-neutral-600">Use the IRS publication for this year. These values apply to every company.</p>
+        <h3 ref={editorHeading} tabIndex={-1} id="retirement-limit-editor-title" className="text-lg font-semibold text-neutral-950">{editor.id === null ? 'Add a year’s 401(k) limits' : `Edit ${editor.draft.tax_year} retirement limits`}</h3>
+        <p className="mt-1 text-sm text-neutral-600">Copy these from the IRS notice for the year. They apply to every client.</p>
         {saveError && <ActionFeedback retryKey={saveErrorFeedbackAttempt} tone="error" message={saveError} />}
         <fieldset disabled={saving} className="mt-4 grid min-w-0 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div>

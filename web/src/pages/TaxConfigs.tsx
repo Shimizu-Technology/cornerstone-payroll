@@ -26,6 +26,14 @@ interface EditableConfig {
   additional_medicare_threshold: number;
 }
 
+/** Who checked the year's numbers against their source, or null for years from before that was recorded. */
+function checkedBy(config: TaxConfig): string | null {
+  if (!config.verified_by || !config.verified_at) return null;
+  // The server can send a user's number here; a number means nothing to a reader.
+  const name = /^\d+$/.test(config.verified_by) ? '' : ` by ${config.verified_by}`;
+  return `Checked${name} on ${formatGuamDate(config.verified_at)}`;
+}
+
 function payrollStatus(config: TaxConfig) {
   if (config.usable_for_payroll === undefined) return 'Payroll use could not be checked.';
   return config.usable_for_payroll
@@ -114,7 +122,7 @@ export default function TaxConfigs() {
       });
       setShowCreateModal(false);
       await fetchConfigDetails(created.tax_config.id);
-      notify({ tone: 'success', message: 'Draft tax year added. Review and verify before payroll. Retirement limits are configured separately below.' });
+      notify({ tone: 'success', message: 'Draft tax year added. Review and verify before payroll. Add its 401(k) limits separately.' });
       fetchConfigs();
     } catch (error) {
       notify({ tone: 'error', message: error instanceof Error ? error.message : 'Failed to create config. Check the entered values and try again.' });
@@ -292,9 +300,9 @@ export default function TaxConfigs() {
       <Header
         title="Tax rates & tables"
         organizationWide
-        description="Manage annual tax rates, brackets, deductions, and retirement limits"
+        description="The yearly tax rates and 401(k) limits every payroll uses"
         actions={
-          <Button onClick={() => setShowCreateModal(true)}>
+          <Button variant={currentConfig?.usable_for_payroll ? 'outline' : 'primary'} onClick={() => setShowCreateModal(true)}>
             <Plus className="h-4 w-4 mr-2" />
             Add tax year
           </Button>
@@ -313,6 +321,8 @@ export default function TaxConfigs() {
         </div>
       )}
 
+      <AnnualRetirementLimitsPanel year={currentYear} />
+
       <section aria-labelledby="payroll-tax-years">
         <h2 id="payroll-tax-years" className="mb-3 font-semibold text-neutral-950">Tax years</h2>
         {configs.length === 0 && !loadError && <p className="text-sm text-neutral-700">No tax years have been added.</p>}
@@ -326,6 +336,7 @@ export default function TaxConfigs() {
                 >
                   <p className="text-lg font-semibold text-neutral-950">{config.tax_year}</p>
                   <p className={`mt-1 text-sm ${config.usable_for_payroll ? 'text-success-800' : 'text-warning-900'}`}>{payrollStatus(config)}</p>
+                  {checkedBy(config) && <p className="mt-1 text-sm text-neutral-600">{checkedBy(config)}</p>}
                   <div className="mt-4 grid grid-cols-2 gap-3">
                     <MobileField label="Social Security wage limit" value={formatCurrency(config.ss_wage_base)} />
                     <MobileField label="Last updated" value={formatGuamDate(config.updated_at)} />
@@ -350,7 +361,7 @@ export default function TaxConfigs() {
                     <tr key={config.id} className={selectedConfig?.id === config.id ? 'bg-primary-50' : ''}>
                       <th scope="row" className="px-4 py-4 text-left text-lg font-semibold text-neutral-950">{config.tax_year}</th>
                       <td className="whitespace-nowrap px-4 py-4 text-neutral-900">{formatCurrency(config.ss_wage_base)}</td>
-                      <td className={`px-4 py-4 ${config.usable_for_payroll ? 'text-success-800' : 'text-warning-900'}`}>{payrollStatus(config)}</td>
+                      <td className={`px-4 py-4 ${config.usable_for_payroll ? 'text-success-800' : 'text-warning-900'}`}>{payrollStatus(config)}{checkedBy(config) && <span className="block text-neutral-600">{checkedBy(config)}</span>}</td>
                       <td className="whitespace-nowrap px-4 py-4 text-neutral-600">{formatGuamDate(config.updated_at)}</td>
                       <td className="px-4 py-4">
                         <div className="flex flex-wrap justify-end gap-2">{rowActions(config)}</div>
@@ -702,7 +713,6 @@ export default function TaxConfigs() {
         </div>
       )}
 
-      <AnnualRetirementLimitsPanel />
       </div>
 
       {/* Create Modal */}

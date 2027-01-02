@@ -9,7 +9,7 @@ describe('roleLabel', () => {
 
   it('uses the Users page names for every role', () => {
     expect(roleLabel('super_admin')).toBe('Super Admin');
-    expect(roleLabel('client')).toBe('Client Portal User');
+    expect(roleLabel('client')).toBe('Client');
     expect(roleLabel('accountant')).toBe('Accountant');
   });
 

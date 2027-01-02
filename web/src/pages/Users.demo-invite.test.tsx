@@ -60,7 +60,7 @@ beforeEach(() => {
 async function openClientInvite() {
   const user = userEvent.setup();
   render(<Users />);
-  await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+  await user.click(await screen.findByRole('button', { name: 'Invite user' }));
   await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'client');
   return user;
 }
@@ -91,7 +91,7 @@ describe('Inviting a client portal user to a demo', () => {
     await waitFor(() => expect((email as HTMLInputElement).value).toBe('shimizutechnology+hf-emp10@gmail.com'));
 
     await user.click(await screen.findByRole('checkbox', { name: /Harbor Finch Kitchen/ }));
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await waitFor(() => expect(apiMocks.users.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       email: 'shimizutechnology+hf-emp10@gmail.com', name: 'shimizutechnology+hf-emp10', company_ids: [2],
     })));
@@ -114,10 +114,10 @@ describe('Inviting a client portal user to a demo', () => {
     await user.type(email, 'fresh@example.org');
     await user.click(await screen.findByRole('checkbox', { name: /Harbor Finch Kitchen/ }));
 
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await waitFor(() => expect(describedBy(email)).toBe(`${NOT_APPROVED}\nEmail needs a second look.`));
 
-    await user.click(screen.getByRole('button', { name: /Send Invitation/ }));
+    await user.click(screen.getByRole('button', { name: /Send invitation/ }));
     await waitFor(() => expect(describedBy(email)).toBe('Enter a full email address, like name@example.com.'));
   });
 });

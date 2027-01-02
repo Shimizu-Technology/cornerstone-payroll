@@ -301,14 +301,26 @@ describe('Form941xCorrections', () => {
     expect(apiMocks.list).not.toHaveBeenCalled();
   });
 
-  it('lists corrections with quarter hold and CPA review flags, and shows the Guam W-1 guidance', async () => {
+  it('lists corrections with quarter hold and CPA review flags, and keeps the Guam W-1 guidance inside the form', async () => {
     renderPage();
 
     expect(await screen.findByText('Q3 2026 · #1')).toBeTruthy();
     expect(screen.getByText('Holds quarter')).toBeTruthy();
     expect(screen.getByText('CPA review')).toBeTruthy();
-    expect(screen.getByTestId('guam-w1-guidance').textContent).toContain('Lines 6-7');
+    expect(screen.queryByTestId('guam-w1-guidance')).toBeNull();
     expect(screen.queryByTestId('read-only-banner')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start a correction' }));
+    expect(screen.getByTestId('guam-w1-guidance').textContent).toContain('Lines 6-7');
+  });
+
+  it('shows one message with the button in it when the client has no corrections', async () => {
+    apiMocks.list.mockResolvedValue({ data: [], meta });
+    renderPage();
+    expect(await screen.findByRole('heading', { name: 'No corrections for this client yet' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Start a correction' })).toHaveLength(1);
+    expect(screen.queryByText(/Choose a correction/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start a correction' }));
+    expect(screen.getByRole('heading', { name: 'New correction' })).toBeTruthy();
   });
 
   it('shows a read-only banner and hides creation when the switch is off', async () => {
@@ -316,7 +328,7 @@ describe('Form941xCorrections', () => {
     renderPage();
 
     expect(await screen.findByTestId('read-only-banner')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /New Form 941-X/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Start a correction/ })).toBeNull();
   });
 
   it('opens a filed correction with the CPA banner, no local void, IRS disposition controls, and replaced proof', async () => {
@@ -376,7 +388,7 @@ describe('Form941xCorrections', () => {
   it('creates a correction with live Column 3/4 totals, hiding Lines 6-7 until opted in', async () => {
     apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
 
     expect(screen.queryByText(/Line 7:/)).toBeNull();
     expect(screen.queryByText(/Line 9:/)).toBeNull();
@@ -403,7 +415,7 @@ describe('Form941xCorrections', () => {
   it('blocks saving a line with Column 1 but a blank Column 2 until 0.00 is entered explicitly', async () => {
     apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
 
     const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
     fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
@@ -423,7 +435,7 @@ describe('Form941xCorrections', () => {
     let resolveSuggestion: (value: unknown) => void = () => {};
     apiMocks.suggestCorrected.mockReturnValue(new Promise(resolve => { resolveSuggestion = resolve; }));
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
 
     fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
@@ -442,7 +454,7 @@ describe('Form941xCorrections', () => {
   it('links an accepted in-app Form 941 original for the chosen quarter', async () => {
     apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
 
     fireEvent.click(screen.getByLabelText('Filed in this app'));
     const select = screen.getByLabelText('Accepted Form 941 original') as HTMLSelectElement;
@@ -497,7 +509,7 @@ describe('Form941xCorrections', () => {
 
   it('offers unpaid abatement only on the Claim process', async () => {
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
 
     fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_adjustment' } });
     const recoveryOptions = () => Array.from((screen.getByLabelText('Recovery') as HTMLSelectElement).options).map(option => option.value);
@@ -512,7 +524,7 @@ describe('Form941xCorrections', () => {
       data: { column: 'corrected', corrected: { line_8_ss_wages: '2500.00' }, note: 'Suggested for Column 1 (Corrected) only.' },
     });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
     fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
 
     const line8 = (await screen.findByText(/Line 8:/)).closest('fieldset')!;
@@ -547,7 +559,7 @@ describe('Form941xCorrections', () => {
 
     async function openEditor() {
       renderPage();
-      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
     }
 
     it('disables a barred Adjustment and blocks Save with the bar message', async () => {
@@ -993,7 +1005,7 @@ describe('Form941xCorrections', () => {
     it('submits §6511(c) consent inputs and §7502 postmark proof from the editor', async () => {
       apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
       renderPage();
-      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
 
       fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_claim' } });
       fireEvent.change(screen.getByLabelText('Recovery'), { target: { value: 'paid_refund_or_credit' } });
@@ -1152,7 +1164,7 @@ describe('Form941xCorrections', () => {
 
       // Also verify underpayment & exclusion fields submit in the editor
       apiMocks.create.mockResolvedValue({ data: underreportedDetail });
-      fireEvent.click(screen.getByRole('button', { name: /New Form 941-X/ }));
+      fireEvent.click(screen.getByRole('button', { name: /Start a correction/ }));
       fireEvent.change(screen.getByLabelText('Discovery date'), { target: { value: '2026-11-20' } });
       fireEvent.change(screen.getByLabelText('Underreported tax payment date'), { target: { value: '2026-12-05' } });
       fireEvent.change(screen.getByLabelText('Underpayment payment reference'), { target: { value: 'EFTPS-9001' } });
@@ -1200,7 +1212,7 @@ describe('Form941xCorrections', () => {
       });
 
       renderPage();
-      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
       fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_claim' } });
 
       const panel = await screen.findByTestId('statute-evaluation-panel');
@@ -1274,7 +1286,7 @@ describe('Form941xCorrections', () => {
       apiMocks.create.mockResolvedValue({ data: detail({ id: 55, status: 'draft' }) });
 
       renderPage();
-      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Start a correction/ }));
       fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_claim' } });
 
       const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
@@ -1897,7 +1909,7 @@ describe('Form941xCorrections', () => {
       });
 
       renderPage();
-      fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /Start a correction/i }));
       fireEvent.change(document.getElementById('line-line_8_ss_wages-corrected')!, { target: { value: '11000.00' } });
       fireEvent.change(document.getElementById('line-line_8_ss_wages-previous')!, { target: { value: '10000.00' } });
       fireEvent.change(document.getElementById('line-line_12_medicare_wages_tips-corrected')!, { target: { value: '9000.00' } });

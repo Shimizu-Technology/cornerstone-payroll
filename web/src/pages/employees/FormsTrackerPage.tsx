@@ -12,6 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { useFirmName } from '@/hooks/useFirmName';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { PaperW4Entry } from '@/components/employees/PaperW4Entry';
 import { canOpenEmployeeForm, canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
@@ -247,6 +248,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const suggestedW9 = useMemo(() => w9Rows.filter((row) => isSelectableW9(row) && row.default_selected).slice(0, maxBatch),
     [w9Rows, maxBatch]);
   const w4Sendable = Boolean(tracker && (tracker.app_enabled || tracker.w4_link_enabled));
+  const selectedCount = selectedW4.length + selectedW9.length;
   // Both kinds picked: one review sends the W-4s, then the W-9s.
   const mixed = selectedW4.length > 0 && selectedW9.length > 0 && w4Sendable && !tracker?.w9_unavailable;
 
@@ -314,28 +316,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
               </Alert>
             )}
             <div className="space-y-3">
-              <div
-                data-testid="forms-filter-chips"
-                data-scroll-row
-                role="tablist"
-                aria-label="Filter forms"
-                className="-mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-4 py-0.5 [scroll-snap-type:x_proximity] [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden"
-              >
-                {chips.filter((chip) => !chip.hide).map((chip) => (
-                  <button
-                    key={chip.value}
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === chip.value}
-                    onClick={() => setFilter(chip.value)}
-                    className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium [scroll-snap-align:start] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${
-                      filter === chip.value ? 'border-primary-600 bg-primary-600 text-white' : 'border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-50'
-                    }`}
-                  >
-                    {chip.label}
-                    <span className={filter === chip.value ? 'text-white/85' : 'text-neutral-500'}>{chip.count}</span>
-                  </button>
-                ))}
+              <div data-testid="forms-filter-chips">
+                <FilterChipRow ariaLabel="Filter forms" onPage>
+                  {chips.filter((chip) => !chip.hide).map((chip) => (
+                    <FilterChip key={chip.value} label={chip.label} count={chip.count} active={filter === chip.value} onClick={() => setFilter(chip.value)} />
+                  ))}
+                </FilterChipRow>
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="sr-only" htmlFor="forms-search">Search by name</label>
@@ -349,6 +335,13 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 />
                 {!viewOnly && (
                   <div className="flex flex-wrap gap-2">
+                    {canSendW9 && selectedW9.length === 0 && suggestedW9.length > 0 && (
+                      <Button variant="outline" size="sm" onClick={() => setSelected((current) => {
+                        const next = new Set(current);
+                        suggestedW9.forEach((row) => next.add(row.employee_id));
+                        return next;
+                      })}>{tracker.setting.redo_all ? 'Pick W-9s to ask for' : 'Pick missing W-9s'} ({suggestedW9.length})</Button>
+                    )}
                     <Button variant="outline" size="sm" onClick={() => { void printBlankForms('w4'); }}>
                       <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" />Print blank W-4s
                     </Button>
@@ -427,13 +420,14 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
               </Card>
             )}
 
-            {canSend && (
+            {/* The bar shows only once someone is ticked, so it never covers a list nobody is working from. */}
+            {canSend && selectedCount > 0 && (
               <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 p-3 shadow-sm backdrop-blur">
                 <p className="text-sm text-neutral-700" aria-live="polite">
-                  {selectedW4.length} selected for a W-4 invite{selectedW4.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
-                  {canSendW9 && w9Rows.length > 0 && (
+                  {selectedW4.length > 0 && <>{selectedW4.length} picked for a W-4 invite{selectedW4.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}</>}
+                  {selectedW9.length > 0 && (
                     <span data-testid="w9-selected-count">
-                      {' · '}{selectedW9.length} for a W-9 invite{selectedW9.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
+                      {selectedW4.length > 0 && ' · '}{selectedW9.length} {selectedW4.length > 0 ? '' : 'picked '}for a W-9 invite{selectedW9.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
                     </span>
                   )}
                   {hiddenSelected > 0 && (
@@ -454,20 +448,13 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                       onClick={() => setDialog({ kind: 'mixed' })}>
                       <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send {selectedW4.length + selectedW9.length} invites
                     </Button>
-                  ) : (
+                  ) : selectedW4.length > 0 && (
                   <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !w4Sendable}
                     onClick={() => setDialog({ kind: 'preview' })}>
                     <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-4 invites
                   </Button>
                   )}
-                  {canSendW9 && w9Rows.length > 0 && selectedW9.length === 0 && suggestedW9.length > 0 && (
-                    <Button variant="outline" size="sm" onClick={() => setSelected((current) => {
-                      const next = new Set(current);
-                      suggestedW9.forEach((row) => next.add(row.employee_id));
-                      return next;
-                    })}>{tracker.setting.redo_all ? 'Select W-9s to send' : 'Select missing W-9s'} ({suggestedW9.length})</Button>
-                  )}
-                  {canSendW9 && w9Rows.length > 0 && !mixed && (
+                  {selectedW9.length > 0 && !mixed && (
                     <Button size="sm" disabled={selectedW9.length === 0 || selectedW9.length > maxBatch || running || Boolean(tracker.w9_unavailable)}
                       onClick={() => setDialog({ kind: 'w9preview' })}>
                       <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-9 invites
@@ -574,7 +561,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
           {viewOnly ? <span className="font-semibold text-neutral-900">{row.name}</span> : (
             <Link className="font-semibold text-neutral-900 underline-offset-2 hover:underline" to={employeePath(companyId, row.employee_id)}>{row.name}</Link>
           )}
-          <span className="text-xs font-medium uppercase tracking-wide text-neutral-500">{formLabel}</span>
+          <span className="text-sm text-neutral-600">{formLabel}</span>
           <Badge variant={reviewing ? 'info' : statusVariant(row)} wrap>{statusLabel}{due}</Badge>
           {row.never_received && <Badge variant="danger" wrap>No W-4 ever received</Badge>}
           {row.redo_needed && !DONE.has(row.status) && <Badge variant="outline" wrap>Needs new form</Badge>}
@@ -586,11 +573,12 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
             {turn && <p className="font-medium text-neutral-900" data-testid="forms-row-turn">{turn}</p>}
             {row.search && (
               <p className="text-neutral-600">
-                Searched, not found: {row.search.recorded_by} looked for the signed paper {formLabel} on {formatGuamDate(row.search.recorded_at)} and
+                {row.search.recorded_by} looked for the signed paper {formLabel} on {formatGuamDate(row.search.recorded_at)} and
                 didn’t find it ({row.search.reason}). Withholding didn’t change.
               </p>
             )}
-            {nextAction && <p className="text-neutral-600">{nextAction}</p>}
+            {/* A W-9 already asked for says so once; what to do next is to wait for it. */}
+            {nextAction && !(row.form === 'w9' && row.open_request_on && row.request_line) && <p className="text-neutral-600">{nextAction}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
             {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
             {row.form === 'w4' && row.send_block && row.send_block !== row.request_line && !(reviewing && row.send_block === PENDING_REVIEW_REQUEST) && <p className="text-amber-800">{row.send_block}</p>}
@@ -613,7 +601,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
                 returnTo={currentAppPath(location.pathname, location.search)} />
             )}
             {searchable && (
-              <Button size="sm" variant="outline" onClick={onSearch} aria-describedby={`searched-hint-${row.employee_id}`}>Searched, not found</Button>
+              <Button size="sm" variant="outline" onClick={onSearch}>I looked and can’t find it</Button>
             )}
             {canSend && canUploadPaper && !showPaperEntry && !showUploadHint && !DONE.has(row.status) && row.status !== 'ready_to_review' && !reviewing && (
               <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
@@ -626,11 +614,6 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
                 to={employeePath(companyId, row.employee_id)}>{canPrintCodes ? 'Sign in person or print a code' : 'Sign in person or add email'}</Link>
             )}
           </div>
-        )}
-        {searchable && (
-          <p id={`searched-hint-${row.employee_id}`} className="text-xs text-neutral-500">
-            Searched, not found: use it when you looked for their signed paper {formLabel} and it isn’t anywhere.
-          </p>
         )}
       </div>
     </li>
@@ -813,7 +796,7 @@ function SearchDialog({ row, api, onClose, onDone }: {
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Searched, not found: {row.name}</DialogTitle>
+          <DialogTitle>Can’t find {row.name}’s paper {row.form === 'w4' ? 'W-4' : 'W-9'}</DialogTitle>
           <DialogDescription>
             Record that you looked for the signed paper {form} and didn't find it. Their withholding doesn't change.
             {row.form === 'w4' ? ` Staff at ${firm} decide case by case what happens next.` : ''}

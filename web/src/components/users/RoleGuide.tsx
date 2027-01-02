@@ -23,18 +23,18 @@ export function RoleGuide({ roles }: { roles: RoleOption[] }): ReactElement {
     <details className="group mb-6 rounded-[1.35rem] border border-neutral-200/80 bg-white shadow-sm">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-4 rounded-[1.35rem] px-4 py-4 marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:px-6">
         <div>
-          <p className="text-sm font-semibold text-neutral-950">About roles</p>
-          <p className="mt-2 text-xs leading-5 text-neutral-600">Choose the narrowest role that fits. Client assignments further limit managers, accountants and client portal users.</p>
+          <p className="text-sm font-semibold text-neutral-950">What each role can do</p>
+          <p className="mt-2 text-xs leading-5 text-neutral-600">What each role can see and do. Give the smallest one that covers the job. Managers, accountants and clients only see the clients you pick for them.</p>
         </div>
         <ChevronDown aria-hidden="true" className="h-5 w-5 shrink-0 text-neutral-500 transition-transform group-open:rotate-180" />
       </summary>
       <div className="border-t border-neutral-200 px-4 py-4 sm:px-6">
         <div className="mb-5 rounded-xl border border-neutral-200/80 bg-neutral-50 px-4 py-3 text-xs leading-5 text-neutral-700">
-          <p className="font-semibold text-neutral-900">Client-managed employee lifecycle</p>
+          <p className="font-semibold text-neutral-900">When a client keeps its own employee list</p>
           <p className="mt-1">
-            When a client uses client-managed mode, Client managers add, edit, terminate, and rehire employees directly without waiting for pre-approval.
-            Incomplete setup blocks pay unless an Organization Admin grants a readiness override. Cornerstone is notified and verifies changes afterwards
-            (Managers, Admins, and Accountants with Client management verify or send items back).
+            Then clients who can make changes add, edit, terminate and rehire employees without waiting for your firm’s approval.
+            Someone whose setup isn’t finished can’t be paid unless an Organization Admin allows it. Your firm is told about each change and checks it afterwards
+            (Managers, admins, and accountants with Client management check it or send it back).
           </p>
         </div>
         {/* Mirrors the server rule: these year-end actions need Client management access (manage_client_administration). */}
@@ -50,7 +50,7 @@ export function RoleGuide({ roles }: { roles: RoleOption[] }): ReactElement {
             <section key={role.value} aria-label={role.label}>
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-semibold text-neutral-900">{role.label}</h3>
-                {role.exceptional && <Badge variant="warning">Exceptional</Badge>}
+                {role.exceptional && <Badge variant="warning">Rarely needed</Badge>}
               </div>
               <p className="mt-1 text-xs font-medium text-neutral-600">{role.scope}</p>
               <dl className="mt-3 space-y-2 text-xs leading-5">

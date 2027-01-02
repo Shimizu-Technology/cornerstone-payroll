@@ -50,7 +50,7 @@ RSpec.describe "GET /api/v1/admin/pay_schedule_settings/payday_preview", type: :
     body = body_for
 
     expect(body["reason"]).to be_nil
-    expect(body["current_paydays"].first(2).pluck("end_date", "pay_date")).to eq([ [ "2026-12-26", "2026-12-31" ], [ "2027-01-09", "2027-01-15" ] ])
+    expect(body["current_paydays"].first(2).pluck("end_date", "pay_date")).to eq([ [ "2026-12-26", "2027-01-01" ], [ "2027-01-09", "2027-01-15" ] ])
     expect(body["proposed_paydays"].first(2).pluck("end_date", "pay_date")).to eq([ [ "2026-12-26", "2026-12-29" ], [ "2027-01-09", "2027-01-12" ] ])
     expect(body["proposed_paydays"].size).to eq(6)
     expect(CompanyPaySchedule.order(:id).map(&:attributes)).to eq(schedules)

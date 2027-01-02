@@ -183,9 +183,9 @@ test.describe('Menu and Users & access captures', () => {
       await shot(page, 'overview-top', viewport.width, true);
 
       await page.goto('/settings/users');
-      await page.getByRole('button', { name: 'Invite User' }).click();
+      await page.getByRole('button', { name: 'Invite user' }).click();
       await page.getByLabel('Email address').fill('noah@harborfinch.example');
-      await page.getByRole('button', { name: /Send Invitation/ }).click();
+      await page.getByRole('button', { name: /Send invitation/ }).click();
       await page.waitForTimeout(500);
       await shot(page, 'users-invite-taken', viewport.width);
     });

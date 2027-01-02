@@ -11,7 +11,8 @@ const statusLabels: Record<string, string> = {
   needs_decision: 'Needs a decision',
   kept: 'Kept on a closed day',
   calendar_unavailable: 'Check by hand',
-  recorded: 'Saved pay period',
+  // The same words Coming paydays uses for a date someone chose.
+  recorded: 'Set by hand',
 };
 
 // The year's paydays after the company's weekend and holiday rule: each moved
@@ -54,7 +55,7 @@ export function PaydayCalendarCard({ companyId, rule }: {
         <div className="flex items-center gap-3"><CalendarDays className="h-5 w-5 text-primary-700" /><CardTitle>Paydays on weekends and bank holidays</CardTitle></div>
         <CardDescription>
           {rule ? <>Rule: {rule.rule_label}. Bank closures: {rule.calendar === 'fed_only' ? 'Federal Reserve holidays only' : 'Federal Reserve and Guam holidays'}. </> : null}
-          Change the rule under How this client runs, Paydays. Existing pay periods keep their dates.
+          Payrolls already made keep their dates.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

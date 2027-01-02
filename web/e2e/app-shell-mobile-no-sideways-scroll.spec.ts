@@ -205,8 +205,8 @@ for (const viewport of VIEWPORTS) {
 
     test('inviting a user', async ({ page }) => {
       await page.goto('/settings/users');
-      await page.getByRole('button', { name: 'Invite User' }).click();
-      await expect(page.getByRole('button', { name: 'Send Invitation' })).toBeVisible();
+      await page.getByRole('button', { name: 'Invite user' }).click();
+      await expect(page.getByRole('button', { name: 'Send invitation' })).toBeVisible();
       await expectNoSidewaysScroll(page, 'Invite User form');
     });
 

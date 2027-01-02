@@ -18,8 +18,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Link, useInRouterContext } from 'react-router';
 import { AlertTriangle, CalendarClock, CheckCircle2, Scale } from 'lucide-react';
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
-import { ClientDeadlinesCard, ComingPaydaysCard, ScrollToHash } from '@/components/payroll/ClientDeadlines';
+import { CLIENT_DEADLINES_ANCHOR, ClientDeadlinesCard, ComingPaydaysCard, ScrollToHash } from '@/components/payroll/ClientDeadlines';
 import { PaydayCalendarCard } from '@/components/payroll/PaydayCalendarCard';
+import { PaydayChangePreview } from '@/components/payroll/PaydayChangePreview';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,7 +30,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { payScheduleSettingsApi, type CompanyPayScheduleSetting, type OpenCalculatedHistoryRun, type PaydayRuleKey, type PayScheduleSettingsResponse } from '@/services/api';
+import { payScheduleSettingsApi, type CompanyPayScheduleSetting, type OpenCalculatedHistoryRun, type PaydayPreviewParams, type PaydayRuleKey, type PayScheduleSettingsResponse } from '@/services/api';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -81,6 +82,14 @@ const HOLIDAY_RULE_OPTIONS: readonly { value: PaydayRuleKey; label: string; summ
     summary: 'If a payday falls on a weekend or bank holiday, keep the scheduled date.',
   },
 ];
+
+/** What the choice means, beyond its label. */
+const HOLIDAY_RULE_HELP: Record<PaydayRuleKey, string> = {
+  keep_in_calendar_year: 'Pays a little early, except when that would move a January payday into December.',
+  previous_business_day: 'Pays a little early.',
+  next_business_day: 'Pays a little late, and never more than 7 days after the pay period ends.',
+  no_shift: 'The payday stays on that day, though banks are closed.',
+};
 
 function holidayRuleLabel(rule: PaydayRuleKey | undefined): string {
   return HOLIDAY_RULE_OPTIONS.find((option) => option.value === rule)?.label ?? 'Keep the date';
@@ -159,6 +168,27 @@ function setPaydayWeekday(schedule: PaydayShape): number | null {
   if (schedule.period_rule !== 'weekly' && schedule.period_rule !== 'biweekly') return null;
   if (schedule.pay_date_rule !== 'days_after_period_end') return null;
   return (((schedule.period_start_weekday + 6 + schedule.pay_date_offset_days) % 7) + 7) % 7;
+}
+
+/** The schedule on screen, with only the fields its own rules use, as a save would send it. */
+function paydayPreviewParams(form: FormState): PaydayPreviewParams {
+  const weeks = form.period_rule === 'weekly' || form.period_rule === 'biweekly';
+  const setWeekdays = form.period_rule === 'semimonthly_nth_weekdays';
+  return {
+    effective_on: form.effective_on,
+    frequency: form.frequency,
+    period_rule: form.period_rule,
+    pay_date_rule: form.pay_date_rule,
+    ...(form.pay_date_rule !== 'manual' ? { payday_non_business_day_rule: form.payday_non_business_day_rule } : {}),
+    ...(form.pay_date_rule === 'days_after_period_end' ? { pay_date_offset_days: form.pay_date_offset_days } : {}),
+    ...(weeks ? { period_start_weekday: form.period_start_weekday } : {}),
+    ...(form.period_rule === 'biweekly' && form.period_anchor_date ? { period_anchor_date: form.period_anchor_date } : {}),
+    ...(setWeekdays ? {
+      semimonthly_weekday: form.semimonthly_weekday,
+      semimonthly_first_ordinal: form.semimonthly_first_ordinal,
+      semimonthly_second_ordinal: form.semimonthly_second_ordinal,
+    } : {}),
+  };
 }
 
 type FormState = {
@@ -287,6 +317,8 @@ export function PayScheduleSettings() {
   const [form, setForm] = useState<FormState | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // A confirmed schedule stays a short summary until someone asks to change it.
+  const [editing, setEditing] = useState(() => typeof window !== 'undefined' && window.location.hash === `#${CLIENT_DEADLINES_ANCHOR}`);
   const [reloadingConflict, setReloadingConflict] = useState(false);
   const [holidayRuleTouched, setHolidayRuleTouched] = useState(false);
   const [errorConflict, setErrorConflict] = useState(false);
@@ -613,10 +645,6 @@ export function PayScheduleSettings() {
     () => (current ? buildReadOnlyScheduleSummary(current.pay_schedule) : null),
     [current],
   );
-  const selectedHolidayOption = useMemo(
-    () => HOLIDAY_RULE_OPTIONS.find((option) => option.value === form?.payday_non_business_day_rule) ?? HOLIDAY_RULE_OPTIONS[0],
-    [form?.payday_non_business_day_rule],
-  );
   const savedHolidayOption = useMemo(
     () => HOLIDAY_RULE_OPTIONS.find((option) => option.value === current?.payday_rule?.rule),
     [current?.payday_rule?.rule],
@@ -717,6 +745,7 @@ export function PayScheduleSettings() {
     setConflictReloadSummary(null);
     setError(null);
     setSuccess(null);
+    setEditing(false);
   };
 
   const confirmWorkweek = async () => {
@@ -776,7 +805,7 @@ export function PayScheduleSettings() {
     if (!form || busy || !canConfigure || baselineBlocksSave) return;
     const cutoffMinutes = timeToMinutes(form.payroll_cutoff_time);
     if (form.notes.trim().length < 5) {
-      setError('Say who confirmed this schedule, or where it came from, under Confirmation source / notes.');
+      setError('Say who confirmed this schedule, or where it came from, under “Who told you this?”');
       return;
     }
     if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 0 || cutoffMinutes > 1439) {
@@ -934,6 +963,7 @@ export function PayScheduleSettings() {
       holidayRuleTouchedRef.current = false;
       setHolidayRuleTouched(false);
       setErrorConflict(false);
+      setEditing(false);
       setSuccess(`Saved. This schedule and workweek start ${formatDate(form.effective_on)}. Payrolls already made didn’t change.`);
     } catch (err) {
       if (requestGen !== settingsRequestGenRef.current) return;
@@ -988,6 +1018,17 @@ export function PayScheduleSettings() {
     // The holiday rule a save would send, compared as the save compares it.
     || (form.pay_date_rule !== 'manual' && form.payday_non_business_day_rule !== (
       effectiveDateRuleBaseline?.effectiveOn === form.effective_on ? effectiveDateRuleBaseline.rule : (current.payday_rule?.rule ?? 'keep_in_calendar_year')));
+  // The holiday rule is left out here: picking a date fills it in by itself,
+  // and scheduleChanged already compares it with the rule on that date.
+  const savedForm = buildForm(response!);
+  const hasChanges = scheduleChanged || (Object.keys(savedForm) as (keyof FormState)[])
+    .some(field => field !== 'payday_non_business_day_rule' && form[field] !== savedForm[field]);
+  const canSave = hasChanges || needsConfirmation;
+  const formOpen = editing || needsConfirmation || hasChanges || !canConfigure;
+  // The bar stays on screen only while there is something to save.
+  const barFixed = formOpen && canConfigure && canSave;
+  const showPaydayPreview = canConfigure && isIsoDate(form.effective_on) && hasChanges
+    && (scheduleChanged || form.effective_on !== savedForm.effective_on);
   const savedPaydayShape: PaydayShape = {
     period_rule: current.pay_schedule.period_rule,
     period_start_weekday: current.pay_schedule.period_start_weekday ?? 0,
@@ -1037,6 +1078,15 @@ export function PayScheduleSettings() {
       companyId={activeCompanyId}
       rule={current.payday_rule}
     />
+  );
+
+  const editableDeadlines = deadlinesCard(
+    form.client_files_due_days_before_payday,
+    form.client_approval_due_days_before_payday,
+    ({ filesDue, approvalDue }) => setForm({ ...form, client_files_due_days_before_payday: filesDue, client_approval_due_days_before_payday: approvalDue }),
+    form,
+    form.effective_on,
+    scheduleChanged,
   );
 
   if (isReadOnlySummaryOnly) {
@@ -1101,7 +1151,7 @@ export function PayScheduleSettings() {
   return (
     <div className="min-w-0">
       <Header title="Pay schedule & workweek" description="Set when people are paid, what’s due before each payday, and the week used for overtime" />
-      <div className="space-y-6 p-4 pb-[calc(9rem+env(safe-area-inset-bottom))] sm:p-6 sm:pb-[calc(8rem+env(safe-area-inset-bottom))] lg:p-8 lg:pb-32">
+      <div className={`space-y-6 p-4 ${barFixed ? 'pb-[calc(9rem+env(safe-area-inset-bottom))] sm:p-6 sm:pb-[calc(8rem+env(safe-area-inset-bottom))] lg:p-8 lg:pb-32' : 'sm:p-6 lg:p-8'}`}>
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}>
             <div>
@@ -1136,12 +1186,13 @@ export function PayScheduleSettings() {
                 <p className="font-semibold text-neutral-950">{readOnlyScheduleSummary}</p>
                 <p className="mt-1 text-sm leading-6 text-neutral-600">{needsConfirmation
                   ? 'Nobody has confirmed this schedule with the client yet. Check each part below with them, then choose Confirm & save schedule.'
-                  : 'This schedule is confirmed. Change it below only if the client’s paydays change.'}</p>
+                  : 'This schedule is confirmed. Change it only if the client’s paydays change.'}</p>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
               <Badge variant={needsConfirmation ? 'warning' : 'success'}>{needsConfirmation ? 'Needs confirmation' : 'Confirmed'}</Badge>
               {needsConfirmation && <Badge variant="default">{sourceLabel}</Badge>}
+              {!formOpen && <Button type="button" variant="outline" className="min-h-11" onClick={() => { setSuccess(null); setEditing(true); }}>Change schedule or workweek</Button>}
             </div>
           </CardContent>
         </Card>
@@ -1157,83 +1208,76 @@ export function PayScheduleSettings() {
         {historyNotice}
         {comingPaydays}
 
-        <div className="max-w-sm space-y-2">
-          <Label htmlFor="effective-on">Effective date</Label>
-          <Input
-            id="effective-on"
-            type="date"
-            className="min-h-11"
-            disabled={busy || !canConfigure}
-            aria-invalid={Boolean(isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid)}
-            aria-describedby={[
-              isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid ? 'effective-on-error' : null,
-              baselinePending ? 'effective-on-baseline-status' : null,
-              baselineFailed && baselineErrorForCurrentEffectiveOn ? 'effective-on-baseline-error' : null,
-              isNthWeekday ? 'effective-on-help' : null,
-            ].filter(Boolean).join(' ') || undefined}
-            value={form.effective_on}
-            onChange={(event) => handleEffectiveOnChange(event.target.value)}
-          />
-          <p className="text-sm leading-6 text-neutral-600">Changes start on this date. Payrolls already made stay the same.</p>
-          {isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid && nthWeekdayEffectiveValidation.message && (
-            <div id="effective-on-error" role="alert" className="space-y-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-900">
-              <p>{nthWeekdayEffectiveValidation.message}</p>
-              {nthWeekdayEffectiveValidation.suggestedDate && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11 bg-white"
-                  disabled={busy || !canConfigure}
-                  onClick={() => handleEffectiveOnChange(nthWeekdayEffectiveValidation.suggestedDate!)}
-                >
-                  Use {formatNthWeekdayExampleDate(nthWeekdayEffectiveValidation.suggestedDate)}
-                </Button>
-              )}
-            </div>
-          )}
-          {baselinePending && (
-            <p id="effective-on-baseline-status" role="status" aria-live="polite" className="text-xs leading-5 text-neutral-600">
-              Checking the holiday rule for that date…
-            </p>
-          )}
-          {baselineFailed && baselineErrorForCurrentEffectiveOn && (
-            <div id="effective-on-baseline-error" role="alert" className="space-y-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-900">
-              <p>{baselineErrorForCurrentEffectiveOn}</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="min-h-11 bg-white"
-                disabled={busy || !canConfigure}
-                onClick={retryEffectiveDateBaseline}
-              >
-                Retry
-              </Button>
-            </div>
-          )}
-          {isNthWeekday && (
-            <p id="effective-on-help" className="text-xs leading-5 text-neutral-600">
-              Use the first day of the pay period where this schedule starts (for example, the day after the last prior payday).
-            </p>
-          )}
-        </div>
-
-        <fieldset className="grid min-w-0 gap-6 border-0 p-0 xl:grid-cols-2" disabled={busy || !canConfigure} aria-label="Pay schedule and legal workweek configuration" aria-describedby={!canConfigure ? 'pay-schedule-read-only' : undefined}>
-          {deadlinesCard(
-            form.client_files_due_days_before_payday,
-            form.client_approval_due_days_before_payday,
-            ({ filesDue, approvalDue }) => setForm({ ...form, client_files_due_days_before_payday: filesDue, client_approval_due_days_before_payday: approvalDue }),
-            form,
-            form.effective_on,
-            scheduleChanged,
-          )}
+        {formOpen && <>
+        <fieldset className="grid min-w-0 gap-6 border-0 p-0" disabled={busy || !canConfigure} aria-label="Pay schedule and legal workweek configuration" aria-describedby={!canConfigure ? 'pay-schedule-read-only' : undefined}>
+          {firmOps && editableDeadlines}
           <Card className="min-w-0">
             <CardHeader>
               <div className="flex items-center gap-3"><CalendarClock className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Pay schedule</CardTitle></div>
               <CardDescription>When pay periods start and end, and when people are paid.</CardDescription>
             </CardHeader>
             <CardContent className="grid min-w-0 gap-5 sm:grid-cols-2">
+              <div className="min-w-0 space-y-2 sm:col-span-2">
+                <Label htmlFor="effective-on">Effective date</Label>
+                <Input
+                  id="effective-on"
+                  type="date"
+                  className="min-h-11 max-w-sm"
+                  disabled={busy || !canConfigure}
+                  aria-invalid={Boolean(isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid)}
+                  aria-describedby={[
+                    isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid ? 'effective-on-error' : null,
+                    baselinePending ? 'effective-on-baseline-status' : null,
+                    baselineFailed && baselineErrorForCurrentEffectiveOn ? 'effective-on-baseline-error' : null,
+                    isNthWeekday ? 'effective-on-help' : null,
+                  ].filter(Boolean).join(' ') || undefined}
+                  value={form.effective_on}
+                  onChange={(event) => handleEffectiveOnChange(event.target.value)}
+                />
+                <p className="text-sm leading-6 text-neutral-600">Changes start on this date. Payrolls already made stay the same.</p>
+                {isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid && nthWeekdayEffectiveValidation.message && (
+                  <div id="effective-on-error" role="alert" className="space-y-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-900">
+                    <p>{nthWeekdayEffectiveValidation.message}</p>
+                    {nthWeekdayEffectiveValidation.suggestedDate && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 bg-white"
+                        disabled={busy || !canConfigure}
+                        onClick={() => handleEffectiveOnChange(nthWeekdayEffectiveValidation.suggestedDate!)}
+                      >
+                        Use {formatNthWeekdayExampleDate(nthWeekdayEffectiveValidation.suggestedDate)}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {baselinePending && (
+                  <p id="effective-on-baseline-status" role="status" aria-live="polite" className="text-xs leading-5 text-neutral-600">
+                    Checking the holiday rule for that date…
+                  </p>
+                )}
+                {baselineFailed && baselineErrorForCurrentEffectiveOn && (
+                  <div id="effective-on-baseline-error" role="alert" className="space-y-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-900">
+                    <p>{baselineErrorForCurrentEffectiveOn}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 bg-white"
+                      disabled={busy || !canConfigure}
+                      onClick={retryEffectiveDateBaseline}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                )}
+                {isNthWeekday && (
+                  <p id="effective-on-help" className="text-xs leading-5 text-neutral-600">
+                    Use the first day of the pay period where this schedule starts (for example, the day after the last prior payday).
+                  </p>
+                )}
+              </div>
               <div className="min-w-0 space-y-2">
                 <Label htmlFor="frequency">Pay frequency</Label>
                 <Select
@@ -1455,7 +1499,7 @@ export function PayScheduleSettings() {
               )}
               {form.pay_date_rule !== 'manual' && (
                 <div className="min-w-0 space-y-2 sm:col-span-2">
-                  <Label htmlFor="payday-holiday-rule">If a payday falls on a bank holiday</Label>
+                  <Label htmlFor="payday-holiday-rule">If a payday falls on a weekend or bank holiday</Label>
                   <Select
                     id="payday-holiday-rule"
                     className="min-h-11 w-full max-w-full"
@@ -1472,8 +1516,8 @@ export function PayScheduleSettings() {
                     ))}
                   </Select>
                   <p id="payday-holiday-rule-help" className="text-xs leading-5 text-neutral-600">
-                    {selectedHolidayOption.summary}{' '}
-                    Bank closures ({bankClosureLabel}) and firm defaults are managed in{' '}
+                    {HOLIDAY_RULE_HELP[form.payday_non_business_day_rule]}{' '}
+                    Closed days are {bankClosureLabel}. Change that under{' '}
                     {activeCompanyId != null ? (
                       <AppLink
                         to={companyOperatingProfilePath(activeCompanyId)}
@@ -1499,16 +1543,16 @@ export function PayScheduleSettings() {
                   <p className="text-xs text-neutral-600">Periods ending after this date need a new approval or a schedule of 7 days or fewer.</p>
                 </div>
               </>}
-              <div className="min-w-0 space-y-2 sm:col-span-2"><Label htmlFor="time-cutoff-rule">Time-tracking lock</Label><Select id="time-cutoff-rule" className="min-h-11 w-full max-w-full" value={form.time_tracking_cutoff_rule} onChange={(event) => setForm({ ...form, time_tracking_cutoff_rule: event.target.value as FormState['time_tracking_cutoff_rule'] })}><option value="before_pay_date">Before this payroll's pay date</option><option value="after_previous_regular_payday">After the previous regular payday</option></Select><p className="text-xs leading-5 text-neutral-500">The lock determines which submitted hours can enter this payroll. Adjustment runs and check delivery dates do not move it.</p></div>
+              <div className="min-w-0 space-y-2 sm:col-span-2"><Label htmlFor="time-cutoff-rule">Last day to send hours</Label><Select id="time-cutoff-rule" className="min-h-11 w-full max-w-full" value={form.time_tracking_cutoff_rule} onChange={(event) => setForm({ ...form, time_tracking_cutoff_rule: event.target.value as FormState['time_tracking_cutoff_rule'] })}><option value="before_pay_date">Before this payroll's pay date</option><option value="after_previous_regular_payday">After the previous regular payday</option></Select><p className="text-xs leading-5 text-neutral-500">Hours from the time clock that come in after this wait for a later payroll. Adjustment payrolls and check delivery dates don’t move it.</p></div>
               <div className="min-w-0 space-y-2"><Label htmlFor="time-cutoff-days">Calendar days {form.time_tracking_cutoff_rule === 'before_pay_date' ? 'before' : 'after'}</Label><NumericInput id="time-cutoff-days" inputMode="numeric" className="min-h-11" min={0} value={form.time_tracking_cutoff_days} restoreOnEmpty onValueChange={(days) => setForm({ ...form, time_tracking_cutoff_days: days ?? form.time_tracking_cutoff_days })} /></div>
-              <div className="min-w-0 space-y-2"><Label htmlFor="cutoff-time">Lock time (Guam)</Label><Input id="cutoff-time" type="time" className="min-h-11" value={form.payroll_cutoff_time} onChange={(event) => setForm({ ...form, payroll_cutoff_time: event.target.value })} /><p className="text-xs leading-5 text-neutral-500">Cornerstone publishes this exact rule and local time to the connected time-tracking system.</p></div>
+              <div className="min-w-0 space-y-2"><Label htmlFor="cutoff-time">Time of day (Guam)</Label><Input id="cutoff-time" type="time" className="min-h-11" value={form.payroll_cutoff_time} onChange={(event) => setForm({ ...form, payroll_cutoff_time: event.target.value })} />{aireConnected && <p className="text-xs leading-5 text-neutral-600">The connected time clock uses this same day and time.</p>}</div>
             </CardContent>
           </Card>
 
           <Card className="min-w-0">
             <CardHeader>
-              <div className="flex items-center gap-3"><Scale className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Legal overtime workweek</CardTitle></div>
-              <CardDescription>The same seven days every week, used to work out overtime. It doesn’t change with the pay period.</CardDescription>
+              <div className="flex items-center gap-3"><Scale className="h-5 w-5 shrink-0 text-primary-700" /><CardTitle>Week used for overtime</CardTitle></div>
+              <CardDescription>The law counts overtime over the same seven days every week, whatever the pay period is.</CardDescription>
             </CardHeader>
             <CardContent className="grid min-w-0 gap-5 sm:grid-cols-2">
               <div className="min-w-0 space-y-2"><Label htmlFor="workweek-day">Workweek starts on</Label><Select id="workweek-day" className="min-h-11 w-full max-w-full" value={form.workweek_start_weekday} onChange={(event) => setForm({ ...form, workweek_start_weekday: Number(event.target.value) })}>{WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</Select></div>
@@ -1521,22 +1565,33 @@ export function PayScheduleSettings() {
                     : `This is an old ${form.workweek_start_time} start. Saving changes it to midnight.`}
                 </p>
               </div>
-              <div className="min-w-0 space-y-2 sm:col-span-2"><Label htmlFor="schedule-notes">Confirmation source / notes</Label><Textarea id="schedule-notes" required value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Who confirmed these settings, and what source was used?" /></div>
+              <div className="min-w-0 space-y-2 sm:col-span-2"><Label htmlFor="schedule-notes">Who told you this?</Label><Textarea id="schedule-notes" required value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="For example: the owner, by phone on Jan 4" /></div>
               <div className="min-w-0 space-y-2 sm:col-span-2">
-                <p className="text-sm text-neutral-600">A draft payroll says its workweek isn’t confirmed? Set the Effective date above to that pay period’s first day, then confirm just the workweek. The pay schedule stays as it is.</p>
+                <p className="text-sm text-neutral-600">A draft payroll says its workweek isn’t confirmed? Set Effective date to that pay period’s first day, then confirm just the workweek. The pay schedule stays as it is.</p>
                 <Button type="button" variant="outline" className="min-h-11" onClick={() => void confirmWorkweek()}>Confirm workweek only</Button>
               </div>
             </CardContent>
           </Card>
         </fieldset>
+        {showPaydayPreview && <PaydayChangePreview params={paydayPreviewParams(form)} />}
+        </>}
 
-        <HashLanding ready />
         {paydayCalendar}
+        {!firmOps && editableDeadlines}
+        <HashLanding ready />
       </div>
 
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-neutral-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-16px_40px_-28px_rgba(15,23,42,0.6)] backdrop-blur sm:px-6 lg:left-[var(--sidebar-width,0px)]">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3"><p className="hidden text-sm text-neutral-500 sm:block">Payrolls already made won’t change.</p><div className="ml-auto grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto"><Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel</Button><Button className="min-w-0" type="button" onClick={() => void save()} disabled={busy || !canConfigure || baselineBlocksSave}>{saving ? 'Saving…' : 'Confirm & save schedule'}</Button></div></div>
-      </div>
+      {formOpen && <div className={barFixed
+        ? 'fixed inset-x-0 bottom-0 z-30 border-t border-neutral-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-16px_40px_-28px_rgba(15,23,42,0.6)] backdrop-blur sm:px-6 lg:left-[var(--sidebar-width,0px)]'
+        : 'border-t border-neutral-200 px-4 py-4 sm:px-6 lg:px-8'}>
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <p className={`text-sm text-neutral-600 ${canSave ? 'hidden sm:block' : ''}`}>{canSave || !canConfigure ? 'Payrolls already made won’t change.' : 'Nothing to save yet.'}</p>
+          <div className="ml-auto grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto">
+            <Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel</Button>
+            <Button className="min-w-0" type="button" onClick={() => void save()} disabled={busy || !canConfigure || !canSave || baselineBlocksSave}>{saving ? 'Saving…' : 'Confirm & save schedule'}</Button>
+          </div>
+        </div>
+      </div>}
     </div>
   );
 }

@@ -125,6 +125,47 @@ describe('Users accessible account controls', () => {
     expect(document.activeElement).toBe(more);
   });
 
+  it('finds a person by name, email, role or client, filters by kind of login, and says when nobody matches', async () => {
+    const user = userEvent.setup();
+    apiMocks.users.list.mockResolvedValue({ data: [
+      originalUser,
+      { ...originalUser, id: 3, name: 'Owner Example', email: 'owner@example.invalid', role: 'org_admin', assigned_companies: [] },
+      { ...originalUser, id: 4, name: 'Cafe Example', email: 'cafe@example.invalid', role: 'client', assigned_companies: [{ id: 1, name: 'Operator QA Live Client' }] },
+    ] });
+    render(<Users />);
+    const rows = () => within(screen.getByRole('table')).getAllByRole('button', { name: 'Edit' }).length;
+    await screen.findByRole('table');
+    expect(rows()).toBe(3);
+    // An administrator's row says they see everyone, instead of showing no clients.
+    expect(within(document.getElementById('user-row-3')!).getByText('All clients')).toBeTruthy();
+
+    await user.type(screen.getByRole('searchbox', { name: 'Find a person' }), 'live client');
+    expect(rows()).toBe(2);
+    expect(screen.getByRole('button', { name: /^Everyone\s*2$/ })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /^Client logins\s*1$/ }));
+    expect(rows()).toBe(1);
+    expect(document.getElementById('user-row-4')).toBeTruthy();
+    await user.type(screen.getByRole('searchbox', { name: 'Find a person' }), ' nobody');
+    expect(screen.queryByRole('table')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Show everyone' }));
+    expect(rows()).toBe(3);
+  });
+
+  it('searches a long client list and keeps clients picked while it is narrowed', async () => {
+    const user = userEvent.setup();
+    apiMocks.companies.list.mockResolvedValue({ companies: Array.from({ length: 12 }, (_, index) => ({ id: index + 1, name: `Example Client ${index + 1}`, active_employees: 1, payroll_environment: 'live' })) });
+    apiMocks.users.update.mockResolvedValue({ data: originalUser });
+    render(<Users />);
+    await user.click(inPresentation(await screen.findAllByRole('button', { name: 'Edit' }), 'desktop'));
+    const dialog = within(screen.getByRole('dialog', { name: 'Edit access for Ari Ledger' }));
+    await user.type(await dialog.findByRole('searchbox', { name: 'Find a client' }), 'client 12');
+    expect(dialog.getAllByRole('checkbox')).toHaveLength(1);
+    await user.click(dialog.getByRole('checkbox', { name: /Example Client 12/ }));
+    expect(dialog.getByText('3 selected')).toBeTruthy();
+    await user.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(apiMocks.users.update).toHaveBeenCalledWith(2, expect.objectContaining({ company_ids: [1, 2, 12] })));
+  });
+
   it('marks a legacy admin account in both the phone and desktop lists', async () => {
     apiMocks.users.list.mockResolvedValue({ data: [{ ...originalUser, id: 3, name: 'Legacy Admin', email: 'legacy-admin@example.invalid', role: 'admin' }, originalUser] });
     render(<Users />);
@@ -190,7 +231,7 @@ describe('Users accessible account controls', () => {
   it('lets an administrator choose the invitation role by name and cancel without creating a user', async () => {
     const user = userEvent.setup();
     render(<Users />);
-    await user.click(screen.getByRole('button', { name: 'Invite User' }));
+    await user.click(screen.getByRole('button', { name: 'Invite user' }));
     const role = screen.getByRole('combobox', { name: 'Role' }) as HTMLSelectElement;
     await user.selectOptions(role, 'manager');
     expect(role.value).toBe('manager');
@@ -237,7 +278,7 @@ it('offers a separate practice login and prevents selecting real clients alongsi
   ] });
   const user = userEvent.setup();
   render(<Users />);
-  await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+  await user.click(await screen.findByRole('button', { name: 'Invite user' }));
   await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'client');
   await user.click(await screen.findByRole('checkbox', { name: /Real client/ }));
   await user.click(screen.getByRole('checkbox', { name: /Practice client/ }));

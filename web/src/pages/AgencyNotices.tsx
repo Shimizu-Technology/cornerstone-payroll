@@ -12,7 +12,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  ShieldAlert,
   Unlink,
   Upload,
 } from 'lucide-react';
@@ -180,7 +179,7 @@ function formatChstTimestamp(value: string): string {
     hour: 'numeric',
     minute: '2-digit',
     timeZone: 'Pacific/Guam',
-  })} ChST`;
+  })} Guam time`;
 }
 
 function statusBadgeVariant(status: AgencyNoticeStatus): 'default' | 'info' | 'warning' | 'success' {
@@ -298,6 +297,8 @@ function AgencyNoticesView() {
   const [searchInput, setSearchInput] = useState('');
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterCount = [companyFilter, agencyFilter, assigneeFilter, statusFilter === 'active' ? '' : statusFilter].filter(Boolean).length;
 
   const createOpen = searchParams.get('new') === '1';
   const setCreateOpen = (open: boolean) => setSearchParams((current) => {
@@ -405,7 +406,7 @@ function AgencyNoticesView() {
         },
         failure => {
           if (controller.signal.aborted) return;
-          setError(failure instanceof Error ? failure.message : 'Could not load agency notices.');
+          setError(failure instanceof Error ? failure.message : 'Could not load the letters.');
           setLoading(false);
         },
       );
@@ -424,6 +425,7 @@ function AgencyNoticesView() {
   const filterAssignees = queue?.meta.filter_assignees ?? [];
   const summary = queue?.summary ?? { overdue_count: 0, due_soon_count: 0, open_count: 0, demo_open_count: 0 };
   const notices = queue?.data ?? [];
+  const narrowed = Boolean(companyFilter || agencyFilter || assigneeFilter || searchInput) || !['active', 'all'].includes(statusFilter);
   const totalCount = queue?.meta.total_count ?? 0;
   const perPage = queue?.meta.per_page || 50;
   const totalPages = Math.max(1, queue?.meta.total_pages ?? Math.ceil(totalCount / perPage));
@@ -431,8 +433,7 @@ function AgencyNoticesView() {
   return (
     <>
       <Header
-        contextLabel="Staff Operations"
-        contextValue="Employer Payroll Notices"
+        organizationWide
         title="Tax agency letters"
         description={
           <>
@@ -444,21 +445,16 @@ function AgencyNoticesView() {
         }
         actions={
           <>
-            <Button
-              variant="outline"
-              onClick={refreshQueue}
-              disabled={loading}
-            >
-              <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              Refresh
-            </Button>
             {/* Only once the queue says some client can log one, so it never shows while loading. */}
             {eligibleCompanies.length > 0 && (
               <Button onClick={() => setCreateOpen(true)}>
                 <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                Log Agency Notice
+                Log a letter
               </Button>
             )}
+            <Button variant="outline" className="min-h-11 min-w-11 px-0" onClick={refreshQueue} disabled={loading} aria-label="Refresh">
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            </Button>
           </>
         }
       />
@@ -466,49 +462,51 @@ function AgencyNoticesView() {
       <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
         <InboxReturnLink />
         {loggingOff && <LoggingOffNotice />}
-        {/* Payroll-vs.-Tax Scope Cue */}
-        <Alert tone="info" className="border-primary-200 bg-primary-50/70">
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" aria-hidden="true" />
-            <div className="space-y-1">
-              <p className="font-semibold text-neutral-950">Payroll vs. Tax notice routing</p>
-              <p className="text-sm text-neutral-800">{queue?.meta.scope_cue ?? AGENCY_NOTICE_SCOPE_CUE}</p>
+        <p className="text-sm text-neutral-700">{AGENCY_NOTICE_SCOPE_CUE}</p>
+
+        {/* Demo letters are left out of these counts. */}
+        <div>
+          <dl aria-label="Letters to answer" className="grid grid-cols-3 rounded-xl border border-neutral-200 bg-white">
+            {[
+              { label: 'Overdue', value: summary.overdue_count, testId: 'summary-overdue-count' },
+              { label: 'Due in 7 days', value: summary.due_soon_count, testId: 'summary-due-soon-count' },
+              { label: 'Open', value: summary.open_count, testId: 'summary-open-count' },
+            ].map(({ label, value, testId }) => (
+              <div key={label} className="min-w-0 px-4 py-3">
+                <dt className="text-sm text-neutral-600">{label}</dt>
+                <dd data-testid={testId} className={`mt-0.5 text-lg font-semibold tabular-nums ${label === 'Overdue' && value > 0 ? 'text-danger-700' : 'text-neutral-950'}`}>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {summary.demo_open_count > 0 && (
+            <p className="mt-1 text-xs text-neutral-600">{summary.demo_open_count} open demo {summary.demo_open_count === 1 ? 'letter isn’t' : 'letters aren’t'} counted here.</p>
+          )}
+        </div>
+
+        {/* On a phone the choices fold away so the letters come first. */}
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5">
+          <div>
+            <Label htmlFor="notice-filter-search" className="text-xs text-neutral-600">
+              Search
+            </Label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" aria-hidden="true" />
+              <Input
+                id="notice-filter-search"
+                value={searchInput}
+                onChange={e => {
+                  setSearchInput(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Code, title or client"
+                className="pl-9"
+              />
             </div>
           </div>
-        </Alert>
-
-        {/* Live Summary Counters (demo excluded) */}
-        <dl aria-label="Live agency notice summary" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Overdue (ChST)</dt>
-            <dd
-              data-testid="summary-overdue-count"
-              className={`mt-1 text-2xl font-bold tabular-nums ${summary.overdue_count > 0 ? 'text-danger-700' : 'text-neutral-950'}`}
-            >
-              {summary.overdue_count}
-            </dd>
-          </div>
-          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Due Within 7 Days</dt>
-            <dd data-testid="summary-due-soon-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
-              {summary.due_soon_count}
-            </dd>
-          </div>
-          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Active Notices</dt>
-            <dd data-testid="summary-open-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
-              {summary.open_count}
-            </dd>
-            {summary.demo_open_count > 0 && (
-              <p className="mt-1 text-xs text-neutral-500">
-                +{summary.demo_open_count} demo active (excluded from live overdue counts)
-              </p>
-            )}
-          </div>
-        </dl>
-
-        {/* Filters */}
-        <div className="grid grid-cols-1 gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5">
+          <Button variant="outline" className="sm:hidden" aria-expanded={filtersOpen} aria-controls="notice-filters" onClick={() => setFiltersOpen(open => !open)}>
+            {filtersOpen ? 'Hide filters' : filterCount > 0 ? `Filters (${filterCount})` : 'Filters'}
+          </Button>
+          <div id="notice-filters" className={`${filtersOpen ? 'grid gap-3' : 'hidden'} sm:contents`}>
           <div>
             <Label htmlFor="notice-filter-client" className="text-xs text-neutral-600">
               Client
@@ -518,7 +516,7 @@ function AgencyNoticesView() {
               value={companyFilter}
               onChange={e => handleCompanyFilterChange(e.target.value)}
             >
-              <option value="">All accessible clients</option>
+              <option value="">All clients</option>
               {filterCompanies.map(company => (
                 <option key={company.id} value={String(company.id)}>
                   {company.name}
@@ -551,7 +549,7 @@ function AgencyNoticesView() {
 
           <div>
             <Label htmlFor="notice-filter-owner" className="text-xs text-neutral-600">
-              Owner
+              Who has it
             </Label>
             <Select
               id="notice-filter-owner"
@@ -561,7 +559,7 @@ function AgencyNoticesView() {
                 setPage(1);
               }}
             >
-              <option value="">All owners</option>
+              <option value="">Anyone</option>
               <option value="unassigned">Unassigned</option>
               {filterAssignees.map(person => (
                 <option key={person.id} value={String(person.id)}>
@@ -580,7 +578,7 @@ function AgencyNoticesView() {
               value={statusFilter}
               onChange={e => handleStatusFilterChange(e.target.value)}
             >
-              <option value="active">Active (open / in progress / sent)</option>
+              <option value="active">Still open</option>
               <option value="overdue">Overdue only</option>
               <option value="all">All statuses</option>
               {STATUS_OPTIONS.map(option => (
@@ -588,27 +586,9 @@ function AgencyNoticesView() {
                   {option.label}
                 </option>
               ))}
-              <option value="closed">Closed (resolved / no action)</option>
+              <option value="closed">Finished</option>
             </Select>
           </div>
-
-          <div>
-            <Label htmlFor="notice-filter-search" className="text-xs text-neutral-600">
-              Search
-            </Label>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" aria-hidden="true" />
-              <Input
-                id="notice-filter-search"
-                value={searchInput}
-                onChange={e => {
-                  setSearchInput(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="Code, title, or client..."
-                className="pl-9"
-              />
-            </div>
           </div>
         </div>
 
@@ -616,25 +596,30 @@ function AgencyNoticesView() {
 
         {loading && !queue && (
           <p role="status" className="rounded-xl border border-neutral-200 bg-white p-6 text-sm text-neutral-600">
-            Loading agency notices…
+            Loading letters…
           </p>
         )}
 
         {!loading && notices.length === 0 && !error && (
           <div className="rounded-xl border border-neutral-200 bg-white p-8 text-center">
             <FileText className="mx-auto h-8 w-8 text-neutral-400" aria-hidden="true" />
-            <h3 className="mt-3 text-base font-semibold text-neutral-900">No agency notices match these filters</h3>
+            <h2 className="mt-3 text-base font-semibold text-neutral-900">
+              {narrowed ? 'No letters match' : statusFilter === 'all' ? 'No letters yet' : 'No open letters'}
+            </h2>
             <p className="mt-1 text-sm text-neutral-600">
-              {eligibleCompanies.length > 0
-                ? 'Log an employer payroll notice or adjust your filters to see closed history.'
-                : 'Enable "Corrected filings, notices & commit receipts" on a client to log new agency notices.'}
+              {narrowed ? 'Change the search or filters to see more.'
+                : loggingOff ? 'Letters your firm logs will show here.'
+                  : 'When a letter comes, log it here so nobody misses the date to answer.'}
             </p>
+            {!narrowed && statusFilter === 'active' && (
+              <Button variant="outline" className="mt-4" onClick={() => handleStatusFilterChange('all')}>See finished letters too</Button>
+            )}
           </div>
         )}
 
         {notices.length === 0 && page > 1 && (
           <nav
-            aria-label="Agency notices pagination"
+            aria-label="Letter pages"
             className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-600"
           >
             <span>Page {page}</span>
@@ -655,9 +640,9 @@ function AgencyNoticesView() {
         {notices.length > 0 && (
           <div className="overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xs">
             <div className="border-b border-neutral-200 bg-neutral-50/70 px-4 py-2.5 text-xs text-neutral-600">
-              Sorted by ChST urgency ({queue?.meta.as_of_chst ?? todayChstIso()} · Pacific/Guam): overdue first, then soonest response deadline.
+              Overdue first, then the soonest date to answer. Guam time.
             </div>
-            <ul aria-label="Agency notices queue" className="divide-y divide-neutral-200">
+            <ul aria-label="Tax agency letters" className="divide-y divide-neutral-200">
               {notices.map(notice => (
                 <NoticeRow
                   key={notice.id}
@@ -668,11 +653,11 @@ function AgencyNoticesView() {
             </ul>
             {(totalPages > 1 || page > 1) && (
               <nav
-                aria-label="Agency notices pagination"
+                aria-label="Letter pages"
                 className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-600"
               >
                 <span>
-                  Page {page} of {totalPages} ({totalCount} notices)
+                  Page {page} of {totalPages} ({totalCount} {totalCount === 1 ? 'letter' : 'letters'})
                 </span>
                 <div className="flex items-center gap-2">
                   <Button
@@ -732,12 +717,12 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
             <Badge variant="outline">{notice.agency_label}</Badge>
             <span className="font-mono text-xs font-semibold text-neutral-800">{notice.notice_code}</span>
             <Badge variant={statusBadgeVariant(notice.status)}>{STATUS_LABELS[notice.status]}</Badge>
-            {notice.overdue && notice.status !== 'response_sent' && <Badge variant="danger">Overdue (ChST)</Badge>}
+            {notice.overdue && notice.status !== 'response_sent' && <Badge variant="danger">Overdue</Badge>}
             {!notice.overdue && notice.due_soon && notice.status !== 'response_sent' && <Badge variant="warning">Due soon</Badge>}
             {notice.is_demo && <DemoBadge />}
             {!notice.module_enabled && <Badge variant="default">Read-only history</Badge>}
             {notice.routing_warning && (
-              <Badge variant="warning">Check Cornerstone Tax scope</Badge>
+              <Badge variant="warning">Check if this is a payroll letter</Badge>
             )}
           </div>
 
@@ -801,7 +786,7 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
 
         <div className="flex shrink-0 flex-row items-center justify-between gap-3 lg:flex-col lg:items-end">
           <div className="text-left lg:text-right">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-neutral-500">Response due (ChST)</p>
+            <p className="text-xs text-neutral-600">Answer by</p>
             <p
               className={`text-sm font-semibold tabular-nums ${
                 notice.overdue ? 'text-danger-700' : notice.due_soon ? 'text-warning-800' : 'text-neutral-900'
@@ -815,9 +800,9 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
             size="sm"
             className="min-h-11 sm:min-h-9"
             onClick={onOpen}
-            aria-label={`Open notice #${notice.id} (${notice.notice_code} for ${notice.company_name})`}
+            aria-label={`Open letter #${notice.id} (${notice.notice_code} for ${notice.company_name})`}
           >
-            Open notice
+            Open letter
           </Button>
         </div>
       </div>
@@ -1014,10 +999,10 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
         linked_form_941x_id: linkedForm941xId ? Number(linkedForm941xId) : null,
         note: note.trim() || null,
       });
-      notify({ tone: 'success', message: 'Agency notice logged.' });
+      notify({ tone: 'success', message: 'Letter logged.' });
       onCreated(response.data);
     } catch (failure) {
-      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not save agency notice.' });
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not save the letter.' });
     } finally {
       setSubmitting(false);
     }
@@ -1027,9 +1012,9 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
     <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
       <DialogContent className="w-full max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Log Agency Notice</DialogTitle>
+          <DialogTitle>Log a letter</DialogTitle>
           <DialogDescription>
-            Staff-only employer payroll notice record. Never visible in the Client Portal.
+            Only your firm sees this. Clients never do.
           </DialogDescription>
         </DialogHeader>
 
@@ -1043,7 +1028,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-800" aria-hidden="true" />
                 <div>
-                  <p className="font-semibold">Possible income-tax or GRT notice</p>
+                  <p className="font-semibold">This may be an income tax or GRT letter</p>
                   <p className="mt-0.5">{AGENCY_NOTICE_ROUTING_WARNING}</p>
                 </div>
               </div>
@@ -1096,7 +1081,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
-              <Label htmlFor="create-notice-code">Notice code *</Label>
+              <Label htmlFor="create-notice-code">Code on the letter *</Label>
               <Input
                 id="create-notice-code"
                 value={noticeCode}
@@ -1122,7 +1107,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
-              <Label htmlFor="create-notice-date">Notice date *</Label>
+              <Label htmlFor="create-notice-date">Date on the letter *</Label>
               <Input
                 id="create-notice-date"
                 type="date"
@@ -1132,7 +1117,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
               />
             </div>
             <div>
-              <Label htmlFor="create-received-on">Received on (ChST) *</Label>
+              <Label htmlFor="create-received-on">Date you got it *</Label>
               <Input
                 id="create-received-on"
                 type="date"
@@ -1142,7 +1127,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
               />
             </div>
             <div>
-              <Label htmlFor="create-due-on">Response due on (ChST)</Label>
+              <Label htmlFor="create-due-on">Answer by (Guam date)</Label>
               <Input
                 id="create-due-on"
                 type="date"
@@ -1335,7 +1320,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
               Cancel
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? 'Saving…' : 'Save Agency Notice'}
+              {submitting ? 'Saving…' : 'Save letter'}
             </Button>
           </DialogFooter>
         </form>
@@ -1433,7 +1418,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       },
       failure => {
         if (controller.signal.aborted) return;
-        setError(failure instanceof Error ? failure.message : 'Could not load notice details.');
+        setError(failure instanceof Error ? failure.message : 'Could not load the letter.');
         setLoading(false);
       },
     );
@@ -1555,7 +1540,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       }
       const res = await agencyNoticesApi.update(notice.id, payload);
       syncForm(res.data);
-      notify({ tone: 'success', message: 'Notice updated.' });
+      notify({ tone: 'success', message: 'Letter updated.' });
       onChanged();
     } catch (failure) {
       notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not update notice.' });
@@ -1705,25 +1690,25 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       <DialogContent className="w-full max-w-4xl">
         <DialogHeader>
           <DialogTitle>
-            {notice ? `${notice.agency_label} ${notice.notice_code} — ${notice.title}` : 'Agency Notice'}
+            {notice ? `${notice.agency_label} ${notice.notice_code} — ${notice.title}` : 'Tax agency letter'}
           </DialogTitle>
           {notice && (
             <DialogDescription>
               {notice.company_name}
               {notice.tax_year ? ` · ${notice.tax_year}${notice.quarter ? ` Q${notice.quarter}` : ' Annual'}` : ''}
-              {' · '}Notice dated {formatIsoDate(notice.notice_date)}, received {formatIsoDate(notice.received_on)}
+              {' · '}Letter dated {formatIsoDate(notice.notice_date)}, received {formatIsoDate(notice.received_on)}
             </DialogDescription>
           )}
         </DialogHeader>
 
-        {loading && <p role="status" className="py-6 text-sm text-neutral-600">Loading notice details…</p>}
+        {loading && <p role="status" className="py-6 text-sm text-neutral-600">Loading the letter…</p>}
         {error && <Alert tone="error" className="mt-3">{error}</Alert>}
 
         {notice && !loading && (
           <div className="mt-4 space-y-6">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={statusBadgeVariant(notice.status)}>{STATUS_LABELS[notice.status]}</Badge>
-              {notice.overdue && notice.status !== 'response_sent' && <Badge variant="danger">Overdue (ChST)</Badge>}
+              {notice.overdue && notice.status !== 'response_sent' && <Badge variant="danger">Overdue</Badge>}
               {notice.is_demo && <DemoBadge />}
               {notice.disposition && (
                 <Badge variant="outline">Disposition: {DISPOSITION_LABELS[notice.disposition] ?? notice.disposition}</Badge>
@@ -1759,7 +1744,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
 
             {readOnly && (
               <Alert tone="warning" data-testid="read-only-history-banner">
-                Corrected filings, notices &amp; commit receipts is turned off for this client. Historical notice records, timeline events, and retained proof document downloads remain available in read-only mode.
+                Logging letters is turned off for this client. You can still read this letter, its history and its files.
               </Alert>
             )}
 
@@ -1774,7 +1759,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
 
             {notice.routing_warning && (
               <Alert tone="warning">
-                {notice.routing_warning_message ?? AGENCY_NOTICE_ROUTING_WARNING}
+                {AGENCY_NOTICE_ROUTING_WARNING}
               </Alert>
             )}
 
@@ -1826,7 +1811,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                 </div>
 
                 <div>
-                  <Label htmlFor="detail-due-on">Response due (ChST)</Label>
+                  <Label htmlFor="detail-due-on">Answer by (Guam date)</Label>
                   <Input
                     id="detail-due-on"
                     type="date"
@@ -1933,12 +1918,12 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
               )}
             </form>
 
-            {/* Documents & Retained Proof History */}
+            {/* Documents & Files and proof */}
             <section className="space-y-4 rounded-xl border border-neutral-200 p-4" aria-label="Documents and proof history">
               <div>
-                <h3 className="text-sm font-semibold text-neutral-900">Documents &amp; Retained Proof History</h3>
+                <h3 className="text-sm font-semibold text-neutral-900">Files and proof</h3>
                 <p className="text-xs text-neutral-600">
-                  Uploaded notice files are saved as staff-only tax notice documents (never visible in Client Portal) and permanently retained against deletion or archival.
+                  Only your firm sees files you upload here. They can’t be deleted later.
                 </p>
               </div>
 
@@ -1947,12 +1932,12 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                   <form onSubmit={e => void handleUpload(e)} className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3">
                     <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-800">
                       <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      Upload staff-only tax notice file
+                      Upload a file only your firm sees
                     </p>
                     <Input
                       ref={uploadInputRef}
                       type="file"
-                      aria-label="Upload notice file"
+                      aria-label="Upload letter file"
                       onChange={e => setUploadFile(e.target.files?.[0] ?? null)}
                       disabled={busyAction !== null}
                     />
@@ -2110,7 +2095,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                           <p className="font-medium text-neutral-900">{doc.title}</p>
                           <p className="text-xs text-neutral-600">
                             {doc.file_name} · {DOCUMENT_ROLE_LABELS[doc.role] ?? doc.role} ·{' '}
-                            {doc.visible_to_client ? 'Shared client doc' : 'Staff-only tax notice'}
+                            {doc.visible_to_client ? 'Shared client doc' : 'Only your firm'}
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -2145,10 +2130,10 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                 )}
               </div>
 
-              {/* Full Retained Proof History (active + unlinked) */}
+              {/* Full Files and proof (active + unlinked) */}
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-600">
-                  Retained Proof History ({notice.proof_history_documents.length})
+                  Every file, including removed ones ({notice.proof_history_documents.length})
                 </h4>
                 {notice.proof_history_documents.length === 0 ? (
                   <p className="text-xs text-neutral-500">No proof documents recorded yet.</p>
@@ -2194,7 +2179,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
             </section>
 
             {/* Add Note & Append-Only Timeline */}
-            <section className="space-y-3 rounded-xl border border-neutral-200 p-4" aria-label="Notice activity timeline">
+            <section className="space-y-3 rounded-xl border border-neutral-200 p-4" aria-label="What happened with this letter">
               <h3 className="text-sm font-semibold text-neutral-900">Append-Only Timeline</h3>
 
               {!readOnly && (
@@ -2203,7 +2188,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                     aria-label="Add internal note"
                     value={noteInput}
                     onChange={e => setNoteInput(e.target.value)}
-                    placeholder="Record an internal note on this notice…"
+                    placeholder="Write a note about this letter"
                     disabled={busyAction !== null}
                   />
                   <Button type="submit" variant="outline" disabled={!noteInput.trim() || busyAction !== null}>
