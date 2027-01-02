@@ -29,7 +29,7 @@ describe('entry names', () => {
 
 describe('the next entry to work on', () => {
   const waiting = (id: number, kind: EntryKind, source_id: number, date: string): UnsignedEntry => ({
-    payday: { id, pay_date: date, run_type: null }, kind, source_id, date,
+    payday: { id, pay_date: date, start_date: date, end_date: date, run_type: null }, kind, source_id, date,
   });
   const summary = (kind: EntryKind, source_id: number, status: EntrySummary['status']): EntrySummary => ({
     kind, source_id, status, date: '2026-12-10', reason: null, person: null, debit_cents: 10_000, signed_by: null, signed_at: null,

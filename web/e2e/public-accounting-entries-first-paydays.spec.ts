@@ -80,9 +80,12 @@ async function mockBooks(page: Page, start: Stage, options: { nameTaken?: boolea
 async function capture(page: Page, name: string) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
   if (process.env.CAPTURE_EVIDENCE !== '1') return;
-  await page.evaluate(() => { window.scrollTo(0, 0); document.querySelector('main')!.scrollTop = 0; });
-  await page.screenshot({ path: `${process.env.EVIDENCE_DIR ?? 'test-results/first-paydays'}/${name}-${page.viewportSize()!.width}.png`,
-    fullPage: true, animations: 'disabled' });
+  // The page scrolls inside itself when it's wide, so show all of it.
+  const { width, height } = page.viewportSize()!;
+  const whole = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.querySelector('main')!.scrollHeight));
+  await page.setViewportSize({ width, height: Math.max(height, whole) });
+  await page.screenshot({ path: `${process.env.EVIDENCE_DIR ?? 'test-results/first-paydays'}/${name}-${width}.png`, animations: 'disabled' });
+  await page.setViewportSize({ width, height });
 }
 
 const open = (page: Page, name: RegExp) => page.getByRole('button', { name }).first().click();

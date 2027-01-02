@@ -69,7 +69,7 @@ export function PaydayReview({ api, selection, signer, support, readOnly, open, 
       {voids.length > 0 && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md bg-amber-50 p-3 text-sm text-amber-950">
         <p className="min-w-0 break-words">{voids.length === 1 ? `${entryName(voids[0])}: its entry is below and still needs to be signed.`
           : `${voids.length} voids are below and still need to be signed.`}</p>
-        <Button variant="ghost" className={target} onClick={() => document.getElementById(entryKey(voids[0]))?.focus()}>Go to the void</Button>
+        <Button variant="secondary" className={target} onClick={() => document.getElementById(entryKey(voids[0]))?.focus()}>Go to the void</Button>
       </div>}
       {!support && !canSign && <p className="rounded-md bg-blue-50 p-3 text-sm text-blue-950">
         You’re using Sign in as. You can edit accounts here. Exit Sign in as to sign or withdraw an entry.
@@ -163,7 +163,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
         <p className="min-w-0 break-words text-lg font-semibold text-gray-950">{step.text}</p>
         {step.action === 'choose' && <Button className={target} onClick={() => chooseHeading.current?.focus()}>Choose accounts</Button>}
         {step.action === 'sign' && <Button className={target} disabled={refreshing} onClick={() => setDialog('sign')}>Sign entry</Button>}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 empty:hidden">
           {next && openNext && <Button className={target} wrap onClick={openNext}>Next: {nextName(next)}</Button>}
           {step.action === 'withdraw' && <Button variant={summary.status === 'signed' ? 'ghost' : 'secondary'} className={target} disabled={refreshing} onClick={() => {
             setReason('');

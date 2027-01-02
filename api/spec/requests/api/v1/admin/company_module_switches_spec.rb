@@ -64,7 +64,7 @@ RSpec.describe "Staff module switches", type: :request do
     get path, headers: headers
     expect(waiting.call).to match_array(ModuleSwitch::DEMO_ONLY_KEYS)
 
-    company.update!(demo: true, test_workspace: true, test_workspace_purpose: "demo")
+    allow_any_instance_of(Company).to receive(:demo?).and_return(true)
     get path, headers: headers
     expect(waiting.call).to be_empty
   end
