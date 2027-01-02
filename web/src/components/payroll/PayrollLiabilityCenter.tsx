@@ -243,7 +243,9 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
         <div className="p-6 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-success-600" /><p className="mt-2 font-semibold text-neutral-900">Nothing unpaid</p><p className="mt-2 text-sm text-neutral-500">{center.obligations.length === 0 ? 'Committed payrolls will appear here automatically.' : 'Every committed payroll’s taxes are paid.'}</p></div>
       ) : (
         <div className="divide-y divide-neutral-200">
-          {unpaidGroups.map(({ authority, obligations }) => {
+          {unpaidGroups.map(({ authority, obligations }, index) => {
+            // One blue button: the first agency that has paydays to prepare together.
+            const isNext = unpaidGroups.findIndex((group) => preparable(group.obligations).length > 1) === index;
             const unreserved = obligations.reduce((sum, item) => sum + Math.max(item.unreserved_amount, 0), 0);
             const outstanding = obligations.reduce((sum, item) => sum + item.outstanding_amount, 0);
             const combinable = preparable(obligations);
@@ -257,7 +259,7 @@ function LiabilityCenter({ center, selectedCompanyId, estimateSettingsPath, payd
                       firm={sentenceStart(firm)} settingsPath={center.remittance_estimates_enabled === false ? estimateSettingsPath : undefined} />
                   </div>
                   {!readOnly && combinable.length > 1 && <div className="lg:shrink-0 lg:text-right">
-                    <Button type="button" wrap className="w-full sm:w-auto" onClick={() => onCombine(authority, combinable)}>
+                    <Button type="button" variant={isNext ? 'primary' : 'outline'} wrap className="w-full sm:w-auto" onClick={() => onCombine(authority, combinable)}>
                       {paydayChoices(combinable).length > 1 ? 'Prepare a month or quarter' : `Prepare combined ${formatCurrency(unreserved)} payment`}
                     </Button>
                     <p className="mt-1 text-xs text-neutral-600">You check it first. Nothing is paid until you mark it paid.</p>
