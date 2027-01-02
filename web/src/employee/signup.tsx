@@ -12,10 +12,10 @@
 // - /reactivate: a rehired employee's old login, the same way.
 // Every failed check shows one message. None says whether a person, an email
 // or an invite exists, and a paused invite looks the same as a wrong detail.
-import { useEffect, useMemo, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
-import { createEmployeeApi, EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
+import { createEmployeeApi, EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, type EmployeeApi } from './api';
 import { askManager } from './brand';
 import { API_BASE_URL } from './config';
 import { useEmployeeTerms, type EmployeeTerms } from './terms';
@@ -24,6 +24,7 @@ import { useBrand, useEmployeeAuth } from './contexts';
 import { CantSignIn } from './help';
 import { useDocumentTitle, useSignOut } from './hooks';
 import { PhoneSignInForm } from './phoneSignIn';
+import { TwoStepScreen, type TwoStepAuto } from './StateScreens';
 import { PAPERLESS_PATH } from './paperlessState';
 import { abandonSignUp, birthDate, currentInviteToken, forgetInviteToken, normalizeCode, rateLimitedText, signInPhone, takeInviteToken } from './signupState';
 import { BrandMark, EmpButton, Field, FormMessage } from './ui';
@@ -546,7 +547,7 @@ export function ActivateScreen(): ReactElement {
           <p className="emp-hint text-center">
             {method === 'phone'
               ? "Next you'll sign in with this number and your password, then enter the code we text you."
-              : "Next you'll choose a password, or use Google or an emailed code. Then you'll set up two-step sign-in with a text message code or an authenticator app."}
+              : "Next you'll choose a password, or use Google. Then you'll set up two-step sign-in with a text message code or an authenticator app."}
           </p>
           <Link to="/" className="emp-btn emp-btn-quiet emp-btn-block" onClick={abandonSignUp}>Cancel setup</Link>
         </form>
@@ -574,18 +575,24 @@ export function ActivateScreen(): ReactElement {
   );
 }
 
-/** /sign-up: where Clerk's invitation lands (its redirect_url), with the ticket in the address. */
+/**
+ * /sign-up: where Clerk's invitation lands (its redirect_url), with the ticket
+ * in the address. Clerk drops the ticket once it's used and then asks for the
+ * second step here, so the form stays up after that, and after a reload.
+ */
 export function SignUpAccountScreen(): ReactElement {
-  const { SignUpForm } = useEmployeeAuth();
+  const { SignUpForm, setupPending } = useEmployeeAuth();
   const { search } = useLocation();
   const hasTicket = Boolean(new URLSearchParams(search).get('__clerk_ticket')?.trim());
+  const [started] = useState(hasTicket);
   useDocumentTitle('Create your account');
   return (
     <AuthFrame back="/">
-      {hasTicket ? <SignUpForm redirectTo="/sign-up/done" /> : (
+      {hasTicket || started || setupPending ? <SignUpForm redirectTo="/sign-up/done" /> : (
         <div className="space-y-4">
           <h1 className="emp-h1">Set up your account</h1>
           <p className="emp-lead">To set up your account, open the invite link from your email.</p>
+          <p className="text-neutral-700">Already chose a password? Sign in to finish.</p>
           <Link to="/sign-in" className="emp-link">Sign in</Link>
         </div>
       )}
@@ -619,12 +626,16 @@ export function FinishSignUpScreen(): ReactElement {
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState<Failure | null>(null);
-  useDocumentTitle(failed ? "Couldn't finish setting up" : 'Setting up');
+  const twoStepAuto = useRef<TwoStepAuto>({ verify: false, setup: false });
+  const tryAgain = useCallback(() => setAttempt((n) => n + 1), []);
+  const twoStep = failed === 'mfa_required' ? 'verify' : failed === 'mfa_setup' ? 'setup' : null;
+  useDocumentTitle(twoStep ? 'Two-step sign-in' : failed ? "Couldn't finish setting up" : 'Setting up');
 
   useEffect(() => {
     let current = true;
     setFailed(null);
     api.bindAccount().then(() => {
+      forgetInviteToken();
       if (current) navigate(PAPERLESS_PATH, { replace: true });
     }, (error: unknown) => {
       if (!current) return;
@@ -643,6 +654,12 @@ export function FinishSignUpScreen(): ReactElement {
     return () => { current = false; };
   }, [api, attempt, navigate]);
 
+  // Setting up the second step doesn't count as using it, so Clerk asks for one
+  // code right here. Signing out instead comes back to this page.
+  if (twoStep) {
+    return <TwoStepScreen kind={twoStep} auto={twoStepAuto.current} onRetry={tryAgain} onSignOut={() => { void signOut('/sign-up/done'); }} />;
+  }
+
   return (
     <main className="emp-auth">
       <div className="emp-auth-grow" aria-busy={!failed}>
@@ -652,19 +669,12 @@ export function FinishSignUpScreen(): ReactElement {
           <FormMessage tone="bad">
             <p>Your account was made, but we couldn't connect it to your pay yet. Try again in a minute.</p>
           </FormMessage>
-        ) : failed === 'mfa_required' ? (
-          // Signing in again comes back here, so the sign-up still finishes.
-          <FormMessage tone="bad">
-            <p className="font-bold">Complete two-step sign-in</p>
-            <p>Sign in again and finish your second step. Then we'll connect your pay.</p>
-            <EmpButton variant="secondary" className="emp-btn-small mt-2" onClick={() => { void signOut('/sign-up/done'); }}>Sign in again</EmpButton>
-          </FormMessage>
         ) : <FailureMessage failure={failed} />}
         {failed && <p className="text-neutral-700">{askManager(brand, 'Still not working? Sign out and ask your manager')} They can send you a new invite.</p>}
       </div>
       {failed && (
         <div className="space-y-2">
-          <EmpButton block onClick={() => setAttempt((n) => n + 1)}>Try again</EmpButton>
+          <EmpButton block onClick={tryAgain}>Try again</EmpButton>
           <EmpButton block variant="quiet" onClick={() => { void signOut(); }}>Sign out</EmpButton>
         </div>
       )}
@@ -691,6 +701,26 @@ const LINK_CHECK = {
   },
 } as const;
 
+const UNFINISHED_TITLE = 'Finish setting up your account';
+
+/**
+ * Someone who left sign-up after choosing a password, then opened their invite
+ * again, has a sign-in with no worker behind it yet. The check below could only
+ * answer "couldn't match" for it, so it's sent to sign-up's last step instead.
+ */
+function useUnfinishedSignUp(enabled: boolean, api: EmployeeApi): boolean {
+  const [unfinished, setUnfinished] = useState(false);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const controller = new AbortController();
+    api.links(controller.signal).catch((error: unknown) => {
+      if (!controller.signal.aborted && error instanceof EmployeeApiError && error.status === 404) setUnfinished(true);
+    });
+    return () => controller.abort();
+  }, [enabled, api]);
+  return unfinished;
+}
+
 /** Signed in: the invite check plus step-up adds this job to the login (claim) or opens a rehired login again (reactivate). */
 export function LinkCheckScreen({ mode }: { mode: 'claim' | 'reactivate' }): ReactElement {
   const location = useLocation();
@@ -710,7 +740,18 @@ export function LinkCheckScreen({ mode }: { mode: 'claim' | 'reactivate' }): Rea
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null);
-  useDocumentTitle(copy.title);
+  const unfinished = useUnfinishedSignUp(mode === 'claim', api);
+  useDocumentTitle(unfinished ? UNFINISHED_TITLE : copy.title);
+
+  const switchAccount = (
+    <p className="flex flex-wrap items-center gap-x-2">
+      Not you?
+      <EmpButton variant="quiet" className="emp-btn-small" disabled={working || switchingAccount} onClick={() => {
+        setSwitchingAccount(true);
+        void signOut('/activate').then((signedOut) => { if (!signedOut) setSwitchingAccount(false); });
+      }}>Sign out and use your invite again</EmpButton>
+    </p>
+  );
 
   const submitLinkCheck = async (): Promise<void> => {
     if (switchingAccount || working) return;
@@ -747,6 +788,22 @@ export function LinkCheckScreen({ mode }: { mode: 'claim' | 'reactivate' }): Rea
     void submitLinkCheck();
   };
 
+  if (unfinished) {
+    return (
+      <AuthFrame back="/">
+        <div className="emp-form emp-auth-form">
+          <h1 className="emp-h1">{UNFINISHED_TITLE}</h1>
+          <p className="emp-lead">You already have a sign-in. One step is left: connecting it to your pay.</p>
+          <div className="emp-notice-inline">
+            {email && <p>Signed in as <strong className="break-all">{email}</strong></p>}
+            {switchAccount}
+          </div>
+          <EmpButton block disabled={switchingAccount} onClick={() => navigate('/sign-up/done')}>Finish setting up</EmpButton>
+        </div>
+      </AuthFrame>
+    );
+  }
+
   return (
     <AuthFrame back="/">
       <form className="emp-form emp-auth-form" onSubmit={(event) => { void submit(event); }} noValidate>
@@ -757,13 +814,7 @@ export function LinkCheckScreen({ mode }: { mode: 'claim' | 'reactivate' }): Rea
         {mode === 'claim' && email && (
           <div className="emp-notice-inline">
             <p>Signed in as <strong className="break-all">{email}</strong></p>
-            <p className="flex flex-wrap items-center gap-x-2">
-              Not you?
-              <EmpButton variant="quiet" className="emp-btn-small" disabled={working || switchingAccount} onClick={() => {
-                setSwitchingAccount(true);
-                void signOut('/claim').then((signedOut) => { if (!signedOut) setSwitchingAccount(false); });
-              }}>Sign out and use your invite again</EmpButton>
-            </p>
+            {switchAccount}
           </div>
         )}
         <IdentityFields draft={draft} setDraft={setDraft} problems={problems} token={token} />

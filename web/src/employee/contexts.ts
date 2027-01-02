@@ -11,7 +11,7 @@ export function useBrand(): EmployeeBrand {
 }
 
 /** Where signing out lands; /sign-up/done signs in again and finishes a sign-up. */
-export type SignOutDestination = '/' | '/claim' | '/sign-up/done';
+export type SignOutDestination = '/' | '/activate' | '/sign-up/done';
 
 /** Why a texted code didn't finish a phone sign-in. */
 export type PhoneCodeProblem = 'wrong' | 'expired' | 'too_many' | 'failed';
@@ -24,6 +24,11 @@ export interface PhoneCodeStep {
 
 export interface EmployeeAuthValue {
   isSignedIn: boolean;
+  /**
+   * A password or Google worked, but Clerk still wants two-step sign-in set up
+   * (a "pending" session). Not signed in yet: the sign-up or sign-in form shows that step.
+   */
+  setupPending?: boolean;
   /** The signed-in account's email, or its phone number for a phone sign-in login. For display only. */
   email?: string | null;
   /** `fresh` skips the token cache, so a reverification that just finished counts. */

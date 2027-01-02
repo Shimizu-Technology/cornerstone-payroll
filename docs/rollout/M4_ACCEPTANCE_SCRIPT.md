@@ -208,8 +208,8 @@ Use the phone's normal browser. Use the persona named in each row. Unless it say
 |---|---|---|---|---|---|
 | C1.1 | Phone [critical] | Open the invite email on the phone and tap its link. | The Harbor Finch Kitchen sign-in page opens, with its name, logo and colors. **Set up your account**, **Step 1 of 2**. | ☐ Pass ☐ Fail | |
 | C1.2 | Phone [critical] | Enter Employee 01's date of birth and SSN last 4. **Continue**. | **Step 2 of 2**, **Your email**. | ☐ Pass ☐ Fail | |
-| C1.3 | Phone | Enter Employee 01's persona email. Leave **Send my pay stub notices to this email** ticked. Tick the Terms checkbox if shown. **Create account**. | "Next you'll choose a password, or use Google or an emailed code." The sign-up form opens. | ☐ Pass ☐ Fail | |
-| C1.4 | Phone [critical] | Choose a password and enter the emailed code. | Clerk prompts Employee 01 to set up **two-step sign-in** (live since Dec 5: **SMS text code** by default + backup codes, optional passkey after SMS is set up, or optional authenticator app). After finishing enrollment, Employee 01 lands on **Home** with **Latest pay**. | ☐ Pass ☐ Fail | |
+| C1.3 | Phone | Enter Employee 01's persona email. Leave **Send my pay stub notices to this email** ticked. Tick the Terms checkbox if shown. **Create account**. | "Next you'll choose a password, or use Google." The sign-up form opens. | ☐ Pass ☐ Fail | |
+| C1.4 | Phone [critical] | Choose a password. | Clerk prompts Employee 01 to set up **two-step sign-in** (live since Dec 5: **SMS text code** by default + backup codes, optional passkey after SMS is set up, or optional authenticator app). After one more code, Employee 01 is asked **Go paperless?** and then lands on **Home** with **Latest pay**. | ☐ Pass ☐ Fail | |
 | C1.5 | Phone | Add the site to the Home Screen. | The icon and its label show the company's name. | ☐ Pass ☐ Fail | |
 
 ### C2. Sign up with a printed code, lockout and unlock (Employee 07, Employee 03)

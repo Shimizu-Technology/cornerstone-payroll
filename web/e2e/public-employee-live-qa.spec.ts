@@ -301,13 +301,49 @@ test('switching the account on a claim keeps the invite through a failed sign-ou
   const alert = page.getByRole('alert').filter({ hasText: "Couldn't sign you out" });
   await expect(alert).toBeVisible();
   await alert.getByRole('button', { name: 'Try again' }).click();
-  await expect(page).toHaveURL(/\/sign-in$/);
+  // The next person may have no sign-in yet, so this is sign-up, which also offers Sign in.
+  await expect(page).toHaveURL(/\/activate$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Set up your account' })).toBeVisible();
+  await expect(page.getByText('Your invite link is ready.')).toBeVisible();
+  await page.getByRole('link', { name: 'Sign in' }).click();
   await page.getByRole('button', { name: 'Continue as preview employee' }).click();
   await expect(page).toHaveURL(/\/claim$/);
   await expect(page.getByText('Your invite link is ready.')).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem('employee-invite-token'))).toBe(token);
   expect(log.requests.some(request => request.path === '/employee/links/claim')).toBe(false);
 });
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+  test(`someone who stopped after choosing a password finishes from the same invite at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await signIn(page);
+    await mockEmployeeApi(page);
+    // No worker behind this sign-in until /auth/me connects it, which waits for the second step.
+    let connected = false;
+    await page.route('**/api/v1/employee/links', route => (connected ? route.fallback() : route.fulfill({ status: 404 })));
+    await page.route('**/api/v1/auth/me', route => {
+      connected = route.request().headers().authorization === 'Bearer dev-preview-token-verified';
+      return json(route, connected ? { roles: { employee_links_count: 1 } } : { mfa_required: true, mfa_verified: false, code: 'mfa_required' });
+    });
+    await page.goto(`${employeeBaseUrl}/activate?${tenantQuery}#token=fictional-employee-invite-123`);
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Finish setting up your account' })).toBeVisible();
+    await expect(page.getByText('preview.employee@example.test')).toBeVisible();
+    if (process.env.E2E_EVIDENCE_DIR) {
+      await page.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/finish-setting-up-${viewport.width}.png` });
+    }
+    await page.getByRole('button', { name: 'Finish setting up' }).click();
+
+    // The code is asked for in place, not by signing in all over again.
+    const prompt = page.getByTestId('dev-preview-step-up');
+    await expect(prompt).toBeVisible();
+    await prompt.getByRole('button', { name: 'Confirm' }).click();
+    await expect(page).not.toHaveURL(/\/sign-up\/done/);
+    await expect(page.getByText("isn't available right now")).toHaveCount(0);
+    expect(connected).toBe(true);
+    expect(await page.evaluate(() => sessionStorage.getItem('employee-invite-token'))).toBeNull();
+  });
+}
 
 for (const employeeAppUrl of [null, 'https://coral.example.test']) {
   test(`an employee on the staff host sees ${employeeAppUrl ? 'their app link' : 'directions for their employer’s app'} before any admin requests`, async ({ page }) => {

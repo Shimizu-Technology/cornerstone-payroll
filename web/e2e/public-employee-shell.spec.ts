@@ -162,6 +162,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
     test('a switched-off app or an unknown person sees "isn\'t available", never why', async ({ page }) => {
       await signIn(page);
       await mockApi(page, { links: (route) => route.fulfill({ status: 404 }) });
+      // No invite is waiting for this sign-in either.
+      await page.route('**/api/v1/auth/me', (route) => json(route, { error: 'Not linked', code: 'payroll_account_unbound' }, 401));
       await page.goto(`/?${tenant}`);
 
       await expect(page.getByRole('heading', { level: 1, name: "The employee app isn't available right now" })).toBeVisible();

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type C
 import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, useReverification } from '@clerk/react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { beginStepUpOverlay } from '@/components/ui/dialog-overlay';
-import { duplicatePhoneClerkErrors, reverificationCopy } from '@/lib/clerkReverificationCopy';
+import { duplicatePhoneClerkErrors, firstSignInCopy, reverificationCopy } from '@/lib/clerkReverificationCopy';
 import { isPhoneLogin, PHONE_LOGIN_HIDDEN_SECTIONS } from '@/lib/phoneLoginSections';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
@@ -92,6 +92,9 @@ function waitStepUp(ms: number): Promise<void> {
 /** Exported for tests. */
 export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactElement {
   const { isSignedIn, getToken, signOut } = useAuth();
+  // useAuth counts a pending session as signed out unless asked.
+  const { isSignedIn: hasSession } = useAuth({ treatPendingAsSignedOut: false });
+  const setupPending = Boolean(hasSession) && !isSignedIn;
   const { user } = useUser();
   // A phone sign-in login has no email: it is shown by its phone instead.
   const email = user?.primaryEmailAddress?.emailAddress ?? user?.primaryPhoneNumber?.phoneNumber ?? null;
@@ -155,6 +158,7 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
   const phoneLogin = isPhoneLogin(user);
   const value = useMemo<EmployeeAuthValue>(() => ({
     isSignedIn: Boolean(isSignedIn),
+    setupPending,
     email,
     getToken: (options) => getToken(options?.fresh ? { skipCache: true } : undefined),
     secondStepSetUp,
@@ -165,7 +169,7 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
     stepUp,
     openAccountSettings: () => openUserProfile(phoneLogin ? { appearance: { elements: PHONE_LOGIN_HIDDEN_SECTIONS } } : undefined),
     AccountSecurityPanel: AccountSecurityProfile,
-  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile, phoneLogin, clerk]);
+  }), [isSignedIn, setupPending, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile, phoneLogin, clerk]);
   return <EmployeeAuthContext.Provider value={value}>{children}</EmployeeAuthContext.Provider>;
 }
 
@@ -212,11 +216,13 @@ export function ClerkAuthProvider({ publishableKey, brand, children }: { publish
       phoneCodeMfa: { subtitle: `to continue to ${brand.name}` },
     },
     signUp: {
+      ...firstSignInCopy.signUp,
       start: {
         title: 'Create your account',
         subtitle: 'Choose how you want to sign in.',
       },
     },
+    taskSetupMfa: firstSignInCopy.taskSetupMfa,
     reverification: reverificationCopy,
     unstable__errors: duplicatePhoneClerkErrors,
   }), [brand]);

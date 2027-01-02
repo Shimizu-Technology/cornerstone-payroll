@@ -114,6 +114,51 @@ describe('sign-out failures', () => {
   });
 });
 
+describe('a login not connected to its worker yet', () => {
+  // /employee/links answers 404 until /auth/me has connected the invited login.
+  function api(me: () => Response): { calls: string[] } {
+    const calls: string[] = [];
+    let connected = false;
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => { calls.push('links'); return connected ? Response.json([{ id: 4 }]) : new Response(null, { status: 404 }); },
+      '/auth/me': () => { calls.push('me'); const answer = me(); connected = answer.ok && answer.headers.get('x-pending') === null; return answer; },
+      '/employee/context': () => new Response(null, { status: 204 }),
+    }));
+    return { calls };
+  }
+  const open = (viewOnly = false): void => {
+    render(<Providers value={auth()}><EmployeeSessionProvider viewOnly={viewOnly}><SessionState /></EmployeeSessionProvider></Providers>);
+  };
+
+  it('is connected when the app opens, so signing in finishes a sign-up that stopped early', async () => {
+    const { calls } = api(() => Response.json({ user: { id: 1 } }));
+    open();
+    expect(await screen.findByText('ready')).toBeTruthy();
+    expect(screen.getByTestId('employer').textContent).toBe('4');
+    expect(calls).toEqual(['links', 'me', 'links']);
+  });
+
+  it('still says the app is not available when no invite is waiting, asking once', async () => {
+    const { calls } = api(() => new Response(null, { status: 401 }));
+    open();
+    expect(await screen.findByText('problem:unavailable')).toBeTruthy();
+    expect(calls).toEqual(['links', 'me']);
+  });
+
+  it('asks for the second step first when that is what connecting waits for', async () => {
+    api(() => Response.json({ mfa_required: true, mfa_verified: false, code: 'mfa_required' }, { headers: { 'x-pending': '1' } }));
+    open();
+    expect(await screen.findByText('problem:mfa_required')).toBeTruthy();
+  });
+
+  it('never connects anyone from a view-only support view', async () => {
+    const { calls } = api(() => Response.json({ user: { id: 1 } }));
+    open(true);
+    expect(await screen.findByText('problem:unavailable')).toBeTruthy();
+    expect(calls).toEqual(['links']);
+  });
+});
+
 describe('session loading deadline', () => {
   it('shows the error screen when links never answer', async () => {
     vi.useFakeTimers();
