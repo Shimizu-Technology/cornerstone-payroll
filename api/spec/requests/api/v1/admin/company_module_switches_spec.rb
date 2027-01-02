@@ -58,6 +58,17 @@ RSpec.describe "Staff module switches", type: :request do
     expect(response.headers.fetch("Cache-Control")).to include("no-store")
   end
 
+  it "says which modules aren't available yet because only demo companies can use them" do
+    sign_in(actor)
+    waiting = -> { response.parsed_body.fetch("modules").select { |item| item.fetch("not_available_yet") }.pluck("key") }
+    get path, headers: headers
+    expect(waiting.call).to match_array(ModuleSwitch::DEMO_ONLY_KEYS)
+
+    company.update!(demo: true, test_workspace: true, test_workspace_purpose: "demo")
+    get path, headers: headers
+    expect(waiting.call).to be_empty
+  end
+
   it "toggles immediately alongside scheduled pay settings and rejects a stale second edit" do
     profile = ClientOperatingProfile.create!(company: company, effective_on: PayrollBusinessClock.today + 30,
       version: 1, offering: "payroll_service", hours_source: "manual", reason: "Scheduled pay setup")

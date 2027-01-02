@@ -19,6 +19,8 @@ module Books
     PAYEE = /\A(?:payroll_field:snapshot|payroll_field|deduction_type):\d+:[a-z_]+:(?<category>garnishment|child_support):(?<payee>[[:alnum:] ]+)(?::|\z)/
     LOAN = /\Aloan:(?<id>\d+)\z/
     UNTAXED = /\Auntaxed_earning:(?<id>\d+)\z/
+    # Payroll's own name for the deduction type it makes from a payroll field.
+    MADE_FROM_FIELD = /\APayroll Field(?:: (?<label>.+) \([^()]+\)| [^:]+: (?<other>.+))\z/
     # What payroll records when nobody entered a payee.
     NO_PAYEE = PayrollLiabilityPostingService::FIELD_CATEGORY_MAP.values.map(&:last).freeze
 
@@ -93,6 +95,7 @@ module Books
 
     def deduction_types
       @deduction_types ||= names(DeductionType.where(company_id: @company.id), ids(DEFINED, source: "deduction_type"))
+        .transform_values { |name| (made = name.match(MADE_FROM_FIELD)) ? made.captures.compact.first : name }
     end
 
     def untaxed

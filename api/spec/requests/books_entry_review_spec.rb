@@ -25,7 +25,9 @@ RSpec.describe "Books entry review", type: :request do
   end
 
   def questions(period)
-    detail(period)["account_setup"].first["items"]
+    body = detail(period)
+    expect(body["refused_reason"]).to be_nil
+    body["account_setup"].first["items"]
   end
 
   # Answers every open question with an account of a type it takes.
@@ -176,7 +178,7 @@ RSpec.describe "Books entry review", type: :request do
       original = two_person_run
       correction = takes_pay_back(paycheck_of(original, milo))
       bonus = books_run(21, run_purpose: "bonus")
-      tips = books_run(28, run_purpose: "off_cycle_tips")
+      tips = books_run(28, run_purpose: "off_cycle_tips", includes_base_salary: false)
       again = books_run(35, correction_status: "correction", source_pay_period: original)
       expect(fetch("entries")["paydays"].to_h { |row| row.values_at("id", "run_type") })
         .to eq(original.id => nil, correction.id => "correction", bonus.id => "bonus", tips.id => nil, again.id => "correction")
@@ -194,8 +196,8 @@ RSpec.describe "Books entry review", type: :request do
     end
 
     def withhold(item, definition, amount)
-      use_field(item, definition, amount)
-      books_deduction(item, definition.category, amount, label: definition.name)
+      deduction = books_deduction(item, definition.category, amount, label: definition.name)
+      use_field(item, definition, amount).tap { |entry| PayrollComponentMirrors.record!(entry, deduction) }.save!
     end
 
     def varied_run
@@ -262,6 +264,13 @@ RSpec.describe "Books entry review", type: :request do
       expect(fetch("choices")["choices"].sole["label"]).to eq("Other deduction")
     end
 
+    it "leave out payroll's own wording on a deduction type it made from a field" do
+      names = [ "Payroll Field: Union dues (Other)", "Payroll Field Other: Union dues", "Uniform (Shirts)" ]
+      keys = names.map { |name| "deduction_type:#{DeductionType.create!(company: company, name: name, category: "post_tax", sub_category: "other").id}:post_tax:other" }
+      labels = Books::ChoiceLabels.new(company, keys)
+      expect(keys.map { |key| labels.label(key) }).to eq([ "Union dues", "Union dues", "Uniform (Shirts)" ])
+    end
+
     it "never take a name from another client's records" do
       other = create(:company, organization: company.organization)
       loan = EmployeeLoan.create!(company: other, employee: create(:employee, company: other), name: "Another client's loan",
@@ -298,7 +307,7 @@ RSpec.describe "Books entry review", type: :request do
       expect(listed).to eq([ reversal.source_id, reversal.date ])
 
       sign_books_entry!(older, entry: reversal)
-      void_books_run!(older)
+      void_books_run!(older, acknowledge_later_runs: true)
       expect(waiting).to eq([ [ newer.id, "payday" ], [ older.id, "payroll_void" ] ])
       void = books_entries(older).last
       expect(listed).to eq([ void.source_id, void.date ])
@@ -361,7 +370,8 @@ RSpec.describe "Books entry review", type: :request do
     end
 
     it "is everyone while the switch is off" do
-      CompanyModuleSwitch.where(company: company).delete_all
+      admin = create(:user, company: company, role: "admin")
+      ModuleSwitch.turn_off!(company, ModuleSwitch::ACCOUNTING_ENTRIES_KEY, actor: admin, expected_id: CompanyModuleSwitch.sole.id, reason: "Practice")
       paths.each do |path|
         expect(fetch(path)).to eq("code" => "module_off", "error" => "Payroll accounting entries are off for this client."), path
       end

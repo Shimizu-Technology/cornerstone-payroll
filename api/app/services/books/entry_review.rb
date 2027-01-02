@@ -14,7 +14,7 @@ module Books
         entry.status
       end
       {
-        kind: entry.kind, source_id: entry.source_id, date: entry.date, status: status, reason: reason, person: voided_person(entry, names),
+        kind: entry.kind, source_id: entry.source_id, date: entry.date, status: status, reason: reason, person: voided_person(entry.kind, entry_lines(entry), names),
         debit_cents: entry.debit_cents, signed_by: entry.signed&.signed_by_name, signed_at: entry.signed&.created_at&.iso8601
       }
     end
@@ -34,8 +34,8 @@ module Books
       entry.lines || entry.signed&.lines
     end
 
-    def voided_person(entry, names)
-      names[employee_ids(entry_lines(entry)).first] if entry.kind == "paycheck_reversal"
+    def voided_person(kind, lines, names)
+      names[employee_ids(lines).first] if kind == "paycheck_reversal"
     end
 
     def setup(company, entries, names)
@@ -97,7 +97,7 @@ module Books
       return unless copy
 
       lines = display_lines(copy[:lines])
-      copy.merge(lines: lines, accounts: by_account(lines, names))
+      copy.merge(lines: lines, accounts: by_account(lines, names), person: voided_person(copy[:kind], lines, names))
     end
 
     # One row for each account, both sides shown and never netted, with the lines
