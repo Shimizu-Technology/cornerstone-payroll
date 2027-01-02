@@ -103,7 +103,7 @@ async function mockApi(page: Page, options: Partial<Mock> = {}): Promise<Mock> {
       && (params.get('balance') !== 'unpaid' || item.owes > 0) && (params.get('assigned_to_id') !== 'none' || item.person === null)
       && (params.get('assigned_to_id') !== String(state.me) || item.person === state.me));
     const counts = (onlyOpen: boolean) => ({
-      open: found.filter(open).length, late: found.filter(late).length, due_three_weeks: 2, mine: found.filter(mine).length, to_review: found.filter(toReview).length,
+      open: found.filter(open).length, late: found.filter(late).length, due_thirty_days: 2, mine: found.filter(mine).length, to_review: found.filter(toReview).length,
       nobody: found.filter((item) => open(item) && item.person === null).length, unpaid: found.filter((item) => item.owes > 0 && (!onlyOpen || open(item))).length,
       finished: found.filter((item) => !open(item)).length,
       by_stage: [null, ...state.stages.map((entry) => entry.id)].map((id) => ({ stage_id: id, count: worked.filter((item) => item.stage === id).length })).filter((entry) => entry.count > 0),

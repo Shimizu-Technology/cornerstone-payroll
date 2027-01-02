@@ -56,6 +56,7 @@ export class ReturnDesk {
   payments: Json[] = [];
   events: Json[] = [];
   emails: Json[] = [];
+  clientEmail: string | null = 'tomas.watanabe@example.test';
   others: Json[] = [];
   /** Paths the server can't answer right now. */
   broken = new Set<string>();
@@ -199,11 +200,11 @@ export class ReturnDesk {
       signature_requested_at: null, signed_at: this.signedAt, drt_confirmation: this.drt, irs_confirmation: this.irs, tax_outcome_status: 'unknown', tax_outcome_amount_cents: 0, tax_outcome_notes: null,
       payment_status: this.paymentStatus(), final_fee_cents: this.fee, balance_due_cents: this.owes, base_fee_cents: this.fee, gross_fee_cents: this.fee, fee_line_items: [], fee_line_items_total_cents: 0,
       discount_amount_cents: 0, discount_reason: null, amount_paid_cents: this.paid, credit_cents: 0, paid_at: null, payment_notes: null, linked_invoice_id: this.invoice ? 401 : null, bill_shared: false,
-      bill_delivery: { portal_shown: false, test_capture: false, billed_directly: this.lastBill !== null, blocked_by_invoice: false, invoice_message: null, last: this.lastBill },
+      bill_delivery: { portal_shown: false, next_method: this.clientEmail ? 'pdf' : 'print', test_capture: false, billed_directly: this.lastBill !== null, blocked_by_invoice: false, invoice_message: null, last: this.lastBill },
       bill: { source: 'return', ...this.money() }, portal_visible: this.shown, documents_enabled: true, notice_category: this.letter ? 'income_tax' : null, received_at: MADE, completed_at: null,
       created_at: MADE, updated_at: this.updatedAt, notes: this.notes, notice_number: this.letter ? 'SAMPLE-1' : null, notice_received_on: null, payroll_notice_reference: null, related_tax_return_id: null,
       income_sources: this.letter ? [] : [{ id: 1, source_type: 'w2', payer_name: 'Example Hotel', notes: null }], events: this.events, document_count: this.files.length,
-      client: { short_name: this.first, phone: '671-555-3264', email: 'tomas.watanabe@example.test', mailing_address: '63 Example Way, Dededo, GU' },
+      client: { short_name: this.first, phone: '671-555-3264', email: this.clientEmail, mailing_address: '63 Example Way, Dededo, GU' },
       review: {
         expected_updated_at: this.updatedAt, approved_by: this.approvedBy, approved_at: this.approvedBy ? MADE : null, before_rule: false, in_review: this.stageId === this.approveAt,
         can_approve: this.canApprove, can_send_back: this.canApprove, requires_reason: false, signature_needed_to_move: false,
@@ -434,4 +435,11 @@ export class ReturnDesk {
     }
     return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
   }
+}
+
+/** On a phone the cards somebody seldom needs wait folded under their name. Opens one, if it is folded. */
+export async function unfold(page: Page, card: string): Promise<void> {
+  await page.getByRole('heading', { level: 2, name: card, exact: true }).waitFor();
+  const show = page.getByRole('button', { name: `Show ${card}`, exact: true });
+  if (await show.count()) await show.click();
 }

@@ -15,7 +15,7 @@ export function steps(at: TaxPortalStep['key'] | 'signed'): TaxPortalStep[] {
 
 export function clientReturn(overrides: Partial<TaxPortalReturn> = {}): TaxPortalReturn {
   return {
-    id: 71, title: '2026 tax return', letter: false, headline: 'We need papers from you', line: 'Send them here, or bring them to our office.',
+    id: 71, title: '2026 tax return', letter: false, headline: 'We need papers from you', line: 'Send what you have here, or bring it to our office. When we need a certain paper, its name shows here.',
     office_words: null, action_needed: true, finished: false, steps: steps('papers'), documents_enabled: true, papers_needed: 'any',
     document_requests: [], bill: null, fee_for: overrides.bill ? 'preparing your return' : null, letter_about: null, other_returns_count: 0, ...overrides,
   };

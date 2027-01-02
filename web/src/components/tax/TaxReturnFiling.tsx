@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import {
-  centsToDollarsInput, FILED_STATUSES, formatCents, guamDayOf, guamDayStart, guamToday, isWaitingForApproval, OUTCOME_LABELS,
+  centsToDollarsInput, FILED_STATUSES, formatCents, guamDayOf, guamDayStart, guamToday, isFiledNow, isWaitingForApproval, OUTCOME_LABELS,
   parseDollarsToCents, RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, signatureComplete, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
@@ -81,7 +81,7 @@ interface RecordDraft { signature: TaxSignatureStatus; filing: TaxReturnFilingSt
 
 /** A filing not recorded yet, or the one after a rejection, which happened on its own day. */
 const recordDraft = (taxReturn: TaxReturnDetail): RecordDraft => {
-  const filed = WHERE_FILED.includes(taxReturn.filing_status ?? 'not_filed');
+  const filed = isFiledNow(taxReturn);
   return {
     signature: taxReturn.signature_status ?? 'not_needed',
     filing: filed ? taxReturn.filing_status! : suggestedFiling(taxReturn) ?? '',
@@ -219,7 +219,7 @@ export function FilingDialog({ taxReturn, recording = false, onSaved, onLatest, 
       open
       busy={busy}
       onOpenChange={(open) => { if (!open) onClose(); }}
-      title={letter ? 'Record the answer' : 'Signature and filing'}
+      title={letter ? 'Mark as answered' : 'Signature and filing'}
       description={letter ? 'How the letter was answered, and when. This sends nothing to anyone.'
         : 'File from your tax software first. This only records it here. A return can be recorded as filed once the taxpayer’s signature is marked Signed or Waived.'}
       footer={<>
@@ -379,7 +379,7 @@ export function TaxReturnFiling({ taxReturn, onSaved, onEditFiling, onSendBack }
         {!letter && <FactRow label="Signed form">{signature === 'signed' && taxReturn.signed_at ? `Signed ${formatGuamDate(taxReturn.signed_at)}` : SIGNATURE_WORDS[signature]}</FactRow>}
         <FactRow label={letter ? 'Sent' : 'Filed'}>
           {isFiled(filing) || filing === 'ready_to_file' ? RETURN_FILING_STATUS_LABELS[filing] : 'Not yet'}
-          {taxReturn.filed_at ? `, ${formatGuamDate(taxReturn.filed_at)}` : ''}
+          {isFiledNow(taxReturn) && taxReturn.filed_at ? `, ${formatGuamDate(taxReturn.filed_at)}` : ''}
         </FactRow>
         {taxReturn.drt_confirmation && <FactRow label="DRT number">{taxReturn.drt_confirmation}</FactRow>}
         {taxReturn.irs_confirmation && <FactRow label="IRS number">{taxReturn.irs_confirmation}</FactRow>}
@@ -390,7 +390,7 @@ export function TaxReturnFiling({ taxReturn, onSaved, onEditFiling, onSendBack }
       </dl>
       <div className="mt-1 flex flex-wrap gap-2">
         <Button type="button" variant="ghost" size="sm" className="-ml-3" onClick={() => setEditingOutcome(true)}>
-          {outcome === 'unknown' ? 'Add the refund or amount due' : 'Change the refund or amount due'}
+          {letter ? (outcome === 'unknown' ? 'Add how it came out' : 'Change how it came out') : outcome === 'unknown' ? 'Add the refund or amount due' : 'Change the refund or amount due'}
         </Button>
         {canSendBack && (
           <Button type="button" variant="ghost" size="sm" onClick={onSendBack}><CornerUpLeft aria-hidden="true" className="mr-1.5 h-4 w-4" />Send back</Button>

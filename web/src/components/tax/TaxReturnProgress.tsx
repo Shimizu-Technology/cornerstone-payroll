@@ -1,9 +1,26 @@
 import { useEffect, useRef, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { stageColor } from '@/lib/tax-practice';
+import { isFiledNow, stageColor } from '@/lib/tax-practice';
 import { cn } from '@/lib/utils';
 import type { TaxReturnDetail, TaxWorkflowStage } from '@/services/tax-practice';
+
+const LETTER_STEPS = ['To answer', 'Answer sent', 'Closed'];
+
+function LetterProgress({ at }: { at: number }): ReactElement {
+  return (
+    <section aria-label="Progress">
+      <ol className="flex max-w-xl gap-1">
+        {LETTER_STEPS.map((step, index) => (
+          <li key={step} aria-current={index === at ? 'step' : undefined} className="min-w-0 flex-1">
+            <span aria-hidden="true" className={cn('block h-1 rounded-full', index > at ? 'bg-neutral-200' : index < at ? 'bg-primary-300' : 'bg-primary-700')} />
+            <span className={cn('mt-1.5 block truncate text-xs', index === at ? 'font-bold text-neutral-950' : 'font-medium text-neutral-600')}>{step}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
 
 /** Where the return is among the firm's own stages, in the firm's order. */
 export function TaxReturnProgress({ taxReturn, stages, failed, onRetry }: {
@@ -13,6 +30,7 @@ export function TaxReturnProgress({ taxReturn, stages, failed, onRetry }: {
   const active = stages.filter((stage) => stage.is_active).sort((a, b) => a.position - b.position || a.id - b.id);
   const at = active.findIndex((stage) => stage.id === taxReturn.stage?.id);
   const name = taxReturn.stage?.name;
+  const isLetter = taxReturn.return_type === 'notice';
 
   // With many stages the line scrolls sideways, so this return's own is brought into view (never the page itself).
   useEffect(() => {
@@ -30,6 +48,8 @@ export function TaxReturnProgress({ taxReturn, stages, failed, onRetry }: {
       </Alert>
     );
   }
+  // A letter is answered and closed. The steps of preparing and filing a return say nothing about it.
+  if (isLetter) return <LetterProgress at={taxReturn.stage?.is_terminal ? 2 : isFiledNow(taxReturn) ? 1 : 0} />;
   return (
     <section aria-label="Progress" className="@container min-h-9">
       {active.length > 0 && <>

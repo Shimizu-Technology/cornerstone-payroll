@@ -62,7 +62,7 @@ const FOUR = [
 ];
 function homeOf(overrides: Partial<TaxHomeData> = {}): TaxHomeData {
   return {
-    today: '2027-01-02', counts: { total: 40, open: 30, late: 3, mine: 9, waiting_for_my_review: 0, due_soon: 2, nobody: 6, unpaid: 5 },
+    today: '2027-01-02', counts: { total: 40, open: 30, late: 3, mine: 9, waiting_for_my_review: 0, due_soon: 2, due_thirty_days: 4, nobody: 6, unpaid: 5 },
     stages: [
       { stage_id: 5, name: 'Waiting on a pen', kind: 'sign', count: 4 }, { stage_id: 6, name: 'Send it in', kind: 'file', count: 2 },
       { stage_id: 7, name: 'Front desk', kind: 'pickup', count: 1 }, { stage_id: 8, name: 'By mail', kind: 'pickup', count: 0 },
@@ -247,7 +247,8 @@ describe('the line of counts', () => {
       ['Ready to sign 4', '/tax/returns?stage=5'], ['To file 2', '/tax/returns?stage=6'], ['Front desk 1', '/tax/returns?stage=7'], ['By mail 0', '/tax/returns?stage=8'],
     ]);
     expect(screen.getByRole('link', { name: '2 due in 7 days' }).getAttribute('href')).toBe('/tax/returns?due=week');
-    expect(screen.getByRole('link', { name: '6 nobody has yet' }).getAttribute('href')).toBe('/tax/returns?assigned=none');
+    expect(screen.getByRole('link', { name: '4 due in 30 days' }).getAttribute('href')).toBe('/tax/returns?due=month');
+    expect(screen.getByRole('link', { name: '6 with no one assigned' }).getAttribute('href')).toBe('/tax/returns?assigned=none');
     expect(screen.getByRole('link', { name: '5 with an unpaid balance' }).getAttribute('href')).toBe('/tax/returns?balance=unpaid&state=all');
   });
 
@@ -555,7 +556,8 @@ describe('a letter came in', () => {
     await userEvent.type(within(dialog).getByLabelText('First name'), 'Rosa');
     await userEvent.type(within(dialog).getByLabelText('Last name'), 'Quan');
     await userEvent.type(within(dialog).getByLabelText('What the letter is about'), 'Missing W-2');
-    await userEvent.click(within(dialog).getByLabelText('The letter has no date'));
+    await userEvent.selectOptions(within(dialog).getByLabelText('Who sent it'), 'irs');
+    await userEvent.click(within(dialog).getByLabelText(/^No date on the letter/));
     if (file) await userEvent.upload(within(dialog).getByLabelText('Scan or photo (optional)'), file);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Log the letter' }));
     return dialog;
@@ -601,7 +603,8 @@ describe('a letter came in', () => {
     await userEvent.type(within(dialog).getByLabelText('First name'), 'Rosa');
     await userEvent.type(within(dialog).getByLabelText('Last name'), 'Quan');
     await userEvent.type(within(dialog).getByLabelText('What the letter is about'), 'Missing W-2');
-    await userEvent.click(within(dialog).getByLabelText('The letter has no date'));
+    await userEvent.selectOptions(within(dialog).getByLabelText('Who sent it'), 'irs');
+    await userEvent.click(within(dialog).getByLabelText(/^No date on the letter/));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Log the letter' }));
     await waitFor(() => expect(reads).toHaveLength(2));
     return reads;

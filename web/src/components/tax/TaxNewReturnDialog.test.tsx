@@ -55,7 +55,7 @@ afterEach(cleanup);
 describe('TaxNewReturnDialog', () => {
   it('adds someone new, their return, fee and papers with one button that says so', async () => {
     const { dialog } = open();
-    expect(dialog.getByText('Social Security numbers stay in your tax software, not here.')).toBeTruthy();
+    expect(dialog.getByText(/Don’t type Social Security numbers here/)).toBeTruthy();
     await typePerson();
     await userEvent.type(screen.getByLabelText('Our fee (optional)'), '175');
     await userEvent.click(dialog.getByRole('button', { name: 'W-2' }));
@@ -215,7 +215,7 @@ describe('TaxNewReturnDialog', () => {
     await userEvent.click(dialog.getByRole('radio', { name: 'A client we have' }));
     await userEvent.type(screen.getByLabelText('Client'), '555-0199');
     await waitFor(() => expect(mocks.api.listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: '555-0199' }), expect.anything()));
-    await userEvent.click(await dialog.findByRole('button', { name: /Demo Bakery · 671-555-0199/ }));
+    await userEvent.click(await screen.findByRole('option', { name: /Demo Bakery · 671-555-0199/ }));
     await userEvent.click(dialog.getByRole('button', { name: 'Start the return' }));
     await waitFor(() => expect(sent().tax_client_id).toBe(6));
   });

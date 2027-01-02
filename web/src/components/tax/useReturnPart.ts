@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useLocation, useNavigationType } from 'react-router';
 import { hasSavedPlace } from '@/components/layout/useRouteScroll';
 import { appScroller, onAppScroll } from '@/lib/app-scroll';
@@ -6,6 +6,9 @@ import { appScroller, onAppScroll } from '@/lib/app-scroll';
 /** The parts an address can open: /tax/returns/:id/<part>. */
 export const RETURN_PARTS = ['income', 'fees', 'documents', 'consents', 'history'] as const;
 export type ReturnPart = typeof RETURN_PARTS[number];
+
+/** The cards that start folded (on a phone), and the one the address asked for, which doesn't. */
+export const FoldedCards = createContext<{ parts: readonly string[]; asked?: string } | null>(null);
 
 export const returnPartHeadingId = (part: string) => `tax-return-${part}`;
 

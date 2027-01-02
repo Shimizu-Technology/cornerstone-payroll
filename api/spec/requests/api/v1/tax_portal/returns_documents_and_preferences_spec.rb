@@ -466,6 +466,93 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
     expect(quarantined_files).to be_empty
   end
 
+  describe "whether the firm's emails are on hold" do
+    around do |example|
+      previous = ENV[TaxPortal::EmailHold::ENV_KEY]
+      example.run
+    ensure
+      ENV[TaxPortal::EmailHold::ENV_KEY] = previous
+    end
+
+    before do
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
+      allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
+    end
+
+    def release(*organizations)
+      ENV[TaxPortal::EmailHold::ENV_KEY] = organizations.map(&:id).join(",").presence
+    end
+
+    def read_preferences(user)
+      get "/api/v1/tax_portal/preferences", headers: headers_for(user)
+    end
+
+    def preferences = response.parsed_body.fetch("preferences")
+
+    it "follows the setting that holds them, for this firm only" do
+      other_firm = create(:organization, name: "Reef Tax Services", portal_host_label: "reef-tax")
+
+      release
+      read_preferences(taxpayer)
+      expect(preferences).to include("emails_on_hold" => true)
+
+      release(other_firm)
+      read_preferences(taxpayer)
+      expect(preferences).to include("emails_on_hold" => true)
+
+      release(org)
+      read_preferences(taxpayer)
+      expect(preferences).to include("emails_on_hold" => false)
+
+      patch "/api/v1/tax_portal/preferences", headers: headers_for(taxpayer), params: { notification_preference: "none" }, as: :json
+      expect(preferences).to include("notification_preference" => "none", "emails_on_hold" => false)
+    end
+
+    it "is on hold for a released firm too while the site's email switch is off or no mail is set up" do
+      release(org)
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(false)
+      read_preferences(taxpayer)
+      expect(preferences).to include("emails_on_hold" => true)
+
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
+      allow(PortalNotifications::Transport).to receive(:configured?).and_return(false)
+      read_preferences(taxpayer)
+      expect(preferences).to include("emails_on_hold" => true)
+      expect(response.body).not_to include("email_not_set_up")
+    end
+
+    it "tells someone who sees one of two returns only about emails" do
+      view_only = active_link!(representative, relationship: "authorized_representative", authorization_basis: "form_8821")
+
+      read_preferences(representative)
+      expect(response).to have_http_status(:ok), response.body
+      expect(preferences.keys).to contain_exactly("link_id", "notification_preference", "options", "editable", "emails_on_hold")
+      expect(preferences).to include("link_id" => view_only.id, "emails_on_hold" => true)
+      expect(response.body).not_to include("Internal staff note", "env_unset", "TAX_PORTAL")
+    end
+
+    it "says nothing to a spouse whose sharing ended, another firm's client, staff, or somebody signed out" do
+      spouse = active_link!(representative, relationship: "spouse", authorization_basis: "joint_return_spouse")
+      read_preferences(representative)
+      expect(response).to have_http_status(:ok), response.body
+      staff { spouse.update!(status: "revoked", revoked_at: Time.current, revoked_by: admin) }
+
+      other_firm = create(:organization, name: "Reef Tax Services", portal_host_label: "reef-tax")
+      outsider = create(:user, organization: other_firm, company: nil, role: :tax_client, name: "Synthetic Outsider",
+        email: "synthetic.outsider.p303@example.test", clerk_id: "user_p303_outsider")
+
+      { "ended spouse" => representative, "another firm's client" => outsider, "staff without a link" => admin }.each do |who, user|
+        read_preferences(user)
+        expect(response.status).to be_in([ 401, 403, 404 ]), who
+        expect(response.body).not_to include("emails_on_hold"), who
+      end
+
+      get "/api/v1/tax_portal/preferences", headers: { "Origin" => portal_origin }
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.body).not_to include("emails_on_hold")
+    end
+  end
+
   it "removes the quarantined file when the row or its audit entry can't be saved" do
     written = []
     allow_any_instance_of(TaxDocumentStorage).to receive(:put_quarantine).and_wrap_original do |original, key, *args, **options|
@@ -541,7 +628,7 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
       get "/api/v1/tax_portal/preferences", headers: headers_for(taxpayer)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("preferences")).to eq("link_id" => self_link.id, "notification_preference" => "email",
-        "options" => %w[email action_needed none], "editable" => true)
+        "options" => %w[email action_needed none], "editable" => true, "emails_on_hold" => true)
 
       patch "/api/v1/tax_portal/preferences", headers: headers_for(taxpayer), params: { notification_preference: "action_needed" },
         as: :json

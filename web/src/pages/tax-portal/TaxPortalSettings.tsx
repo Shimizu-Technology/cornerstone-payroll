@@ -71,6 +71,7 @@ export function TaxPortalSettings(): ReactElement {
       ) : (
         <section aria-labelledby="portal-email-title" className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
           <h2 id="portal-email-title" className="text-lg font-bold text-neutral-950">Email updates</h2>
+          {preferences.emails_on_hold && <Alert tone="warning">Emails aren’t on yet. Please check here or call us.{preferences.editable && ' Your choice below is kept for when they start.'}</Alert>}
           {!preferences.editable || isViewOnlyLink(link) ? (
             <>
               <ViewOnlyNotice />

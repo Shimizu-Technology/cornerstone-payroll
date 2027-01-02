@@ -403,6 +403,14 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
       }
     end
 
+    it "finds what is due in the next 30 days, the last day counted and the day after left out" do
+      last = return!("documents_pending", due_on: today + 30, client: rows[:soon].tax_client)
+      return!("documents_pending", due_on: today + 31, client: rows[:soon].tax_client)
+      # One already filed isn't due any more, and a late one is under Late.
+      expect(ids(due: "month")).to eq([ rows[:review], rows[:soon], rows[:later], last ].map(&:id))
+      expect(list(due: "month", counts: true).dig("meta", "counts")).to include("due_thirty_days" => 4, "due_three_weeks" => 2)
+    end
+
     it "finds what is due in three weeks and what nobody has" do
       expect(ids(due: "three_weeks")).to eq([ rows[:review].id, rows[:soon].id ])
       expect(ids(assigned_to_id: "none", state: "open")).to eq([ rows[:soon].id, rows[:no_stage].id ])
@@ -418,6 +426,7 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
     # Each chip => the filters the page sends when it is picked.
     def chips(user)
       { "open" => { state: "open" }, "late" => { state: "open", due: "late" }, "due_three_weeks" => { state: "open", due: "three_weeks" },
+        "due_thirty_days" => { state: "open", due: "month" },
         "mine" => { state: "open", assigned_to_id: user.id }, "to_review" => { state: "open", review: "me" },
         "nobody" => { state: "open", assigned_to_id: "none" }, "unpaid" => { state: "all", balance: "unpaid" },
         "finished" => { state: "finished" } }
@@ -527,9 +536,10 @@ RSpec.describe "Tax return next steps, late returns and list chips", type: :requ
 
     def refused(user)
       headers = user ? tax_sign_in(user) : {}
-      [ "#{returns_path}?counts=true&due=three_weeks", "#{returns_path}/#{tax_return.id}", "#{returns_path}/summary" ].map do |path|
+      [ "#{returns_path}?counts=true&due=month", "#{returns_path}?counts=true&due=three_weeks",
+        "#{returns_path}/#{tax_return.id}", "#{returns_path}/summary" ].map do |path|
         get path, headers: headers
-        expect(response.body).not_to include("next_step", "counts", "Toves", "671-555-0100")
+        expect(response.body).not_to include("next_step", "next_method", "counts", "Toves", "671-555-0100")
         [ response.status, response.parsed_body["code"] ]
       end
     end

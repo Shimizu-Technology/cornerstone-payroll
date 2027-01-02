@@ -22,6 +22,39 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe('Letters', () => {
+  const show = (path = '/tax/letters') => render(<MemoryRouter initialEntries={[path]}><TaxPracticeContextProvider value={context}><TaxLetters /></TaxPracticeContextProvider></MemoryRouter>);
+  const answer = (over: object, meta: object = {}) => mocks.listLetters.mockResolvedValue({
+    letters: [], counts: { to_answer: 2, mine: 0, answered: 0 }, meta: { today: '2027-01-02', after: null, can_open_payroll: false, can_log_payroll: false, ...meta }, ...over,
+  });
+
+  it('asks someone to find the date a letter came without', async () => {
+    answer({ letters: [{ kind: 'tax', id: 78, client_name: 'Rosa Demo', agency: 'irs', number: 'SAMPLE-20', subject: null, due_on: null, assignee_name: null, assigned_to_id: null, answered: false }] });
+    show();
+    expect(await screen.findByText('Find the answer-by date')).toBeTruthy();
+    expect(screen.getByText('No date yet')).toBeTruthy();
+  });
+
+  it('says why Answered is empty and leads back to the ones to answer', async () => {
+    answer({});
+    show('/tax/letters?tab=answered');
+    expect(await screen.findByText(/No answered letters yet/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Show letters to answer (2)' }));
+    await waitFor(() => expect(screen.queryByText(/No answered letters yet/)).toBeNull());
+  });
+
+  it('says where payroll’s letters are, only to someone who can open them', async () => {
+    answer({}, { can_open_payroll: true });
+    show();
+    expect((await screen.findByRole('link', { name: 'Tax agency letters' })).getAttribute('href')).toBe('/app/agency-notices');
+    cleanup();
+    answer({});
+    show();
+    await screen.findByText(/Letters from tax agencies appear here/);
+    expect(screen.queryByRole('link', { name: 'Tax agency letters' })).toBeNull();
+  });
+});
+
 describe('Letters search', () => {
   it('searches by name or letter number, and never for a tax number', async () => {
     render(<MemoryRouter><TaxPracticeContextProvider value={context}><TaxLetters /></TaxPracticeContextProvider></MemoryRouter>);

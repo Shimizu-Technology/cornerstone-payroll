@@ -37,7 +37,7 @@ export function TaxPreparerPacketButton({ returnId, documentCount }: { returnId:
     } catch (caught: unknown) {
       setError(caught instanceof ApiError && REFUSAL_STATUSES.has(caught.status) && caught.message
         ? caught.message
-        : 'The packet couldn’t be made. Try again, or download the documents one at a time.');
+        : 'The papers couldn’t be put together. Try again, or download them one at a time.');
     } finally {
       setBusy(false);
     }
@@ -52,14 +52,14 @@ export function TaxPreparerPacketButton({ returnId, documentCount }: { returnId:
           className="w-full sm:w-auto"
           disabled={empty}
           loading={busy}
-          loadingLabel="Making packet…"
+          loadingLabel="Putting them together…"
           aria-describedby={message ? reasonId : undefined}
           title={empty ? NO_DOCUMENTS_REASON : 'One PDF of this return’s documents for your tax software'}
           onClick={() => { void download(); }}
         >
-          <FileStack aria-hidden="true" className="mr-2 h-4 w-4" />Download preparer packet
+          <FileStack aria-hidden="true" className="mr-2 h-4 w-4" />Download all papers
         </Button>
-        <HelpTip label="the preparer packet" buttonClassName="h-11 w-11 shrink-0 sm:h-6 sm:w-6">{PREPARER_PACKET_TIP}</HelpTip>
+        <HelpTip label="downloading all papers" buttonClassName="h-11 w-11 shrink-0 sm:h-6 sm:w-6">{PREPARER_PACKET_TIP}</HelpTip>
       </div>
       {message && (
         <p id={reasonId} role={empty ? undefined : 'alert'} className={`max-w-xs text-xs ${empty ? 'text-neutral-600' : 'text-danger-700'} sm:text-right`}>

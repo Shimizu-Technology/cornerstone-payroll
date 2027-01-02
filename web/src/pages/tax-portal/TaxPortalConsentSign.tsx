@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -9,7 +9,7 @@ import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { ConsentText } from '@/components/tax-portal/ConsentText';
 import { useActingLink, useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
 import { ViewOnlyNotice } from '@/components/tax-portal/ViewOnlyNotice';
-import { CONSENT_PURPOSE_LABELS, PORTAL_CONSENTS_PATH, portalPath } from '@/lib/tax-portal';
+import { CONSENT_PURPOSE_LABELS, PORTAL_CONSENTS_PATH, PORTAL_SHARE_PURPOSE, portalPath } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
 import {
   isViewOnlyLink, TAX_PORTAL_SHARE_RELATIONSHIPS, taxPortalApi, type TaxPortalConsentForm, type TaxPortalConsentSignInput, type TaxPortalShareRelationship,
@@ -30,10 +30,18 @@ function signProblem(error: unknown): string {
   }
 }
 
+const CARD = 'space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 text-base sm:p-6';
+const STEP_TITLE = 'text-lg font-bold text-neutral-950';
+
 /**
  * One consent form, read and signed on its own page (Rev. Proc. 2013-14): the
  * firm's full text at 12-point type or larger, the taxpayer's typed name and
  * an unticked box they tick themselves, and a plain way to decline.
+ *
+ * Section 5.03 of that Rev. Proc. lets a consent take more than one screen, but
+ * everything the preparer puts on them may only be about this one consent, and
+ * the taxpayer signs on the screens that hold the whole text. So who it's for
+ * comes before the text, the signature right after it, and nothing else is here.
  */
 export function TaxPortalConsentSign(): ReactElement {
   const link = useActingLink();
@@ -52,9 +60,11 @@ export function TaxPortalConsentSign(): ReactElement {
   const [email, setEmail] = useState('');
   const [relationship, setRelationship] = useState<TaxPortalShareRelationship | ''>('');
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [attempted, setAttempted] = useState(0);
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
   const viewOnly = isViewOnlyLink(link);
+  const formRef = useRef<HTMLFormElement>(null);
   const back = portalPath(PORTAL_CONSENTS_PATH, link.id);
 
   useEffect(() => {
@@ -72,9 +82,14 @@ export function TaxPortalConsentSign(): ReactElement {
     return () => controller.abort();
   }, [link.id, formId, viewOnly, attempt]);
 
+  // The boxes at the top are far above the button, so a press that finds one empty goes to it.
+  useEffect(() => {
+    if (Object.values(errors).some(Boolean)) formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [attempted]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const backLink = (
     <Link to={back} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-neutral-700 hover:text-neutral-950">
-      <ArrowLeft aria-hidden="true" className="h-4 w-4" />Consents & sharing
+      <ArrowLeft aria-hidden="true" className="h-4 w-4" />Sharing
     </Link>
   );
 
@@ -108,7 +123,8 @@ export function TaxPortalConsentSign(): ReactElement {
   const yearScope = form.scope === 'year' || (form.scope === 'client_or_year' && scope === 'year');
 
   // Letting someone see the profile: the firm needs to know whom to invite.
-  const sharing = form.purpose_key === 'portal_third_party_access';
+  const sharing = form.purpose_key === PORTAL_SHARE_PURPOSE;
+  const hasDetails = form.scope === 'client_or_year' || yearScope || form.recipient_required || sharing;
   const firm = branding?.name ?? 'Your tax preparer';
 
   // A corrected answer stops showing its old problem.
@@ -125,6 +141,7 @@ export function TaxPortalConsentSign(): ReactElement {
     if (sharing && !relationship) nextErrors.relationship = 'Choose how they’re related to you.';
     if (yearScope && !/^\d{4}$/.test(year.trim())) nextErrors.year = 'Enter the four-digit tax year, for example 2026.';
     setErrors(nextErrors);
+    setAttempted((value) => value + 1);
     if (Object.keys(nextErrors).length > 0) return;
 
     const input: TaxPortalConsentSignInput = {
@@ -152,53 +169,80 @@ export function TaxPortalConsentSign(): ReactElement {
     }
   };
 
+  const readStep = hasDetails ? 2 : 1;
+  // The text above is the firm's own, with a sample in the places that change. This says what goes there.
+  const pickedYear = yearScope && /^\d{4}$/.test(year.trim()) ? `tax year ${year.trim()} only` : yearScope ? 'only the tax year from step 1' : '';
+  const pickedPerson = form.recipient_required ? recipient.trim() || 'the person from step 1' : '';
+  const filledIn = [pickedPerson, pickedYear].filter(Boolean).join(' and ');
   return (
-    <div className="space-y-6">
+    <form ref={formRef} noValidate onSubmit={(event) => { void submit(event); }} className="space-y-6">
       {backLink}
       <div>
-        <h1 className="font-display text-2xl font-extrabold text-neutral-950 sm:text-3xl">{copy?.title ?? form.title}</h1>
-        <p className="mt-1 text-base leading-7 text-neutral-700">
-          Read the whole consent below. You don’t have to sign it, and your return is prepared the same either way. If you sign, you can revoke it here at any time.
-        </p>
-      </div>
-
-      <ConsentText text={form.preview_text} label="Full text of the consent" />
-      <p className="text-sm text-neutral-600">Version {form.disclosure_version}. Where it shows sample signature details, your own name and today’s date are used when you sign.</p>
-
-      <form noValidate onSubmit={(event) => { void submit(event); }} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 text-base sm:p-6">
-        <h2 className="text-lg font-bold text-neutral-950">Your decision</h2>
-        {form.scope === 'client_or_year' && (
-          <fieldset className="space-y-2">
-            <legend className="text-sm font-semibold text-neutral-800">What does it cover?</legend>
-            {(['client', 'year'] as const).map((value) => (
-              <label key={value} className="flex min-h-11 items-center gap-3 text-base">
-                <input type="radio" name={`${fieldId}-scope`} value={value} checked={scope === value} onChange={() => setScope(value)} className="h-5 w-5" />
-                {value === 'client' ? 'All tax years' : 'One tax year'}
-              </label>
-            ))}
-          </fieldset>
-        )}
-        {yearScope && (
-          <Input label="Tax year" inputMode="numeric" maxLength={4} value={year} error={errors.year} onChange={(event) => { setYear(event.target.value); answered('year'); }} className="text-base" />
-        )}
-        {form.recipient_required && (
-          <Input label="Name of the person who gets access" value={recipient} maxLength={200} error={errors.recipient} onChange={(event) => { setRecipient(event.target.value); answered('recipient'); }} className="text-base" />
+        <h1 className="font-display text-2xl font-extrabold text-neutral-950 sm:text-3xl">{sharing ? 'Share with someone' : copy?.title ?? form.title}</h1>
+        {sharing ? (
+          <div className="mt-2 space-y-1 text-base leading-7 text-neutral-800">
+            <p>This lets one person you choose look at your returns and papers here. They can’t change, send or sign anything.</p>
+            <p>You don’t have to do this. Your return is prepared the same either way, and you can stop it any time.</p>
+          </div>
+        ) : (
+          <p className="mt-1 text-base leading-7 text-neutral-700">
+            Read the whole consent below. You don’t have to sign it, and your return is prepared the same either way. If you sign, you can take it back here any time.
+          </p>
         )}
         {sharing && (
-          <>
-            <Input label="Their email" type="email" inputMode="email" autoComplete="off" value={email} maxLength={254} error={errors.email} onChange={(event) => { setEmail(event.target.value); answered('email'); }} className="text-base" />
-            <Select
-              label="How are they related to you?"
-              value={relationship}
-              error={errors.relationship}
-              placeholder="Choose one"
-              options={Object.entries(TAX_PORTAL_SHARE_RELATIONSHIPS).map(([value, label]) => ({ value, label }))}
-              onChange={(event) => { setRelationship(event.target.value as TaxPortalShareRelationship | ''); answered('relationship'); }}
-              className="text-base"
-            />
-            <p className="text-sm leading-6 text-neutral-700">{firm} will use this email to invite them. They can see your profile once they accept the invitation.</p>
-          </>
+          <ol className="mt-3 list-decimal space-y-1 pl-6 text-base leading-7 text-neutral-800" aria-label="What happens">
+            <li>Say who it’s for.</li>
+            <li>Read the form, then sign it.</li>
+            <li>{firm} invites them. They see nothing until they accept.</li>
+          </ol>
         )}
+      </div>
+
+      {hasDetails && (
+        <section aria-labelledby={`${fieldId}-details`} className={CARD}>
+          <h2 id={`${fieldId}-details`} className={STEP_TITLE}>1. {form.recipient_required || sharing ? 'Who it’s for' : 'What it covers'}</h2>
+          {form.recipient_required && (
+            <Input label={sharing ? 'Their full name' : 'Name of the person who gets access'} value={recipient} maxLength={200} error={errors.recipient} onChange={(event) => { setRecipient(event.target.value); answered('recipient'); }} className="text-base" />
+          )}
+          {sharing && (
+            <>
+              <Input label="Their email" type="email" inputMode="email" autoComplete="off" value={email} maxLength={254} error={errors.email} onChange={(event) => { setEmail(event.target.value); answered('email'); }} className="text-base" />
+              <Select
+                label="How are they related to you?"
+                value={relationship}
+                error={errors.relationship}
+                placeholder="Choose one"
+                options={Object.entries(TAX_PORTAL_SHARE_RELATIONSHIPS).map(([value, label]) => ({ value, label }))}
+                onChange={(event) => { setRelationship(event.target.value as TaxPortalShareRelationship | ''); answered('relationship'); }}
+                className="text-base"
+              />
+            </>
+          )}
+          {form.scope === 'client_or_year' && (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-semibold text-neutral-800">{sharing ? 'Which years can they see?' : 'What does it cover?'}</legend>
+              {(['client', 'year'] as const).map((value) => (
+                <label key={value} className="flex min-h-11 items-center gap-3 text-base">
+                  <input type="radio" name={`${fieldId}-scope`} value={value} checked={scope === value} onChange={() => setScope(value)} className="h-5 w-5" />
+                  {value === 'client' ? 'All tax years' : 'One tax year'}
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {yearScope && (
+            <Input label="Tax year" inputMode="numeric" maxLength={4} value={year} error={errors.year} onChange={(event) => { setYear(event.target.value); answered('year'); }} className="text-base" />
+          )}
+        </section>
+      )}
+
+      <section aria-labelledby={`${fieldId}-read`} className="space-y-3">
+        <h2 id={`${fieldId}-read`} className={STEP_TITLE}>{readStep}. Read the form</h2>
+        <ConsentText text={form.preview_text} label="Full text of the consent" />
+        <p className="text-sm text-neutral-600">Version {form.disclosure_version}. Where it shows sample signature details, your own name and today’s date are used when you sign.{filledIn && ` Your signed copy will name ${filledIn}.`}</p>
+      </section>
+
+      <section aria-labelledby={`${fieldId}-sign`} className={CARD}>
+        <h2 id={`${fieldId}-sign`} className={STEP_TITLE}>{readStep + 1}. Sign it</h2>
         <Input label="Type your full name to sign" autoComplete="name" value={name} maxLength={200} error={errors.name} onChange={(event) => { setName(event.target.value); answered('name'); }} className="text-base" />
         <div className="space-y-1">
           <label className="flex items-start gap-3 text-base leading-7 text-neutral-900">
@@ -219,7 +263,7 @@ export function TaxPortalConsentSign(): ReactElement {
           <Button type="button" variant="ghost" size="lg" disabled={busy} onClick={() => navigate(back)}>Don’t sign</Button>
           <Button type="submit" size="lg" loading={busy} loadingLabel="Signing…">Sign consent</Button>
         </div>
-      </form>
-    </div>
+      </section>
+    </form>
   );
 }

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
 import {
-  NOTICE_CATEGORY_LABELS, PRIORITY_LABELS, returnAgency, returnOrigin, returnTitle, TAX_DATE_ERROR, taxClientPath, validTaxDate, validationMessage,
+  NOTICE_CATEGORY_LABELS, PRIORITY_LABELS, returnAgency, returnFiledText, returnOrigin, returnTitle, TAX_DATE_ERROR, taxClientPath, validTaxDate, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import { taxPracticeApi, type TaxPersonReference, type TaxReturnDetail, type TaxWorkflowStage } from '@/services/tax-practice';
@@ -75,7 +75,7 @@ export function TaxReturnHeader({ taxReturn, stages, people, move, onSaved, onEd
             </Link>
           </h1>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.9375rem] text-neutral-700">
-            <span className="wrap-anywhere">{returnTitle(taxReturn)}{isLetter && taxReturn.notice_number && ` · ${taxReturn.notice_number}`}{!isLetter && ` · ${taxReturn.due_on ? `Due ${formatDate(taxReturn.due_on)}` : 'No due date'}`}</span>
+            <span className="wrap-anywhere">{returnTitle(taxReturn)}{isLetter && taxReturn.notice_number && ` · ${taxReturn.notice_number}`}{!isLetter && ` · ${taxReturn.due_on ? `Due ${formatDate(taxReturn.due_on)}` : 'No due date'}`}{!isLetter && returnFiledText(taxReturn) && ` · ${returnFiledText(taxReturn)}`}</span>
             {isLetter && <Badge variant="outline">{returnAgency(taxReturn)}</Badge>}
             {late}
             {taxReturn.priority && taxReturn.priority !== 'normal' && <Badge variant="warning">{PRIORITY_LABELS[taxReturn.priority]} priority</Badge>}
