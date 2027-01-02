@@ -332,6 +332,35 @@ RSpec.describe "Payroll time hold, ready to turn on", type: :request do
       end
     end
 
+    it "tells another company's staff, a view-only client and an employee nothing" do
+      @period = HOLD_SETUPS.fetch("payroll_source_unconfirmed").call(self)
+      payment
+      other = create(:company, organization: organization)
+      # The demo company takes logins only from its approved addresses.
+      allow(DemoOutbound).to receive(:listed?).and_return(true)
+      # The demo company can't create this login itself, so it is moved in.
+      worker = create(:user, company: other, organization: organization, role: "employee").tap { |user| user.update_columns(company_id: company.id) }
+      people = {
+        "another company" => [ create(:user, company: other, organization: organization, role: "admin"), other ],
+        "a view-only client" => [ create(:user, company: company, organization: organization, role: "client", client_access_level: "viewer",
+          email: "casey.client@native-freshness.example"), company ],
+        "an employee" => [ worker, company ]
+      }
+      people.each do |who, (person, active)|
+        allow_any_instance_of(ApplicationController).to receive(:current_user) { person }
+        allow_any_instance_of(ApplicationController).to receive(:current_company_id).and_return(active.id)
+        expect(
+          [
+            "/api/v1/admin/pay_periods/#{@period.id}/checks",
+            "/api/v1/admin/pay_periods/#{@period.id}/check_print_queue",
+            "/api/v1/admin/non_employee_checks/#{payment.id}/check_pdf?expected_check_number=9050&expected_version=#{CGI.escape(payment.review_version.to_s)}"
+          ].map { |path| get(path) }
+        ).to eq([ who == "another company" ? 404 : 403 ] * 3), who
+        # Another company's staff can open their own register, and it is empty.
+        who == "another company" ? expect(register_rows).to(eq([])) : expect(get("/api/v1/admin/check_register")).to(eq(403))
+      end
+    end
+
     it "leaves the register alone when nothing holds the payroll, and for a check already handed out" do
       @period = committed_run!
       expect(register_rows.flat_map(&:keys)).not_to include("payment_hold_code")
