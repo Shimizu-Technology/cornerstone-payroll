@@ -132,6 +132,22 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       });
     }
 
+    test('the names leave with the box when the page itself scrolls', async ({ page }) => {
+      test.skip(viewport.height !== 480, 'Only this screen is short enough to scroll the page past the box');
+      await new TaxPages().open(page, '/tax/daily-tasks');
+      await FORMS.find((form) => form.dialog === false)!.open?.(page);
+      const box = page.getByRole('main').getByRole('combobox', { name: 'Client' });
+      await box.click();
+      const names = page.getByRole('listbox', { name: 'Matching clients', includeHidden: true });
+      await expect(names).toBeVisible();
+      await page.evaluate(() => { document.body.style.paddingBottom = '2000px'; });
+      await page.evaluate(() => window.scrollBy(0, 1500));
+      expect((await bounds(box)).bottom).toBeLessThan(0);
+      await expect(names).toBeHidden();
+      await box.evaluate((input) => input.scrollIntoView({ block: 'center' }));
+      await expect(names).toBeVisible();
+    });
+
     test('the names stay with the box when its form scrolls, and leave when it is out of sight', async ({ page }) => {
       test.skip(viewport.height !== 480, 'Only this screen is short enough to scroll the form');
       await new TaxPages().open(page, '/tax/daily-tasks');

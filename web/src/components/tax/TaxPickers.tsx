@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import { Alert } from '@/components/ui/alert';
@@ -67,8 +67,8 @@ function listPlace(box: HTMLElement): ListPlace {
   const below = Math.max(0, bottom - EDGE - rect.bottom - GAP);
   const over = Math.max(0, rect.top - GAP - top - EDGE);
   const above = below < LIST_ROOM && over > below;
-  // Scrolled out of its form, the box takes its list with it.
-  let shown = true;
+  // Scrolled out of its form or off the screen, the box takes its list with it.
+  let shown = rect.bottom > top && rect.top < bottom;
   for (let part = box.parentElement; part && shown; part = part.parentElement) {
     if (!/auto|scroll|hidden|clip/.test(getComputedStyle(part).overflowY)) continue;
     const clip = part.getBoundingClientRect();
@@ -143,6 +143,8 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
   const box = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const listId = useId();
+  /** The box and its names: one thing to the person, though the names sit elsewhere on the page. */
+  const inside = useCallback((node: EventTarget | null) => Boolean(box.current?.contains(node as Node) || list.current?.contains(node as Node)), []);
   // The button or box somebody just used is gone after a pick or a change, so what took its place gets the focus.
   const moveFocus = useRef(false);
 
@@ -165,13 +167,10 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
 
   useEffect(() => {
     if (!listOpen) return;
-    const away = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!box.current?.contains(target) && !list.current?.contains(target)) setListOpen(false);
-    };
+    const away = (event: PointerEvent) => { if (!inside(event.target)) setListOpen(false); };
     // Escape puts the names away first and leaves the form open. A dialog listens on the document, so this listens before it.
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !box.current?.contains(event.target as Node)) return;
+      if (event.key !== 'Escape' || !inside(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       setListOpen(false);
@@ -182,7 +181,7 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
       document.removeEventListener('pointerdown', away);
       window.removeEventListener('keydown', escape, true);
     };
-  }, [listOpen]);
+  }, [listOpen, inside]);
 
   useEffect(() => { if (!listOpen) setMarked(-1); }, [listOpen]);
   useEffect(() => {
@@ -242,13 +241,14 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
 
   return (
     // The list sits outside the form on the page, so aria-owns keeps it in the form for a screen reader.
-    <div ref={box} aria-owns={namesOpen ? listId : undefined} onBlur={(event) => { if (event.relatedTarget && !box.current?.contains(event.relatedTarget)) setListOpen(false); }}>
+    <div ref={box} aria-owns={namesOpen ? listId : undefined} onBlur={(event) => { if (event.relatedTarget && !inside(event.relatedTarget)) setListOpen(false); }}>
       <Input
         label={label} type="search" placeholder="Name, business or phone" autoComplete="off" value={query} error={error}
         role="combobox" aria-autocomplete="list" aria-expanded={namesOpen} aria-controls={namesOpen ? listId : undefined}
         aria-activedescendant={namesOpen && names[marked] ? optionId(names[marked]) : undefined}
         onFocus={() => setListOpen(true)} onClick={() => setListOpen(true)} onKeyDown={onKey}
-        onChange={(event) => { setQuery(event.target.value); setListOpen(true); }}
+        // Enter can't take a name marked before these letters were typed.
+        onChange={(event) => { setQuery(event.target.value); setListOpen(true); setMarked(-1); }}
       />
       {listOpen && (failed || results) && (
         <ListOver box={box} list={list}>

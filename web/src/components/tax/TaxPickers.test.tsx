@@ -84,6 +84,30 @@ describe('ClientPicker', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it('forgets the marked name as soon as more letters are typed', async () => {
+    render(<Form />);
+    const box = screen.getByRole('combobox', { name: 'Client' });
+    await userEvent.click(box);
+    await waitFor(() => expect(names()).toBeTruthy());
+    await userEvent.keyboard('{ArrowDown}');
+    // Before the new search has even begun, so the old names are still up.
+    await userEvent.keyboard('p{Enter}');
+    expect(screen.queryByRole('button', { name: 'Change' })).toBeNull();
+    expect(screen.getByRole('combobox', { name: 'Client' })).toBeTruthy();
+  });
+
+  it('treats the names as part of the box when the focus goes into them', async () => {
+    const onClose = vi.fn();
+    render(<Form onClose={onClose} />);
+    await userEvent.click(screen.getByRole('combobox', { name: 'Client' }));
+    await waitFor(() => expect(names()).toBeTruthy());
+    act(() => (names()?.closest('[data-names]') as HTMLElement).focus());
+    expect(names()).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+    expect(names()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('doesn’t send the form when Enter follows half a name', async () => {
     const onSubmit = vi.fn((event: FormEvent) => event.preventDefault());
     render(<form onSubmit={onSubmit}><ClientPicker value={null} name="" onPick={() => undefined} /><button type="submit">Save</button></form>);

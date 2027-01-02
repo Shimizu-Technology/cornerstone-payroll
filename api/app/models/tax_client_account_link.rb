@@ -115,10 +115,11 @@ class TaxClientAccountLink < ApplicationRecord
     return Set.new if user_ids.empty?
 
     sql = sanitize_sql_array([
-      "SELECT access.id FROM unnest(ARRAY[?]::bigint[]) AS person(id) CROSS JOIN LATERAL tax_portal_links_for_user(person.id) access",
-      user_ids
+      "SELECT access.id FROM unnest(ARRAY[?]::bigint[]) AS person(id) " \
+      "CROSS JOIN LATERAL tax_portal_links_for_user(person.id) access WHERE access.id IN (?)",
+      user_ids, links.map(&:id)
     ])
-    uncached { connection.select_values(sql) }.map(&:to_i).to_set & links.map(&:id)
+    uncached { connection.select_values(sql) }.map(&:to_i).to_set
   end
 
   def self.active_link_for_user_in_organization?(user_id:, organization_id:)
