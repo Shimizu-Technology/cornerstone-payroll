@@ -666,7 +666,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     world.templates = [...world.templates, { item_key: 'file_guam_w_1', label: 'File Guam W-1', category: 'filing', default_enabled: true, auto_check_signal: 'guam_withholding_recorded', proof_required: false }];
     await page.reload();
     await expect(table.getByRole('row', { name: /File Guam W-1/ }).getByText('Your firm', { exact: true })).toBeVisible();
-    await expect(table.getByRole('row', { name: /401\(k\) remittance/ }).getByText('Client item')).toBeVisible();
+    await expect(table.getByRole('row', { name: /401\(k\) remittance/ }).getByText('This client only')).toBeVisible();
     await expectStickyTable(table);
 
     // The committed pay run: complete with proof, then reopen.
