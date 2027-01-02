@@ -32,8 +32,10 @@ export function SecurityScreen(): ReactElement {
           {brand.demo && <DemoPill />}
         </span>
       </div>
-      <h1 className="emp-h1">Sign-in &amp; security</h1>
-      <p className="text-neutral-700">Change how you sign in, or add a second step so only you can open your pay.</p>
+      <div>
+        <h1 className="emp-h1">Sign-in &amp; security</h1>
+        <p className="mt-2 text-neutral-700">Change how you sign in, or add a second step so only you can open your pay.</p>
+      </div>
       <div className="emp-security-profile min-w-0">
         <AccountSecurityPanel recovery={askManager(brand, 'Lost your phone? Use a backup code or ask your manager', contractor)} />
       </div>

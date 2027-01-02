@@ -377,7 +377,7 @@ const SCREENS: Screen[] = [
     await expect(button(page, `Open ${KITCHEN.name}`)).toBeVisible();
   } },
   { name: 'employee-list', path: '/companies/1/employees', bodies: PEOPLE, check: async (page) => {
-    await expect(page.getByRole('link', { name: /Add Employee/ }).or(page.getByRole('button', { name: /Add Employee/ })).filter({ visible: true }).first()).toBeInViewport();
+    await expect(page.getByRole('link', { name: /Add Employee/i }).or(page.getByRole('button', { name: /Add Employee/i })).filter({ visible: true }).first()).toBeInViewport();
     await expect(page.getByRole('button', { name: 'Riley Placeholder' }).filter({ visible: true }).first()).toBeInViewport();
   } },
   { name: 'invoices', path: '/tools/invoices', bodies: INVOICES, check: async (page) => {

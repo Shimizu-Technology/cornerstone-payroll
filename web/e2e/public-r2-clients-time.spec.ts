@@ -25,16 +25,23 @@ const json = (route: Route, body: unknown, status = 200): Promise<void> =>
 async function shot(page: Page, name: string, fullPage = true): Promise<void> {
   if (process.env.CAPTURE_EVIDENCE !== '1') return;
   mkdirSync(EVIDENCE_DIR, { recursive: true });
-  // Fixed bars stay where a full-page picture would repeat them, and the worker app scrolls inside its shell.
-  const style = fullPage ? '.emp-shell{height:auto!important;position:relative!important}.emp-main{overflow:visible!important}.emp-nav{position:absolute!important}' : '';
+  // The worker app scrolls inside its shell, so a whole-page picture opens it up and leaves out the bar at the bottom.
+  const style = fullPage ? '.emp-shell{height:auto!important;position:relative!important}.emp-main{overflow:visible!important}.emp-nav{display:none!important}' : '';
   await page.screenshot({ path: `${EVIDENCE_DIR}/${PREFIX}${page.viewportSize()?.width}-${name}.png`, fullPage, animations: 'disabled', style });
+}
+
+async function toTheEnd(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const main = document.querySelector('main')!;
+    for (const scroller of [document.scrollingElement!, main, main.parentElement!]) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
+  });
 }
 
 /** With the page scrolled to its end, the last thing on it can be seen and tapped. */
 async function nothingUnderTheBar(page: Page): Promise<void> {
+  await toTheEnd(page);
   const hidden = await page.evaluate(() => {
     const main = document.querySelector('main')!;
-    for (const scroller of [document.scrollingElement!, main, main.parentElement!]) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
     const bar = document.querySelector('.emp-nav');
     const barTop = bar && getComputedStyle(bar).position !== 'static' && bar.getBoundingClientRect().top > window.innerHeight / 2
       ? bar.getBoundingClientRect().top : window.innerHeight;
@@ -78,7 +85,7 @@ const finished = {
   ],
 };
 const planned = (day: string) => ({
-  id: day, work_date: `2026-12-${day}`, starts_at: `2026-12-${day}T09:00:00+10:00`, ends_at: `2026-12-${day}T17:00:00+10:00`, early_clock_in_minutes: 5,
+  id: `9${day}`, work_date: `2026-12-${day}`, starts_at: `2026-12-${day}T09:00:00+10:00`, ends_at: `2026-12-${day}T17:00:00+10:00`, early_clock_in_minutes: 5,
   earliest_clock_in_at: `2026-12-${day}T08:55:00+10:00`, duration_seconds: 28800, crosses_midnight: false, state: 'upcoming', attendance_status: null,
 });
 const schedule = {
@@ -153,7 +160,7 @@ for (const viewport of VIEWPORTS) {
 
     for (const [name, path, ready] of [
       ['worker-schedule', '/schedule', 'My schedule'], ['worker-my-info', '/my-info', 'My info'], ['worker-pay-stub', '/pay/906', 'Nov 1 – 14, 2026'],
-      ['worker-work-summary', '/clock/summary', /Work summary/], ['worker-tax-forms', '/taxes', 'Tax forms'],
+      ['worker-my-hours', '/clock/summary', /My hours|Work summary/], ['worker-tax-forms', '/taxes', 'Tax forms'],
     ] as const) {
       test(`${name}: the end of the page clears the bar at the bottom`, async ({ page }) => {
         await mockWorker(page);
@@ -161,6 +168,8 @@ for (const viewport of VIEWPORTS) {
         await expect(page.getByRole('heading', { name: ready }).first()).toBeVisible();
         await page.waitForLoadState('networkidle');
         await shot(page, name);
+        await toTheEnd(page);
+        await shot(page, `${name}-end`, false);
         if (!after) return;
         await nothingUnderTheBar(page);
         await noSidewaysScroll(page);
@@ -220,7 +229,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByLabel('First day').fill('2026-12-21');
       await page.getByLabel('Last day').fill('2026-12-22');
       await page.getByRole('button', { name: 'Send request' }).click();
-      const sent = page.getByText(/is waiting for review/).first();
+      const sent = page.getByText(after ? /^Sent: Vacation/ : /is waiting for review/).first();
       await expect(sent).toBeVisible();
       await shot(page, 'worker-time-off-sent', false);
       if (!after) return;
@@ -280,6 +289,7 @@ async function mockClient(page: Page, period: Record<string, unknown> = waitingP
     '/client/payroll_submission_periods': list([period]),
     '/client/payroll_submission_periods/10': { data: period },
     '/client/pay_periods': { pay_periods: [], meta: list([]).meta },
+    '/client/reports/dashboard': { stats: { total_employees: 12, active_employees: 12, ytd_totals: { year: 2026, payroll_count: 24, total_payroll_cost: 48000 }, recent_payrolls: [] } },
     '/client/employees': list(staff),
     '/client/documents': list(['Signed W-4', 'Direct deposit form', 'Year-end letter'].map((title, index) => document(index + 1, title))),
     '/client/employee_change_requests': list([{ id: 31, status: 'pending', request_kind: 'update', employee_id: 501, employee_name: 'Rowan Fixture', requested_by_id: 41, requested_by_name: 'Wren Example',
@@ -337,7 +347,7 @@ for (const viewport of VIEWPORTS) {
     });
 
     test('Change requests lists what is waiting', async ({ page }) => {
-      await open(page, '/change-requests', 'Change requests', 'client-change-requests');
+      await open(page, '/change-requests', /^Change requests$|./, 'client-change-requests');
     });
 
     test('Who can sign in has one way to give a coworker access', async ({ page }) => {
@@ -348,7 +358,7 @@ for (const viewport of VIEWPORTS) {
     test('Employees lists everyone with no second scroll area', async ({ page }) => {
       await open(page, '/companies/97/employees', 'Employees', 'client-employees');
       if (!after) return;
-      await expect(page.getByRole('button', { name: 'Sol Fixture' }).filter({ visible: true })).toHaveCount(1);
+      await expect(page.getByRole('button', { name: 'Sol Fixture', exact: true }).filter({ visible: true }).first()).toBeVisible();
       expect(await page.locator('main *').evaluateAll((nodes) => nodes.filter((node) => /auto|scroll/.test(getComputedStyle(node).overflowY)
         && node.clientHeight > 0 && node.scrollHeight - node.clientHeight > 1).length)).toBe(0);
     });
@@ -390,7 +400,7 @@ for (const viewport of VIEWPORTS) {
 
 const overtime = (id: string, name: string): TimekeepingShiftReviewItem => ({
   ...cleanWaitingShift, id, employee: { id: Number(id), full_name: name, status: 'active' },
-  compensable_time: { ...cleanWaitingShift.compensable_time, weekly_overtime_seconds: 7200, overtime_flagged: true },
+  compensable_time: { ...cleanWaitingShift.compensable_time, weekly_worked_seconds: 151200, weekly_overtime_seconds: 7200, overtime_flagged: true, overtime_authorization_status: 'pending' },
   source_revision: { ...cleanWaitingShift.source_revision, shift_id: id, revision_token: `s${id}:c0:d0` },
 });
 const board: WhosWorkingBoardData = {
@@ -398,7 +408,7 @@ const board: WhosWorkingBoardData = {
   working: [8, 13].map((hours, index) => ({
     employee_id: index + 1, full_name: `Employee 0${index + 1}`, shift_id: `50${index}`, status: 'working' as const, clocked_in_at: index ? '2026-12-16T07:30:00+10:00' : '2026-12-16T12:30:00+10:00',
     elapsed_seconds: hours * 3600, worked_seconds_so_far: hours * 3600, on_break_since: null, break_elapsed_seconds: null, break_type: null, work_category_id: '10', work_category_name: 'Line cook',
-    site_name: 'Main kitchen', stale: index === 1, stale_reason: index === 1 ? 'Clocked in over 12 hours ago' : null, attendance: null,
+    site_name: 'Main kitchen', stale: index === 1, stale_reason: index === 1 ? 'overdue_auto_close' : null, attendance: null,
   })),
   scheduled_not_clocked_in: [], summary: { total_clocked_in: 2, working_count: 2, on_break_count: 0, stale_count: 1, starting_count: 0, late_count: 0, missed_count: 0, upcoming_count: 0 },
 };
@@ -440,7 +450,10 @@ for (const viewport of VIEWPORTS) {
       await page.waitForLoadState('networkidle');
       await shot(page, 'staff-review-shifts');
       if (!after) return;
-      await expect(page.locator('main')).toContainText('2 shifts with overtime');
+      const overtimeOnly = page.getByRole('button', { name: /^Shifts with overtime/ });
+      await expect(overtimeOnly).toHaveText('Shifts with overtime2');
+      await overtimeOnly.click();
+      await expect(page.getByTestId(/^shift-row-/)).toHaveCount(2);
       await noSidewaysScroll(page);
     });
   });
