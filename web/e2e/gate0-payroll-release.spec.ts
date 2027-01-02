@@ -2169,7 +2169,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       await bonus.fill('321.09');
       await bonus.press('Tab');
       await expect(page.locator('#payroll-blockers').getByText('Recalculate to include your changes', { exact: true })).toBeVisible();
-      await expect(page.locator('#payroll-results').getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
       await page.route('**/run_payroll', async (route) => {
         await route.fulfill({ json: {
           ...baselineBody,
@@ -2180,7 +2180,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
       await page.locator('#payroll-hours').getByRole('button', { name: 'Recalculate', exact: true }).click();
       await expect(page.getByText(/Review this employee setup before retrying/)).toBeVisible();
       await expect(bonus).toHaveValue('321.09');
-      await expect(page.locator('#payroll-results').getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled();
       const save = page.waitForResponse((response) => response.url().endsWith('/run_payroll') && response.request().method() === 'POST');
       await openPayrollActions(page);
       await page.locator('#payroll-hours').getByRole('button', { name: 'Recalculate', exact: true }).click();
