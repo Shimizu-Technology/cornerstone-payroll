@@ -108,6 +108,28 @@ it('previews receipt totals and open amounts, and only offers reservations on in
   }));
 });
 
+it.each([
+  ['its payroll is on hold: why, what to do and the link', { code: 'payroll_source_changed', pay_period_id: 12 }, true],
+  ['anything else: the server’s sentence', {}, false],
+])('a refused receipt because %s', async (_name, data, held) => {
+  const sentence = 'Server words about this receipt.';
+  record.mockRejectedValue(new ApiError(sentence, 422, undefined, { error: sentence, ...data }));
+  const router = createMemoryRouter([{ path: '/', element: <RecordPaymentDialog center={center} recording={recording} onClose={vi.fn()} onSaved={vi.fn()} /> }]);
+  render(<RouterProvider router={router} />);
+  fireEvent.change(screen.getByLabelText('Total payment'), { target: { value: '100' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: /Amount for guam income tax withheld/ }), { target: { value: '100' } });
+  fireEvent.change(screen.getByLabelText('Confirmation number'), { target: { value: 'EXAMPLE-1' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save payment evidence' }));
+
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent?.includes('Someone changed time after this payroll was committed.')).toBe(held);
+  expect(alert.textContent?.includes('If you already sent this payment, record it once the hold is cleared.')).toBe(held);
+  expect(alert.textContent?.includes(sentence)).toBe(!held);
+  expect(within(alert).queryAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(held ? ['/companies/9/pay-runs/12/work#payroll-source-freshness'] : []);
+  // Everything typed is still here.
+  expect((screen.getByLabelText('Confirmation number') as HTMLInputElement).value).toBe('EXAMPLE-1');
+});
+
 it('asks for a separate confirmation and invalidates it when the receipt changes', async () => {
   const conflict = new ApiError('Matching receipt', 409, undefined, {
     code: 'duplicate_remittance_receipt', settlement_id: 72, recorded_on: '2026-10-25',

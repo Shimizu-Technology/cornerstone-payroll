@@ -20,7 +20,7 @@ export interface Selection {
 
 export interface PreviewRow {
   id: number;
-  before: Payment & { check_type: string; created_at: string; printed_at: string | null };
+  before: Payment & { check_type: string; created_at: string; printed_at: string | null; company_id?: number };
   original_date: string | null;
   original_year: number | null;
   assumed_date: string;
@@ -162,6 +162,7 @@ export const exclusions: Record<string, string> = {
   invalid_allocation: 'The existing allocation does not match one eligible FIT payroll.',
   no_unique_fit_balance: 'No single FIT payroll balance matches this check.',
   competing_proof: 'Another payment record for this payroll needs review.',
+  payroll_on_hold: 'Its payroll is on hold. Clear the hold, then build a new preview.',
   ambiguous_fit_checks: 'Multiple checks match the same FIT balance.',
 };
 

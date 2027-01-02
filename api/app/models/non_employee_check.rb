@@ -3,6 +3,20 @@
 class NonEmployeeCheck < ApplicationRecord
   class PaymentStateError < ArgumentError; end
 
+  # The payroll this payment belongs to is on a payment hold, so it can't be
+  # recorded as printed or paid yet (only with the hold rule on).
+  class PayRunOnHold < PaymentStateError
+    RECORD_LATER = "If you already sent this payment, record it once the hold is cleared."
+
+    attr_reader :code, :pay_period_id
+
+    def initialize(hold, pay_period_id)
+      @code = hold.code if hold.respond_to?(:code)
+      @pay_period_id = pay_period_id
+      super("#{hold.message} #{RECORD_LATER}")
+    end
+  end
+
   CHECK_TYPES = %w[
     contractor tax_deposit grt estimated_tax w1_balance swica
     child_support garnishment vendor reimbursement other
@@ -150,9 +164,36 @@ class NonEmployeeCheck < ApplicationRecord
     voided
   end
 
+  # Runs the block once every one of these payrolls may release payment, as
+  # paychecks and direct deposits do, or raises PayRunOnHold before anything
+  # is written. Only with the hold rule on; off, this is just the block. Call
+  # it inside a transaction that holds the check write lock, and before any
+  # check row lock: the check also locks clock rows. Nested calls for a
+  # payroll already checked reuse the answer.
+  def self.with_pay_runs_released(pay_period_ids, &block)
+    return block.call unless PayrollSourceFreshness.rule_on?
+
+    first, *rest = pay_period_ids.compact.uniq.sort
+    return block.call unless first
+
+    pay_period = uncached { PayPeriod.find(first) }
+    checked = false
+    begin
+      PayrollSourceFreshness.fence_release!(pay_period) do
+        checked = true
+        with_pay_runs_released(rest, &block)
+      end
+    rescue PayrollSourceFreshness::Error => e
+      raise if checked
+
+      raise PayRunOnHold.new(e, first)
+    end
+  end
+
   # Marks these checks printed under the check write lock and in ascending id
   # order, so bulk printing can't deadlock with a check delivery or a
-  # renumber. reviewed: id => ReviewedCheckState::Entry for every check, each
+  # renumber. With the hold rule on, one check of a payroll on hold refuses
+  # them all. reviewed: id => ReviewedCheckState::Entry for every check, each
   # checked again under its row lock. Returns how many.
   # actor: the staff member printing, recorded on each check (as Mark
   # Printed does), so "who printed" is known for batch and print-run prints.
@@ -165,7 +206,9 @@ class NonEmployeeCheck < ApplicationRecord
         CheckWriteLock.lock!(company_id: company_id,
           pay_period_ids: checks.select { |check| check.company_id == company_id }.map(&:pay_period_id))
       end
-      checks.each { |check| check.mark_printed!(reviewed: reviewed[check.id], actor:, batch: true) }
+      with_pay_runs_released(checks.reject(&:voided?).map(&:pay_period_id)) do
+        checks.each { |check| check.mark_printed!(reviewed: reviewed[check.id], actor:, batch: true) }
+      end
       checks.size
     end
   end
@@ -183,19 +226,21 @@ class NonEmployeeCheck < ApplicationRecord
     self.class.transaction do
       ActiveRecord::Base.uncached do
         lock_check_write!
-        with_lock do
-          ReviewedCheckState.verify_row!(self, reviewed) if reviewed
-          raise ArgumentError, "Historical checks cannot be printed" if caught_up?
-          raise ArgumentError, "Cannot print a voided check" if voided?
-          raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
-          raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
-          raise ArgumentError, "Confirm a check number before printing this check" if check_number.blank?
+        self.class.with_pay_runs_released(held_pay_run_ids) do
+          with_lock do
+            ReviewedCheckState.verify_row!(self, reviewed) if reviewed
+            raise ArgumentError, "Historical checks cannot be printed" if caught_up?
+            raise ArgumentError, "Cannot print a voided check" if voided?
+            raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+            raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
+            raise ArgumentError, "Confirm a check number before printing this check" if check_number.blank?
 
-          update!(
-            printed_at: printed_at || Time.current,
-            print_count: print_count + 1
-          )
-          record_printed!(actor:, batch:) if actor
+            update!(
+              printed_at: printed_at || Time.current,
+              print_count: print_count + 1
+            )
+            record_printed!(actor:, batch:) if actor
+          end
         end
       end
     end
@@ -232,28 +277,30 @@ class NonEmployeeCheck < ApplicationRecord
     Company.transaction do
       lock_check_write!
       ActiveRecord::Base.uncached do
-        with_lock do
-          ReviewedCheckState.verify_row!(self, reviewed) if reviewed
-          raise PaymentStateError, "Cannot mark a voided payment as paid" if voided?
-          raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
-          next false if paid_at.present?
-          if !recording_remittance && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?
-            raise PaymentStateError, "Resolve or withdraw the recorded remittance proof for this payment in the Liability Center before marking it paid"
-          end
-          if payment_method == "check" && !printed? && (!prepared? || !CheckPackagePreparation.current_for?(self))
-            raise PaymentStateError, "Generate a current check package before marking it paid"
-          end
-          if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?
-            raise PaymentStateError, "Confirmation number is required for electronic payments"
-          end
+        self.class.with_pay_runs_released(held_pay_run_ids(recording_paid: true)) do
+          with_lock do
+            ReviewedCheckState.verify_row!(self, reviewed) if reviewed
+            raise PaymentStateError, "Cannot mark a voided payment as paid" if voided?
+            raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+            next false if paid_at.present?
+            if !recording_remittance && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?
+              raise PaymentStateError, "Resolve or withdraw the recorded remittance proof for this payment in the Liability Center before marking it paid"
+            end
+            if payment_method == "check" && !printed? && (!prepared? || !CheckPackagePreparation.current_for?(self))
+              raise PaymentStateError, "Generate a current check package before marking it paid"
+            end
+            if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?
+              raise PaymentStateError, "Confirmation number is required for electronic payments"
+            end
 
-          update!(
-            payment_date: Date.iso8601(payment_date.to_s),
-            confirmation_number: confirmation_number.to_s.strip.presence || self.confirmation_number,
-            paid_at: Time.current,
-            paid_by: actor
-          )
-          true
+            update!(
+              payment_date: Date.iso8601(payment_date.to_s),
+              confirmation_number: confirmation_number.to_s.strip.presence || self.confirmation_number,
+              paid_at: Time.current,
+              paid_by: actor
+            )
+            true
+          end
         end
       end
     end
@@ -373,6 +420,16 @@ class NonEmployeeCheck < ApplicationRecord
   end
 
   private
+
+  # The payroll to check for a hold before this payment is recorded, read
+  # again under the check write lock: none for a voided payment, or for one
+  # already paid, whose own answer says what is wrong.
+  def held_pay_run_ids(recording_paid: false)
+    return [] unless PayrollSourceFreshness.rule_on?
+
+    voided, paid_at, pay_period_id = self.class.uncached { self.class.where(id: id).pick(:voided, :paid_at, :pay_period_id) }
+    voided || (recording_paid && paid_at) ? [] : [ pay_period_id ]
+  end
 
   def normalize_payment_period_type
     self.payment_period_type = if pay_period_id.present?

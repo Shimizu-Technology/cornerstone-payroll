@@ -1,3 +1,7 @@
+import { apiErrorCode } from '@/lib/api-error-code';
+import { payRunPath } from '@/lib/routes';
+import type { PayrollSourceFreshness } from '@/types';
+
 // The payment holds that PayrollSourceFreshness puts on a committed pay run
 // under the W-F hold rule, and the plain words each one shows (design
 // TIMEKEEPING_WF_HOLD_RULE_AND_SEALS_2026-12-21, section 4).
@@ -64,3 +68,64 @@ export const ALREADY_LATE = 'This time is already late. Choose the earliest payr
 // with it off.
 export const CONFIRMED_RUN_CHANGED_BODY = 'Someone changed time after this payroll was committed. The amounts on these checks stay the same. '
   + 'The change has to be assigned to a later payroll before these checks can be printed.';
+
+// Every hold the rule puts on a committed payroll. Time that changed after
+// commit holds payment with the rule off as well, and keeps its old words
+// there, so a screen asks for these only once it knows the rule is on.
+export type PaymentHoldCode = PayrollSourceHoldCode | 'payroll_source_changed';
+
+export function paymentHoldCode(code?: string | null): PaymentHoldCode | undefined {
+  return code === 'payroll_source_changed' ? code : payrollSourceHoldCode(null, code ?? null);
+}
+
+/** The hold on a committed payroll from its time check, or undefined with the rule off. */
+export function paymentHoldOn(freshness?: PayrollSourceFreshness | null): PaymentHoldCode | undefined {
+  if (!freshness?.applies || freshness.hold_rule !== 'on' || freshness.release_allowed !== false) return undefined;
+  return paymentHoldCode(freshness.code);
+}
+
+/** The hold a refusal names. The server names it, with its payroll, only while the rule is on. */
+export function paymentHoldFromError(error: unknown): { code: PaymentHoldCode; payPeriodId: number } | undefined {
+  const code = paymentHoldCode(apiErrorCode(error));
+  const payPeriodId = (error as { data?: { pay_period_id?: unknown } } | null)?.data?.pay_period_id;
+  return code && typeof payPeriodId === 'number' ? { code, payPeriodId } : undefined;
+}
+
+export const HOLD_SECTION_ID = 'payroll-source-freshness';
+/** The pay run's own time check, where a hold is explained and cleared. */
+export function paymentHoldPath(companyId: number, payPeriodId: number): string {
+  return `${payRunPath(companyId, payPeriodId, 'work')}#${HOLD_SECTION_ID}`;
+}
+
+/** What is on hold, why, and the next step, for a screen away from the pay run. */
+export function paymentHoldWords(code: PaymentHoldCode, canConfirmTime: boolean): string {
+  if (code === 'payroll_source_changed') return CONFIRMED_RUN_CHANGED_BODY;
+  if (code === 'payroll_source_missing_seal') return SOURCE_HOLD_BODY[code];
+  return `${SOURCE_HOLD_BODY[code]} ${canConfirmTime ? UNCONFIRMED_NEXT_STEP_ADMIN : UNCONFIRMED_NEXT_STEP_OTHERS}`;
+}
+
+/** A tax or other payment can't be marked printed or paid during a hold. */
+export const ALREADY_SENT_PAYMENT = 'If you already sent this payment, record it once the hold is cleared.';
+
+export const REPLACE_DURING_HOLD = "This payroll is on hold. You can fix the amount now. The new check can't be printed until the hold is cleared.";
+
+export const VOIDED_NOTHING_TO_CONFIRM = "This payroll was voided, so there is no time to confirm and nothing to print.";
+export const NOTHING_LEFT_TO_CONFIRM = 'There is no time left to confirm. This payroll isn\'t on hold.';
+
+const REGISTER_NOT_PRINTED: Record<PaymentHoldCode, string> = {
+  payroll_source_unconfirmed: "Time clock hours came in after this payroll was committed, so it can't print yet. An Organization Admin checks whether they were already paid.",
+  payroll_source_changed: "Someone changed time after this payroll was committed, so it can't print yet. The change has to be assigned to a later payroll first.",
+  payroll_source_missing_seal: "This payroll's saved time record is missing, so it can't print yet. Contact support with the pay date.",
+};
+
+const KEEP_THE_PAPER = "Keep this paper check and don't hand it out until the hold is cleared.";
+const REGISTER_PRINTED: Record<PaymentHoldCode, string> = {
+  payroll_source_unconfirmed: `Time clock hours came in after this payroll was committed. ${KEEP_THE_PAPER} An Organization Admin checks whether they were already paid.`,
+  payroll_source_changed: `Someone changed time after this payroll was committed. ${KEEP_THE_PAPER} The change has to be assigned to a later payroll first.`,
+  payroll_source_missing_seal: `This payroll's saved time record is missing. ${KEEP_THE_PAPER} Contact support with the pay date.`,
+};
+
+/** The check register's line on a held check: why, what to do with one already on paper, and who can clear it. */
+export function registerHoldReason(code: PaymentHoldCode, issueState?: string | null): string {
+  return (issueState === 'printed' ? REGISTER_PRINTED : REGISTER_NOT_PRINTED)[code];
+}

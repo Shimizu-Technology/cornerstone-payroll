@@ -162,6 +162,10 @@ class PayrollSourceFreshness
     "before payment is released."
   MISSING_SEAL_RELEASE_MESSAGE = "This payroll was paid from time clock hours, but its saved time record is missing. " \
     "Contact support with this pay run's pay date. Admins can't clear this one."
+  # The confirm window offers one button that does what comes next, so these
+  # say what happened and never ask the person to reload.
+  ALREADY_CONFIRMED_MESSAGE = "Someone already confirmed the time for this payroll, so your answers weren't saved."
+  VOIDED_CONFIRMATION_MESSAGE = "This payroll was voided, so there is no time to confirm. Nothing was saved."
   NO_HOURS_MESSAGE = "This payroll pays no hours, so time changes don't affect it."
   NO_TIME_MESSAGE = "No time was recorded for this payroll."
   HOLD_MESSAGES = {
@@ -878,7 +882,7 @@ class PayrollSourceFreshness
       "commit_allowed" => !pay_period.committed? && pay_period.approved? && state.in?(%w[fresh covered]) && applied_problem.nil?,
       "release_allowed" => pay_period.committed? && state.in?(%w[fresh covered confirmed]),
       "disposition_allowed" => seal.present? && state == "stale" && code == "payroll_source_changed",
-      "confirm_allowed" => code == "payroll_source_unconfirmed",
+      "confirm_allowed" => code == "payroll_source_unconfirmed" && !pay_period.voided?,
       "sealed_at" => seal&.sealed_at&.iso8601,
       "sealed_by_name" => seal&.sealed_by&.name,
       "sealed_watermark_at" => seal&.source_watermark_at&.iso8601(6),
@@ -988,7 +992,7 @@ class PayrollSourceFreshness
 
     key = idempotency_key.to_s
     unless PayrollSourceSeal::IDEMPOTENCY_KEY_PATTERN.match?(key)
-      raise ConfirmationError.new("invalid_idempotency_key", "Reload the page and try again.")
+      raise ConfirmationError.new("invalid_idempotency_key", "Your answers couldn't be sent, so nothing was saved. Try again.")
     end
     text = reason.to_s.strip
     unless text.length.between?(10, 1000)
@@ -1010,7 +1014,7 @@ class PayrollSourceFreshness
         unless existing.pay_period_id == pay_period.id &&
             ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint.to_s, fingerprint)
           raise ConfirmationError.new("idempotency_key_reused",
-            "This request was already used for a different confirmation. Reload and review the hours again.", status: :conflict)
+            "These answers changed after they were first sent, so nothing new was saved.", status: :conflict)
         end
         seal = existing
         replayed = true
@@ -1019,10 +1023,16 @@ class PayrollSourceFreshness
 
       if release_confirmation_seal
         raise ConfirmationError.new("payroll_time_already_confirmed",
-          "Time for this payroll was already confirmed. Reload to see the decision.", status: :conflict)
+          ALREADY_CONFIRMED_MESSAGE, status: :conflict)
       end
       unless pay_period.committed?
         raise ConfirmationError.new("confirmation_not_allowed", "Only a committed payroll's time can be confirmed.")
+      end
+      # Voided since the hours were shown. Checked here, not through the
+      # digest: the digest covers the listed workers' paychecks, and someone
+      # left off this payroll has none to change.
+      if pay_period.voided?
+        raise ConfirmationError.new("payroll_voided", VOIDED_CONFIRMATION_MESSAGE, status: :conflict)
       end
       if commit_seal
         raise ConfirmationError.new("confirmation_not_allowed",
@@ -1039,7 +1049,7 @@ class PayrollSourceFreshness
       payable_items = confirmation_payable_items(current, lock: true)
       unless ActiveSupport::SecurityUtils.secure_compare(confirmation_digest(current, payable_items), expected)
         raise StaleError.new("payroll_source_changed_again",
-          "Time or paychecks changed while you were reviewing. Reload and review the updated hours and paychecks.",
+          "Time or a paycheck changed while you were reviewing, so nothing was saved.",
           state_details(nil, current))
       end
       listed = confirmation_worker_ids(current)
@@ -1057,7 +1067,7 @@ class PayrollSourceFreshness
     [ seal, replayed ]
   rescue ActiveRecord::RecordNotUnique
     raise ConfirmationError.new("payroll_time_already_confirmed",
-      "Time for this payroll was already confirmed. Reload to see the decision.", status: :conflict)
+      ALREADY_CONFIRMED_MESSAGE, status: :conflict)
   end
 
   # Links the payroll that pays an approved plan, when it did not exist yet at

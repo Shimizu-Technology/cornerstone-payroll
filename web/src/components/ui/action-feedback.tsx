@@ -166,7 +166,8 @@ function FeedbackToast({ entry, dismiss }: { entry: FeedbackEntry; dismiss: (id:
     return () => { window.clearTimeout(timer); remaining.current = Math.max(0, remaining.current - (Date.now() - started)); };
   }, [dismiss, entry.id, entry.revision, entry.tone, paused]);
   const { label, icon: Icon, style, accent } = tones[entry.tone];
-  const recovery = entry.tone === 'error' ? errorRecovery(entry.message) : null;
+  // A notice sent with its own body already says what to do (a payment hold's link).
+  const recovery = entry.tone === 'error' && !entry.children ? errorRecovery(entry.message) : null;
   // Confirmations wait for the screen reader to finish; only errors interrupt.
   return <div role={entry.tone === 'error' ? 'alert' : 'status'} aria-live={entry.tone === 'error' ? 'assertive' : 'polite'} aria-atomic="true" data-feedback-tone={entry.tone}
     onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}

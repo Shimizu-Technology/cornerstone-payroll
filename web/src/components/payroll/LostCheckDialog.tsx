@@ -5,7 +5,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { lostCheckState } from '@/components/checks/lostCheck';
 import { InAppLink } from '@/components/checks/InAppLink';
 import { ReprintCheckModal } from './ReprintCheckModal';
-import { payrollSourceHoldCode, SOURCE_HOLD_BODY } from '@/lib/payrollSourceHold';
+import { payrollSourceHoldCode, SOURCE_HOLD_BODY, type PaymentHoldCode } from '@/lib/payrollSourceHold';
+import { PaymentHoldNote } from './PaymentHoldNote';
 
 interface LostCheckDialogProps {
   item: CheckItem;
@@ -13,11 +14,13 @@ interface LostCheckDialogProps {
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   onComplete: () => Promise<void>;
+  /** The payroll's hold, while the payment hold rule is on. */
+  hold?: { code: PaymentHoldCode; companyId: number; payPeriodId: number };
 }
 
 const REGISTER_HREF = '/checks-payments?tab=register';
 
-export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, returnFocusRef }: LostCheckDialogProps) {
+export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, returnFocusRef, hold: ruleHold }: LostCheckDialogProps) {
   const state = lostCheckState(item);
 
   const wouldReplace = state.kind === 'replace';
@@ -47,7 +50,9 @@ export function LostCheckDialog({ item, readOnly = false, onClose, onComplete, r
         <div className="space-y-3 text-sm leading-6 text-neutral-700">
           {hold && (
             <>
-              <p>Payment for this payroll is on hold. {hold}</p>
+              {ruleHold
+                ? <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-warning-900"><p className="font-semibold">Payment for this payroll is on hold.</p><PaymentHoldNote {...ruleHold} onFollow={onClose} /></div>
+                : <p>Payment for this payroll is on hold. {hold}</p>}
               <p>If this check was lost or stolen, ask the bank to stop payment on it now. You can also choose <strong>Void</strong> on this check. Once the hold is cleared, choose <strong>Reissue</strong> to make the new one.</p>
             </>
           )}

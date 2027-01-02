@@ -46,6 +46,10 @@ vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuth: () => (authMocks.capabilities.size > 0 ? { hasCapability: (capability: string) => authMocks.capabilities.has(capability) } : null),
 }));
 
+const WRITABLE = { id: 7, workspace_can_write: true };
+const companyMocks = vi.hoisted(() => ({ active: null as { id: number; workspace_can_write: boolean } | null }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: companyMocks.active }) }));
+
 const pdfMocks = vi.hoisted(() => ({ getDocument: vi.fn(), getPage: vi.fn(), destroy: vi.fn(), cancel: vi.fn() }));
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: pdfMocks.getDocument }));
 
@@ -170,13 +174,14 @@ const officePrinter = { ...printerProfile, id: 9, name: 'Office Printer' };
 function renderDialog(props?: Partial<React.ComponentProps<typeof UnifiedCheckPrintDialog>>) {
   return render(
     <MemoryRouter>
-      <UnifiedCheckPrintDialog open payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} {...props} />
+      <UnifiedCheckPrintDialog open companyId={7} payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} {...props} />
     </MemoryRouter>
   );
 }
 
 describe('UnifiedCheckPrintDialog', () => {
   beforeEach(() => {
+    companyMocks.active = WRITABLE;
     pdfMocks.getPage.mockReset().mockResolvedValue({ getViewport: () => ({ width: 612, height: 792 }), render: () => ({ promise: Promise.resolve(), cancel: pdfMocks.cancel }) });
     pdfMocks.destroy.mockReset();
     pdfMocks.getDocument.mockReset().mockImplementation(() => ({ promise: Promise.resolve({ numPages: 2, getPage: pdfMocks.getPage }), destroy: pdfMocks.destroy }));
@@ -519,7 +524,7 @@ describe('UnifiedCheckPrintDialog', () => {
         expect(screen.queryByText(UNCONFIRMED)).toBeNull();
 
         const review = within(banner).getByRole('link', { name: 'Review time for this payroll' });
-        expect(review.getAttribute('href')).toBe('/pay-periods/9');
+        expect(review.getAttribute('href')).toBe('/companies/7/pay-runs/9/work#payroll-source-freshness');
         fireEvent.click(review);
         expect(onOpenChange).toHaveBeenCalledWith(false);
       });
@@ -531,18 +536,41 @@ describe('UnifiedCheckPrintDialog', () => {
 
         const banner = screen.getByRole('alert', { name: TITLE });
         expect(within(banner).getByText("Ask an Organization Admin to open this pay run and choose Review time for this payroll. Don't write replacement checks by hand: the hours could be paid twice.")).toBeTruthy();
-        expect(within(banner).getByRole('link', { name: 'Open the pay run' }).getAttribute('href')).toBe('/pay-periods/9');
+        expect(within(banner).getByRole('link', { name: 'Open the pay run' }).getAttribute('href')).toBe('/companies/7/pay-runs/9/work#payroll-source-freshness');
         expect(within(banner).queryByRole('link', { name: 'Review time for this payroll' })).toBeNull();
       });
 
-      it('shows the missing record hold with no button, for any role', async () => {
+      it.each([
+        ['can only view this company', { id: 7, workspace_can_write: false }],
+        ['is working in another company', { id: 8, workspace_can_write: true }],
+      ])('tells an Organization Admin who %s who can clear it', async (_name, active) => {
+        authMocks.capabilities = new Set(['confirm_payroll_time_source']);
+        companyMocks.active = active;
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNCONFIRMED)]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+
+        const banner = screen.getByRole('alert', { name: TITLE });
+        expect(within(banner).getByText(/^Ask an Organization Admin to open this pay run/)).toBeTruthy();
+        expect(within(banner).getAllByRole('link').map((link) => link.textContent)).toEqual(['Open the pay run']);
+      });
+
+      it.each([['on', '/companies/7/pay-runs/9/work#payroll-source-freshness'], [undefined, '/pay-periods/9']] as const)('links a time-changed hold to the time review only with the rule on (%s)', async (rule, href) => {
+        const held = queueOf([paycheck(7, STALE, { hold_code: 'payroll_source_changed' })]);
+        apiMocks.printQueue.mockResolvedValue({ ...held, meta: { ...held.meta, hold_rule: rule } });
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+        expect(screen.getByRole('link', { name: 'Go to the pay run' }).getAttribute('href')).toBe(href);
+      });
+
+      it('shows the missing record hold with a link to the pay run and nothing to clear, for any role', async () => {
         authMocks.capabilities = new Set(['confirm_payroll_time_source']);
         apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, MISSING_SEAL), paycheck(8, MISSING_SEAL)]));
         renderDialog();
         await screen.findByText('Demo Worker 8');
 
         const banner = expectHeldButtons(/saved time record is missing\. Contact support with this pay run's pay date\. Admins can't clear this one\./, TITLE, 'Select all checks (0 of 2 can print)');
-        expect(within(banner).queryByRole('link')).toBeNull();
+        expect(within(banner).getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')])).toEqual([['Open the pay run', '/companies/7/pay-runs/9/work#payroll-source-freshness']]);
         expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
       });
 
@@ -734,8 +762,9 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.printQueue.mock.calls.length - loads).toBe(stays ? 0 : 1);
   });
 
-  it('leaves the package that is open now alone when an earlier download is refused late', async () => {
+  it.each([[true, 1], [false, 0]])('leaves the package that is open now alone when an earlier download is refused late (hold rule on=%s: %i reload)', async (ruleOn, reloads) => {
     const user = userEvent.setup();
+    if (ruleOn) apiMocks.printQueue.mockResolvedValue({ ...queue, meta: { ...queue.meta, hold_rule: 'on' } });
     const other = { ...savedRun, id: 41 };
     apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun, other] });
     renderDialog();
@@ -747,11 +776,53 @@ describe('UnifiedCheckPrintDialog', () => {
     await user.click(screen.getByRole('button', { name: /Saved checks #41/ }));
     await waitFor(() => expect(apiMocks.printRunPdf).toHaveBeenLastCalledWith(41));
     await screen.findByText('Page 1 of 2');
+    const loads = apiMocks.printQueue.mock.calls.length;
     await act(async () => { refuse(Object.assign(new Error('Printing is paused.'), { status: 409 })); });
 
     expect(await screen.findByText("Saved checks #42 wasn't downloaded: Printing is paused.")).toBeTruthy();
+    expect(apiMocks.printQueue.mock.calls.length - loads).toBe(reloads);
     expect(screen.getByText('Page 1 of 2')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  // The reload a late refusal starts, while another package is open.
+  async function reloadWith(next: CheckPrintQueueResponse) {
+    const user = userEvent.setup();
+    apiMocks.printQueue.mockResolvedValue({ ...queue, meta: { ...queue.meta, hold_rule: 'on' } });
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun, { ...savedRun, id: 41 }] });
+    renderDialog();
+    await screen.findByText('Page 1 of 2');
+    let refuse!: (reason: Error) => void;
+    apiMocks.printRunPdf.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+    await user.click(screen.getByRole('button', { name: /Saved checks #41/ }));
+    await waitFor(() => expect(apiMocks.printRunPdf).toHaveBeenLastCalledWith(41));
+    await screen.findByText('Page 1 of 2');
+    await user.click(screen.getByRole('button', { name: 'Enlarge' }));
+    await screen.findByRole('dialog', { name: 'Review saved checks #41' });
+    const loads = apiMocks.printQueue.mock.calls.length;
+    apiMocks.printQueue.mockResolvedValue(next);
+    await act(async () => { refuse(Object.assign(new Error('Printing is paused.'), { status: 409 })); });
+    await waitFor(() => expect(apiMocks.printQueue.mock.calls.length - loads).toBe(1));
+    return user;
+  }
+  const printable = () => !(screen.getByRole('button', { name: 'Open saved PDF to print', hidden: true }) as HTMLButtonElement).disabled;
+
+  it.each(['payroll_source_unconfirmed', 'payroll_source_changed', 'payroll_source_missing_seal'])('a reload that finds the payroll on hold (%s) closes the open copy', async (hold_code) => {
+    await reloadWith({ ...queue, meta: { ...queue.meta, hold_rule: 'on' }, items: queue.items.map((item) => ({ ...item, eligible: false, disabled_reason: 'Payment is on hold.', hold_code })) });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Review saved checks #41' })).toBeNull());
+    expect(screen.queryByText('Page 1 of 2')).toBeNull();
+    expect(printable()).toBe(false);
+  });
+
+  it('a reload that finds no hold keeps the open copy', async () => {
+    await reloadWith({ ...queue, meta: { ...queue.meta, hold_rule: 'on' } });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.getByRole('dialog', { name: 'Review saved checks #41' })).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Back to saved checks' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Review saved checks #41' })).toBeNull());
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+    expect(printable()).toBe(true);
   });
 
   it('closes the open copy when its download is refused after the same package was opened again', async () => {

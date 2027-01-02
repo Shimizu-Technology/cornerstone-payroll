@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { AlreadyPaidButton } from './AlreadyPaidButton';
+import { PaymentHoldNote } from './PaymentHoldNote';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -8,6 +9,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useCompany } from '@/contexts/CompanyContext';
 import { formatDate, formatDateRange } from '@/lib/display-date';
+import { paymentHoldFromError } from '@/lib/payrollSourceHold';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { formatCurrency } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -419,6 +421,8 @@ export function RecordPaymentDialog({ center, recording, previous, initialObliga
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
+  // A payroll this receipt pays is on hold: the refusal says why and links to it.
+  const [hold, setHold] = useState<ReturnType<typeof paymentHoldFromError>>();
   const [duplicate, setDuplicate] = useState<DuplicateReceipt | null>(null);
   const pending = useRef(false);
   const requestKey = useRef(crypto.randomUUID());
@@ -461,6 +465,7 @@ export function RecordPaymentDialog({ center, recording, previous, initialObliga
 
   async function save(form: HTMLFormElement, confirmation?: DuplicateReceipt) {
     if (pending.current) return;
+    setHold(undefined);
     const fields = new FormData(form);
     const text = (key: string) => String(fields.get(key) ?? '').trim();
     const intended_allocation = enteredLines
@@ -499,6 +504,7 @@ export function RecordPaymentDialog({ center, recording, previous, initialObliga
         setDuplicate(match);
       } else {
         if (caught instanceof ApiError && caught.status >= 400 && caught.status < 500) setDuplicate(null);
+        setHold(paymentHoldFromError(caught));
         setError(message(caught));
       }
     } finally {
@@ -597,7 +603,8 @@ export function RecordPaymentDialog({ center, recording, previous, initialObliga
               : 'Record it anyway as a separate payment?'}</p>
             {!duplicate.canApplyAfterReview && <p>It will stay unapplied until staff review it.</p>}
           </div>}
-          {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
+          {error && <p role="alert" className="text-sm text-danger-700">{hold
+            ? <PaymentHoldNote code={hold.code} companyId={center.company_id} payPeriodId={hold.payPeriodId} recording /> : error}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
             {duplicate ? <Button type="button" disabled={busy} onClick={(event) => {

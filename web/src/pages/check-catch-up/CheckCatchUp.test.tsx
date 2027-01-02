@@ -193,6 +193,12 @@ describe('a check just saved on Payments', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('says a check waits for its payroll’s hold, and links to it', async () => {
+    await openPreview({ ...draft, rows: [{ ...row, before: { ...before, company_id: 7 }, exclusion: 'payroll_on_hold', pay_period_id: 3 }] });
+    expect(screen.getByText('Its payroll is on hold. Clear the hold, then build a new preview.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /^Open the pay run holding/ }).getAttribute('href')).toBe('/companies/7/pay-runs/3/work#payroll-source-freshness');
+  });
+
   it('says why when it can’t be marked paid here, and links back to it', async () => {
     await openSaved([row, { ...fit, exclusion: 'competing_proof' }]);
     const alert = screen.getByRole('alert');

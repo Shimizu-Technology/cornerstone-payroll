@@ -27,6 +27,7 @@ import type {
 import { overtimeMultiplier } from '@/lib/overtime';
 import { InAppLink } from '@/components/checks/InAppLink';
 import { LOST_CHECK_LABEL, paycheckPath } from '@/components/checks/lostCheck';
+import { HOLD_SECTION_ID, paymentHoldPath, REPLACE_DURING_HOLD } from '@/lib/payrollSourceHold';
 
 // ---------------------------------------------------------------------------
 // ReplaceCheckModal
@@ -49,6 +50,8 @@ interface ReplaceCheckModalProps {
   payPeriod: PayPeriod;
   payrollItem: PayrollItem;
   onReplaced: (result: ReplaceCheckResult) => void;
+  /** Payment for this payroll is on hold, while the hold rule is on. canClear: this person can clear it. */
+  hold?: { canClear: boolean; companyId: number };
 }
 
 interface FormState {
@@ -145,6 +148,7 @@ export function ReplaceCheckModal({
   payPeriod,
   payrollItem,
   onReplaced,
+  hold,
 }: ReplaceCheckModalProps) {
   const isMultiRate = useMemo(() => isMultiRateItem(payrollItem), [payrollItem]);
 
@@ -178,13 +182,14 @@ export function ReplaceCheckModal({
   // The Lost check note comes first; keep first focus on the first value, as before.
   const inputsRef = useRef<HTMLDivElement>(null);
   const noteRef = useRef<HTMLDivElement>(null);
+  const holdRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const frame = window.requestAnimationFrame(() => {
       // Move only the focus the window placed itself, never a field someone already chose.
       const active = document.activeElement;
       const unplaced = !active || active === document.body || active.getAttribute('role') === 'dialog'
-        || Boolean(noteRef.current?.contains(active));
+        || Boolean(noteRef.current?.contains(active)) || Boolean(holdRef.current?.contains(active));
       if (unplaced) inputsRef.current?.querySelector<HTMLInputElement>('input')?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
@@ -348,6 +353,16 @@ export function ReplaceCheckModal({
   const lostCheckLink = lostCheckHref
     ? <InAppLink to={lostCheckHref} onClick={() => onOpenChange(false)} className="font-semibold text-primary-700 underline">{LOST_CHECK_LABEL}</InAppLink>
     : <strong>{LOST_CHECK_LABEL}</strong>;
+  const goToHold = (): void => {
+    onOpenChange(false);
+    // The link's own page may already be open at that section, so nothing would
+    // move: go there once the closing window has given the focus back.
+    window.setTimeout(() => {
+      const section = document.getElementById(HOLD_SECTION_ID);
+      section?.scrollIntoView?.({ block: 'start' });
+      section?.focus({ preventScroll: true });
+    }, 50);
+  };
   const handleDialogOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && submitting) return;
     onOpenChange(nextOpen);
@@ -370,6 +385,16 @@ export function ReplaceCheckModal({
             reports update atomically.
           </DialogDescription>
         </DialogHeader>
+
+        {hold && (
+          <div ref={holdRef} role="note" aria-label="Payment hold" className="mb-3 rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm leading-6 text-warning-900">
+            <p>{REPLACE_DURING_HOLD}</p>
+            <InAppLink to={paymentHoldPath(hold.companyId, payPeriod.id)} onClick={goToHold}
+              className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2">
+              {hold.canClear ? 'Clear the hold' : 'See what has to be cleared'}
+            </InAppLink>
+          </div>
+        )}
 
         <div ref={noteRef} role="note" className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm leading-6 text-blue-950">
           <p><strong>This is for changing the amount.</strong> Check lost, stolen or damaged, and the amount is right? This is the wrong tool: use {lostCheckLink}{lostCheckHref ? '' : ' on the pay run\'s Paychecks tab'}. It makes a new check for the same amount.</p>

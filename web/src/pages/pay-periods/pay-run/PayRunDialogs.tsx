@@ -27,6 +27,7 @@ import { PayRunClientFiles } from './PayRunBlockers';
 import type { PayRunSectionProps } from './usePayRunController';
 
 export function PayRunDialogs({
+  paymentHold,
   unapproveAction,
   closeUnapprove,
   activeCompany,
@@ -99,7 +100,7 @@ export function PayRunDialogs({
   setTimeTrackingImportOpen,
   timeTrackingAutoPreview,
   timeTrackingImportOpen
-}: PayRunSectionProps<'dialogs'>) {
+}: PayRunSectionProps<'dialogs'> & { paymentHold?: { canClear: boolean; companyId: number } }) {
   const workerStatusAccess = useOptionalWorkerStatusAccess(Number(companyId));
   return (<>
     {unapproveAction && <ActionReasonDialog action={unapproveAction} onClose={closeUnapprove} />}
@@ -195,6 +196,7 @@ export function PayRunDialogs({
           onOpenChange={(isOpen) => { if (!isOpen) setReplacingItem(null); }}
           payPeriod={payPeriod}
           payrollItem={replacingItem}
+          hold={paymentHold}
           onReplaced={() => {
             setReplacingItem(null);
             loadPayPeriod(payPeriod.id, true);
