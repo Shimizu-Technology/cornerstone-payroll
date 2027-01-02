@@ -590,6 +590,35 @@ describe('employee app shell', () => {
     expect(card.getByText('300 Employer Set Rd')).toBeTruthy();
   });
 
+  it('brings the address card back in view after a request is sent, with what was asked', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/my-info');
+    const address = { address_line1: '100 Example Lane', city: 'Example City', state: 'GU', zip: '96910' };
+    const scrolled: Element[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this); };
+    try {
+      vi.stubGlobal('fetch', respond({
+        '/employee/links': () => Response.json([{ id: 3, company_name: 'Harbor Finch Kitchen' }]),
+        '/employee/context': () => Response.json({ features: { profile_requests: true } }),
+        '/employee/profile': () => Response.json({ address, address_request: null }),
+        '/employee/address_requests': () => Response.json({ address, address_request: { id: 9, status: 'pending', requested: { ...address, address_line1: '200 Example Lane' } } }),
+      }));
+      render(<EmployeeApp />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Request a change' }));
+      const street = screen.getByLabelText('Street address');
+      await userEvent.clear(street);
+      await userEvent.type(street, '200 Example Lane');
+      expect(scrolled).toEqual([]);
+      await userEvent.click(screen.getByRole('button', { name: 'Send request' }));
+      expect((await screen.findByTestId('address-already-asked')).textContent).toContain('200 Example Lane');
+      const card = screen.getByRole('region', { name: 'Home address' });
+      await waitFor(() => expect(scrolled.some((element) => element === card || element.contains(card) || card.contains(element))).toBe(true));
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it('asks the employee to refresh and confirm their address when it changed before an edit', async () => {
     signedIn();
     window.history.pushState({}, '', '/my-info');
@@ -608,6 +637,9 @@ describe('employee app shell', () => {
     }));
     render(<EmployeeApp />);
 
+    // The waiting request is said first, with the address asked for, so nobody sends a second one.
+    expect((await screen.findByTestId('address-already-asked')).textContent)
+      .toBe('You already asked to change it to 200 Example Lane, Example City, GU 96910. Change that one?');
     await userEvent.click(await screen.findByRole('button', { name: 'Edit request' }));
     await userEvent.click(screen.getByRole('button', { name: 'Save request' }));
     expect(await screen.findByText('Your address on file was updated after you sent this request. Cancel this request, then send a new one if your address still needs to change.')).toBeTruthy();
@@ -632,7 +664,7 @@ describe('employee app shell', () => {
     render(<EmployeeApp />);
 
     const emailCard = await screen.findByRole('region', { name: 'Contact details' });
-    await userEvent.click(within(emailCard).getByRole('button', { name: 'Change personal email' }));
+    await userEvent.click(within(emailCard).getByRole('button', { name: 'Confirm or change personal email' }));
     const address = within(emailCard).getByRole('textbox');
     await userEvent.clear(address);
     await userEvent.type(address, 'new@example.test');
@@ -960,6 +992,9 @@ describe('employee app shell', () => {
     const stub = await screen.findByRole('article');
     expect(within(stub).getByRole('heading', { level: 2, name: 'Nov 1 – 14, 2026' })).toBeTruthy();
     expect(within(stub).getByText('Paid Nov 20, 2026')).toBeTruthy();
+    // Near the top, and it goes to who to tell, which is at the end of the stub.
+    await userEvent.click(within(stub).getByTestId('stub-problem-link'));
+    expect(document.activeElement?.id).toBe('emp-stub-problem-906');
     expect(within(stub).queryByText('Pay period Nov 1 – 14, 2026')).toBeNull();
     await userEvent.click(within(stub).getAllByRole('link', { name: /^Older:/ })[0]);
     const olderStub = await screen.findByRole('article');

@@ -208,7 +208,7 @@ describe('phone clock UX pack (AP-3)', () => {
     }));
     render(<EmployeeApp />);
     const user = userEvent.setup();
-    expect(await screen.findByRole('button', { name: 'End lunch' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Back from lunch' })).toBeTruthy();
     await user.click(screen.getByRole('checkbox', { name: /completely off duty/ }));
     await user.click(screen.getByRole('button', { name: 'End lunch & clock out' }));
     const confirm = screen.getByRole('alertdialog');
@@ -273,7 +273,7 @@ describe('phone clock UX pack (AP-3)', () => {
 
     categories = Array.from({ length: 7 }, (_, i) => ({ id: String(300 + i), name: `Category ${i}`, code: `C${i}` }));
     render(<EmployeeApp />);
-    expect(await screen.findByRole('combobox', { name: 'Work category' })).toBeTruthy();
+    expect(await screen.findByRole('combobox', { name: 'Job' })).toBeTruthy();
     expect(screen.queryByTestId('clock-work-chips')).toBeNull();
   });
 

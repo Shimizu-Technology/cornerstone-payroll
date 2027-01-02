@@ -309,6 +309,21 @@ export function isBulkReviewEligible(shift: TimekeepingShiftReviewItem): boolean
   return !shift.self_review_blocked && shift.status === 'completed' && !shift.period_lock && !uncorrectedAutoClose;
 }
 
+/** Hours approved, with the overtime still waiting for a yes or no (CutoffPendingApprovals.overtime_waiting?). */
+export function isOvertimeWaiting(shift: TimekeepingShiftReviewItem): boolean {
+  return shift.current_review_status === 'approved' && shift.compensable_time.overtime_authorization_status === 'pending';
+}
+
+/** "To do": waiting, sent back for a fix, or overtime waiting. The server's CutoffPendingApprovals.to_do?. */
+export function isShiftToDo(shift: TimekeepingShiftReviewItem): boolean {
+  return shift.current_review_status === 'pending' || shift.current_review_status === 'needs_correction' || isOvertimeWaiting(shift);
+}
+
+/** Whether this reviewer can answer the overtime from the list. Locked time and their own shift open the panel instead. */
+export function canApproveOvertime(shift: TimekeepingShiftReviewItem): boolean {
+  return isOvertimeWaiting(shift) && shift.status === 'completed' && !shift.self_review_blocked && !shift.period_lock;
+}
+
 /**
  * Whether a shift can be approved in bulk. Already-approved (and other
  * non-pending) shifts are excluded because bulk Approve only accepts shifts
@@ -372,7 +387,9 @@ export function policyAttentionReasons(shift: Pick<TimekeepingShiftReviewItem, '
   return reasons;
 }
 
+/** The server decides, so the marked cards, the count and the list it opens always agree. */
 export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
+  if (shift.needs_attention !== undefined) return shift.needs_attention;
   const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return (
     isShiftStillClockedIn(shift)

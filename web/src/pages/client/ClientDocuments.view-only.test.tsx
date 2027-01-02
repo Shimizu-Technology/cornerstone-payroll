@@ -37,7 +37,7 @@ it('lets a client viewer open and download documents but not upload or delete th
   expect((await screen.findAllByText('Tax notice')).length).toBeGreaterThan(0);
   expect(screen.getByText('A manager at your company can do this.')).toBeTruthy();
   expect(screen.getAllByRole('button', { name: /Download/ }).length).toBeGreaterThan(0);
-  expect(screen.queryByRole('button', { name: /Upload Document/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Upload document/ })).toBeNull();
   expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull();
 });
 
@@ -45,7 +45,7 @@ it('keeps upload and delete for a client manager', async () => {
   render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
 
   expect((await screen.findAllByText('Tax notice')).length).toBeGreaterThan(0);
-  expect(screen.getByRole('button', { name: /Upload Document/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Upload document/ })).toBeTruthy();
   expect(screen.getAllByRole('button', { name: /Delete/ }).length).toBeGreaterThan(0);
 });
 
@@ -57,11 +57,11 @@ it('names every upload field by its label', async () => {
   expect((screen.getByLabelText('Title') as HTMLInputElement).tagName).toBe('INPUT');
   expect(screen.getByRole('combobox', { name: 'Category' })).toBeTruthy();
   expect(await screen.findByRole('option', { name: 'Robin Lantern' })).toBeTruthy();
-  expect(screen.getByRole('combobox', { name: 'Employee' })).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'Who it’s about' })).toBeTruthy();
   expect(screen.getByRole('textbox', { name: 'Notes' })).toBeTruthy();
-  const dropZone = screen.getByRole('button', { name: 'File Drag and drop files here, or click to browse' });
+  const dropZone = screen.getByRole('button', { name: /^File .*Choose files/ });
   const note = document.getElementById(dropZone.getAttribute('aria-describedby') ?? '');
-  expect(note?.textContent).toMatch(/^Accepted: PDF.*25 MB each/);
+  expect(note?.textContent).toMatch(/^PDF.*25 MB each/);
 });
 
 it('brings Upload into view once files are picked, so it is never left below the screen', async () => {
@@ -77,7 +77,7 @@ it('brings Upload into view once files are picked, so it is never left below the
     fireEvent.change(input, { target: { files: [new File(['x'], 'w4-signed.pdf', { type: 'application/pdf' })] } });
     expect(await screen.findByText('w4-signed.pdf')).toBeTruthy();
     expect(scrolled).toHaveLength(1);
-    expect(scrolled[0].contains(screen.getByRole('button', { name: /Upload Document/ }))).toBe(true);
+    expect(scrolled[0].contains(screen.getByRole('button', { name: /Upload document/ }))).toBe(true);
 
     // Removing the file doesn't move the page.
     fireEvent.click(screen.getByRole('button', { name: 'Remove w4-signed.pdf' }));
@@ -90,7 +90,7 @@ it('brings Upload into view once files are picked, so it is never left below the
 it('points someone looking for W-2s to the W-2 card on Reports', async () => {
   mocks.list.mockResolvedValue({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 25 } });
   render(<MemoryRouter><ClientDocuments /></MemoryRouter>);
-  expect(await screen.findByText('No uploaded documents yet')).toBeTruthy();
+  expect(await screen.findByText('No documents yet. Files you send show here.')).toBeTruthy();
   const link = screen.getByRole('link', { name: 'Your staff’s W-2s on Reports' });
   expect(link.getAttribute('href')).toBe('/reports#staff-w2s');
   expect(link.parentElement?.textContent).toContain('Looking for your staff’s W-2s?');

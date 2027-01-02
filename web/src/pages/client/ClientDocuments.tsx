@@ -5,7 +5,7 @@ import { SubmissionDocumentGroups } from '@/components/documents/SubmissionDocum
 import { uploadDocumentBatches } from '@/lib/document-upload-batches';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Download, Eye, FileText, FileUp, ShieldCheck, Trash2, UploadCloud, Users, X } from 'lucide-react';
+import { Download, Eye, FileText, FileUp, Trash2, UploadCloud, X } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -23,19 +23,23 @@ import type { ClientDocument, ClientDocumentListMeta } from '@/services/api';
 import type { Employee } from '@/types';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { useFirmName } from '@/hooks/useFirmName';
+import { useCompany } from '@/contexts/CompanyContext';
+import { useOptionalEntitlements } from '@/hooks/useEntitlements';
+import { CLIENT_PORTAL_MODULE, clientFileSending } from '@/lib/clientFileSending';
 
 const documentCategories = [
-  { value: 'payroll_source', label: 'Payroll Source' },
-  { value: 'payroll_review', label: 'Payroll Review Draft' },
-  { value: 'employee_onboarding', label: 'W-4 / W-9 / Onboarding' },
-  { value: 'tax_notice', label: 'Tax Notice' },
-  { value: 'direct_deposit', label: 'Direct Deposit' },
-  { value: 'identity', label: 'Identity' },
+  { value: 'payroll_source', label: 'Hours or pay for a payroll' },
+  { value: 'payroll_review', label: 'Payroll draft' },
+  { value: 'employee_onboarding', label: 'W-4, W-9 or new hire papers' },
+  { value: 'tax_notice', label: 'Tax notice' },
+  { value: 'direct_deposit', label: 'Direct deposit' },
+  { value: 'identity', label: 'ID' },
   { value: 'insurance', label: 'Insurance' },
-  { value: 'misc', label: 'Miscellaneous' },
+  { value: 'misc', label: 'Something else' },
 ];
 const ACCEPTED_UPLOAD_TYPES = '.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx';
-const MAX_UPLOAD_NOTE = 'Accepted: PDF, Office docs, spreadsheets, text files, and common images up to 25 MB each. Select multiple files; larger selections upload in smaller groups. Macros are not supported.';
+const MAX_UPLOAD_NOTE = 'PDF, Word, Excel or photos, up to 25 MB each.';
 
 function categoryLabel(value: string) {
   return documentCategories.find((category) => category.value === value)?.label || value;
@@ -49,6 +53,10 @@ function formatFileSize(bytes: number) {
 export function ClientDocuments() {
   const fieldId = useId();
   const viewOnly = useClientViewOnly();
+  const firm = useFirmName();
+  const { activeCompany } = useCompany();
+  const { permitsCompanyModule } = useOptionalEntitlements();
+  const sendsPayrollFiles = clientFileSending(activeCompany, permitsCompanyModule(CLIENT_PORTAL_MODULE, activeCompany?.id)).on;
   const [documents, setDocuments] = useState<ClientDocument[]>([]);
   const [documentsMeta, setDocumentsMeta] = useState<ClientDocumentListMeta | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -80,9 +88,8 @@ export function ClientDocuments() {
     [employees]
   );
 
-  // Totals come from the server so they stay right when only the first page is loaded.
+  // From the server, so it stays right when only the first page is loaded.
   const totalDocuments = documentsMeta?.total_count ?? documents.length;
-  const employeeScopedDocuments = documentsMeta?.employee_linked_count ?? documents.filter((document) => document.employee_id).length;
   const selectedFiles = form.files;
   const selectedFileCount = selectedFiles.length;
   const totalSelectedFileSize = selectedFiles.reduce((sum, file) => sum + file.size, 0);
@@ -248,80 +255,19 @@ export function ClientDocuments() {
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
         {success && <ActionFeedback tone="success" message={success} />}
 
-        <div className="grid gap-4 md:grid-cols-3">
-          <MiniStat
-            title="Stored in portal"
-            value={totalDocuments.toLocaleString()}
-            detail="Files available to your payroll team"
-            icon={<ShieldCheck className="h-5 w-5" />}
-          />
-          <MiniStat
-            title="Employee-linked"
-            value={employeeScopedDocuments.toLocaleString()}
-            detail="Attached to a specific employee record"
-            icon={<Users className="h-5 w-5" />}
-          />
-          <MiniStat
-            title="Accepted formats"
-            value="11"
-            detail="PDF, Office docs, spreadsheets, text, and images"
-            icon={<FileText className="h-5 w-5" />}
-          />
-        </div>
-
         <Card>
           <CardHeader>
-            <CardTitle>Upload document</CardTitle>
+            <CardTitle>{viewOnly ? 'Sending files' : `Send a file to ${firm}`}</CardTitle>
             <CardDescription>
-              Share onboarding paperwork, tax notices, and supporting records with your payroll team.
+              For papers like a W-4 or a tax notice.{sendsPayrollFiles && <> Hours and tips go in <Link className="font-medium text-primary-800 underline underline-offset-2" to="/payroll-files">Pay period files</Link>.</>}
             </CardDescription>
           </CardHeader>
           <CardContent>
             {viewOnly ? <ViewOnlyNotice /> : (
             <form onSubmit={handleUpload} className="grid gap-5 md:grid-cols-2">
               <fieldset disabled={uploading} className="col-span-full grid min-w-0 gap-5 md:grid-cols-2">
-              <div className="md:col-span-2 grid gap-5 md:grid-cols-3 md:items-start">
-                <div>
-                  <label htmlFor={`${fieldId}-title`} className="mb-1 block text-sm font-medium text-gray-700">Title</label>
-                  <Input
-                    id={`${fieldId}-title`}
-                    value={form.title}
-                    onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
-                    placeholder={supportsSingleTitle ? 'Optional document title' : 'Used for single-file uploads only'}
-                    disabled={!supportsSingleTitle}
-                    helperText={
-                      supportsSingleTitle
-                        ? undefined
-                        : 'When you upload multiple files together, each file keeps its own original filename.'
-                    }
-                  />
-                </div>
-                <div>
-                  <label htmlFor={`${fieldId}-category`} className="mb-1 block text-sm font-medium text-gray-700">Category</label>
-                  <Select id={`${fieldId}-category`} value={form.category} onChange={(e) => setForm((prev) => ({ ...prev, category: e.target.value }))}>
-                    {documentCategories.map((category) => (
-                      <option key={category.value} value={category.value}>
-                        {category.label}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-
-                <div>
-                  <label htmlFor={`${fieldId}-employee`} className="mb-1 block text-sm font-medium text-gray-700">Employee</label>
-                  <Select id={`${fieldId}-employee`} value={form.employee_id} onChange={(e) => setForm((prev) => ({ ...prev, employee_id: e.target.value }))}>
-                    <option value="">General company document</option>
-                    {employeeOptions.map((employee) => (
-                      <option key={employee.value} value={employee.value}>
-                        {employee.label}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-              </div>
-
               <div className="md:col-span-2">
-                <p id={`${fieldId}-file`} className="mb-2 block text-center text-sm font-medium text-gray-700">File</p>
+                <p id={`${fieldId}-file`} className="mb-1 block text-sm font-medium text-gray-700">File</p>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -346,7 +292,7 @@ export function ClientDocuments() {
                     setIsDragActive(false);
                     pickFiles(Array.from(e.dataTransfer.files || []));
                   }}
-                  className={`mx-auto flex w-full max-w-2xl flex-col items-center justify-center rounded-2xl border border-dashed px-5 py-9 text-center transition-all ${
+                  className={`flex w-full flex-col items-center justify-center rounded-2xl border border-dashed px-5 py-6 text-center transition-all ${
                     isDragActive
                       ? 'border-primary-500 bg-primary-50 text-primary-800'
                       : 'border-neutral-300 bg-[radial-gradient(circle_at_top,rgba(59,130,246,0.08),transparent_55%),linear-gradient(to_bottom,#fafafa,#ffffff)] hover:border-primary-300 hover:bg-primary-50/60'
@@ -358,11 +304,11 @@ export function ClientDocuments() {
                   <p id={`${fieldId}-file-status`} className="mt-3 text-sm font-medium text-neutral-900">
                     {selectedFileCount > 0
                       ? `${selectedFileCount} file${selectedFileCount === 1 ? '' : 's'} selected`
-                      : 'Drag and drop files here, or click to browse'}
+                      : <><span className="sm:hidden">Choose files or take a photo</span><span className="hidden sm:inline">Choose files, or drag them here</span></>}
                   </p>
                   <p id={`${fieldId}-file-note`} className="mt-1 text-xs text-neutral-500">
                     {selectedFileCount > 0
-                      ? `${formatFileSize(totalSelectedFileSize)} total • You can upload mixed file types together`
+                      ? `${formatFileSize(totalSelectedFileSize)} in all`
                       : MAX_UPLOAD_NOTE}
                   </p>
                   {selectedFileCount > 0 && (
@@ -372,7 +318,7 @@ export function ClientDocuments() {
                   )}
                 </button>
                 {selectedFileCount > 0 ? (
-                  <div className="mx-auto mt-4 grid w-full max-w-2xl gap-2">
+                  <div className="mt-4 grid w-full gap-2">
                     {selectedFiles.map((file) => {
                       const fileKey = `${file.name}-${file.size}`;
                       return (
@@ -396,6 +342,41 @@ export function ClientDocuments() {
                 ) : null}
               </div>
 
+              <div className="md:col-span-2 grid gap-5 md:grid-cols-3 md:items-start">
+                <div>
+                  <label htmlFor={`${fieldId}-title`} className="mb-1 block text-sm font-medium text-gray-700">Title</label>
+                  <Input
+                    id={`${fieldId}-title`}
+                    value={form.title}
+                    onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
+                    placeholder={supportsSingleTitle ? 'Optional' : 'Each file keeps its own name'}
+                    disabled={!supportsSingleTitle}
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`${fieldId}-category`} className="mb-1 block text-sm font-medium text-gray-700">Category</label>
+                  <Select id={`${fieldId}-category`} value={form.category} onChange={(e) => setForm((prev) => ({ ...prev, category: e.target.value }))}>
+                    {documentCategories.map((category) => (
+                      <option key={category.value} value={category.value}>
+                        {category.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div>
+                  <label htmlFor={`${fieldId}-employee`} className="mb-1 block text-sm font-medium text-gray-700">Who it’s about</label>
+                  <Select id={`${fieldId}-employee`} value={form.employee_id} onChange={(e) => setForm((prev) => ({ ...prev, employee_id: e.target.value }))}>
+                    <option value="">The whole company</option>
+                    {employeeOptions.map((employee) => (
+                      <option key={employee.value} value={employee.value}>
+                        {employee.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+
               <div className="md:col-span-2">
                 <label htmlFor={`${fieldId}-notes`} className="mb-1 block text-sm font-medium text-gray-700">Notes</label>
                 <Textarea
@@ -403,17 +384,17 @@ export function ClientDocuments() {
                   value={form.notes}
                   onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
                   rows={3}
-                  placeholder="Optional notes for payroll team"
+                  placeholder="Optional"
                 />
               </div>
 
               <div ref={uploadRowRef} className="md:col-span-2 flex scroll-mb-4 flex-col gap-3 rounded-2xl border border-neutral-200 bg-neutral-50/70 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-sm text-neutral-600">
-                  Uploaded files stay with your company and can be previewed or downloaded again whenever needed.
+                  You can open or download it again below at any time.
                 </p>
                 <Button type="submit" disabled={uploading}>
                   <FileUp className="mr-2 h-4 w-4" />
-                  {uploading ? `Uploading ${selectedFileCount || ''} file${selectedFileCount === 1 ? '' : 's'}...` : 'Upload Document'}
+                  {uploading ? `Uploading ${selectedFileCount || ''} file${selectedFileCount === 1 ? '' : 's'}...` : 'Upload document'}
                 </Button>
               </div>
               {uploading && <p role="status" aria-live="polite" className="text-sm text-neutral-600">{uploadProgress}</p>}
@@ -427,7 +408,7 @@ export function ClientDocuments() {
           <CardHeader>
             <CardTitle>Uploaded documents</CardTitle>
             <CardDescription>
-              Review everything shared with payroll, including company-wide files and employee-specific documents.
+              Everything shared with {firm}, for the whole company or one person.
             </CardDescription>
             {/* People look for W-2s here; they're on Reports for every client login. */}
             <p className="text-sm text-neutral-700">
@@ -438,13 +419,7 @@ export function ClientDocuments() {
             {loading ? (
               <div className="py-12 text-center text-sm text-gray-500">Loading documents...</div>
             ) : documents.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-neutral-300 bg-neutral-50/70 px-6 py-14 text-center">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-primary-700 shadow-sm">
-                  <UploadCloud className="h-6 w-6" />
-                </div>
-                <p className="mt-4 text-sm font-medium text-neutral-900">No uploaded documents yet</p>
-                <p className="mt-1 text-sm text-neutral-500">Your uploaded files will appear here after the first successful upload.</p>
-              </div>
+              <p className="py-4 text-sm text-neutral-600">No documents yet. Files you send show here.</p>
             ) : (
               <>
                 <SubmissionDocumentGroups documents={documents} onPreview={handlePreview} onDownload={handleDownload} />
@@ -457,11 +432,11 @@ export function ClientDocuments() {
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate font-semibold text-neutral-950">{document.title}</p>
-                          {document.archived_at && <p className="text-sm font-medium text-neutral-600">File archived · kept as evidence</p>}
+                          {document.archived_at && <p className="text-sm font-medium text-neutral-600">No longer in use, kept on record</p>}
                           <p className="mt-1 truncate text-sm text-neutral-500">{document.file_name} · {formatFileSize(document.file_size)}</p>
                           <div className="mt-4 grid grid-cols-2 gap-3">
                             <MobileField label="Category" value={categoryLabel(document.category)} />
-                            <MobileField label="Employee" value={document.employee_name || 'General'} />
+                            <MobileField label="About" value={document.employee_name || 'The whole company'} />
                             <MobileField label="Uploaded by" value={document.uploaded_by_name || '—'} />
                             <MobileField label="Uploaded" value={formatGuamDate(document.created_at) || '—'} />
                           </div>
@@ -492,7 +467,7 @@ export function ClientDocuments() {
                   <TableRow>
                     <TableHead>Title</TableHead>
                     <TableHead>Category</TableHead>
-                    <TableHead>Employee</TableHead>
+                    <TableHead>About</TableHead>
                     <TableHead>Uploaded by</TableHead>
                     <TableHead>Uploaded</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
@@ -504,12 +479,12 @@ export function ClientDocuments() {
                       <TableCell>
                         <div>
                           <p className="font-medium text-gray-900">{document.title}</p>
-                          {document.archived_at && <p className="text-sm font-medium text-neutral-600">File archived · kept as evidence</p>}
+                          {document.archived_at && <p className="text-sm font-medium text-neutral-600">No longer in use, kept on record</p>}
                           <p className="text-xs text-gray-500">{document.file_name} · {formatFileSize(document.file_size)}</p>
                         </div>
                       </TableCell>
                       <TableCell>{categoryLabel(document.category)}</TableCell>
-                      <TableCell>{document.employee_name || 'General company document'}</TableCell>
+                      <TableCell>{document.employee_name || 'The whole company'}</TableCell>
                       <TableCell>{document.uploaded_by_name || '—'}</TableCell>
                       <TableCell>{formatGuamDateTime(document.created_at)}</TableCell>
                       <TableCell className="text-right">
@@ -571,30 +546,5 @@ export function ClientDocuments() {
         }}
       />
     </div>
-  );
-}
-
-function MiniStat({
-  title,
-  value,
-  detail,
-  icon,
-}: {
-  title: string;
-  value: string;
-  detail: string;
-  icon: React.ReactNode;
-}) {
-  return (
-    <Card>
-      <CardContent className="pt-6">
-        <div className="flex items-start justify-between">
-          <p className="text-sm font-medium text-neutral-500">{title}</p>
-          <div className="rounded-xl bg-primary-50 p-2 text-primary-700">{icon}</div>
-        </div>
-        <p className="mt-3 text-3xl font-semibold tracking-tight text-neutral-900">{value}</p>
-        <p className="mt-1.5 text-sm text-neutral-500">{detail}</p>
-      </CardContent>
-    </Card>
   );
 }

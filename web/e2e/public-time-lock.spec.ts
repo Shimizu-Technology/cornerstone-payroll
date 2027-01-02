@@ -212,7 +212,7 @@ for (const viewport of VIEWPORTS) {
       await page.route('**/api/v1/admin/timekeeping_cutoff', (route) => route.fulfill(json({ enabled: false, can_manage: false, cutoff: null, notice: null })));
       await page.route('**/api/v1/admin/timekeeping_period_locks', (route) => route.fulfill(json({ error: 'Not found' }, 404)));
       await page.goto('/companies/1/timekeeping-review');
-      await expect(page.getByRole('region', { name: 'Shift summary' })).toBeVisible();
+      await expect(page.getByTestId('review-filter-chips')).toBeVisible();
       await expect(page.getByTestId('time-lock-panel')).toBeHidden();
     });
 

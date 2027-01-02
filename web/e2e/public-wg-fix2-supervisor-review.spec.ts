@@ -137,7 +137,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText(/You can still lock its time below/)).toBeVisible();
       const card = page.getByTestId('time-lock-panel');
       await expect(card).toBeVisible();
-      await expect(page.getByRole('region', { name: 'Shift summary' })).toHaveCount(0);
+      await expect(page.getByTestId('review-filter-chips')).toHaveCount(0);
       await capture(page, '01-org-admin-time-lock', viewport.width);
 
       await card.getByRole('button', { name: 'Lock dates' }).click();

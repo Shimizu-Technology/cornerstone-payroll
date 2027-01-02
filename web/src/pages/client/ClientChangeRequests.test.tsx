@@ -135,8 +135,10 @@ it('explains what change requests are and how to ask for one when there are none
   expect(await screen.findByText('No change requests yet.')).toBeTruthy();
   expect(screen.getByText(/Tasa Practice reviews the change before payroll uses it/)).toBeTruthy();
   expect(screen.queryByText(/Address changes employees ask for/)).toBeNull();
-  // One in "Someone left?" above, one in how to ask for a change.
-  expect(screen.getAllByRole('link', { name: 'Employees' }).map(link => link.getAttribute('href'))).toEqual(['/employees', '/employees']);
+  // The button at the top is the one way in; the links below say where else to go.
+  expect(screen.getByRole('link', { name: 'Ask for a change' }).getAttribute('href')).toContain('/employees');
+  // Nothing to search or pick yet.
+  expect(screen.queryByRole('textbox', { name: 'Search employees' })).toBeNull();
   expect(screen.queryByText('No change requests found.')).toBeNull();
 });
 
@@ -154,11 +156,15 @@ it('tells a login that can only look who asks for changes, not how to ask for on
 });
 
 it('says no requests match when filters hide them', async () => {
-  api.list.mockResolvedValue({ data: [], meta: { ...meta, total_count: 0 } });
+  api.list.mockResolvedValueOnce({ data: [], meta: { ...meta, total_count: 0 } });
   open('/change-requests');
   await screen.findByText('No change requests yet.');
   expect(screen.getByText(/Address changes employees ask for in the employee app appear here too/)).toBeTruthy();
+  cleanup();
 
+  api.list.mockResolvedValueOnce({ data: [request], meta }).mockResolvedValue({ data: [], meta: { ...meta, total_count: 0 } });
+  open('/change-requests');
+  await screen.findByText('Request #1');
   fireEvent.change(screen.getByRole('combobox', { name: 'Request status' }), { target: { value: 'approved' } });
   expect(await screen.findByText('No change requests match these filters.')).toBeTruthy();
 });

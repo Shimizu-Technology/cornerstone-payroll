@@ -73,7 +73,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
       setReloading(false);
       if (data.invite_batch) showGroup(data.invite_batch);
     }).catch(() => {
-      if (current) setLoadError('Could not load the company rollout. Try again.');
+      if (current) setLoadError('Could not load this page. Try again.');
     });
     return () => { current = false; };
   }, [getRollout, attempt, showGroup]);
@@ -94,7 +94,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
       )} />
       <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
         {loadError && <div className="flex flex-wrap items-center gap-2"><p role="alert" className="text-sm text-danger-700">{loadError}</p><Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button></div>}
-        {!rollout && !loadError && <WorkspaceLoader label="Loading rollout" />}
+        {!rollout && !loadError && <WorkspaceLoader label="Loading employee app" />}
         {rollout && <>
           {!rollout.enabled && (
             <div role="status" className="space-y-1 rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm text-neutral-800">
@@ -135,11 +135,12 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
                 </p>
               )}
               <div className="grid gap-3 lg:grid-cols-3">
-                <EmployeeTasks title="Locked sign-ups" rows={rollout.todo.locked} recordPath={recordPath} detail={(row) => `Locked until ${formatEmployeeAppDate(row.locked_until, true)} (Guam time)`} />
+                <EmployeeTasks title="Locked out of sign-up" rows={rollout.todo.locked} recordPath={recordPath} detail={(row) => `Locked until ${formatEmployeeAppDate(row.locked_until, true)} (Guam time)`} />
                 <EmployeeTasks title="Missing contact details" rows={rollout.todo.needs_contact_details} recordPath={recordPath} />
                 <EmployeeTasks title="Expiring or expired invites" rows={rollout.todo.expiring} recordPath={recordPath}
                   detail={(row) => `${row.expired ? 'Expired' : 'Expires'} ${formatEmployeeAppDate(row.invite_expires_at, true)} (Guam time)`} />
                 {audience === 'admin' && <EmployeeTasks title="Sign-up resets to finish" rows={rollout.todo.reset_pending} recordPath={recordPath} />}
+                {rollout.todo.cleanup.length > 0 && <EmployeeTasks title="People who left: last day missing" rows={rollout.todo.cleanup} recordPath={recordPath} />}
               </div>
               <div className="flex flex-wrap gap-x-4">
                 <Link className={textLink} to={employeeContactDetailsPath(companyId)}>Open contact details</Link>
@@ -149,15 +150,6 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
           </Card>
           {rollout.can_print_codes === true && rollout.enabled && <PrintedCodeWave rollout={rollout} companyId={companyId} companyName={companyName}
             audience={audience} recordPath={recordPath} refresh={refresh} />}
-          <Card>
-            <CardHeader>
-              <CardTitle>Cleanup report</CardTitle>
-              <CardDescription>Review inactive employees with no termination date.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <EmployeeTasks title="Missing termination date" rows={rollout.todo.cleanup} recordPath={recordPath} />
-            </CardContent>
-          </Card>
         </>}
       </div>
     </div>
@@ -176,7 +168,7 @@ function EmployeeTasks<Row extends { id: number; name: string }>({ title, rows, 
         <span className="inline-flex items-center">{title} ({rows.length})</span>
       </summary>
       {rows.length === 0 ? <p className="pb-3 text-sm text-neutral-600">No employees to review.</p> : (
-        <ul className="max-h-64 divide-y divide-neutral-100 overflow-y-auto pb-1">
+        <ul className="divide-y divide-neutral-100 pb-1">
           {rows.map((row) => (
             <li key={row.id} className="pb-2">
               <Link className={textLink} to={recordPath(row.id)}>{row.name}</Link>
@@ -269,7 +261,7 @@ function PrintedCodeWave({ rollout, companyId, companyName, audience, recordPath
           {matches.length === 0 ? (
             <p className="text-sm text-neutral-600">{query ? 'No matching employees.' : 'No employees are ready for a printed code.'}</p>
           ) : (
-            <ul className="max-h-72 divide-y divide-neutral-100 overflow-auto rounded-xl border border-neutral-200">
+            <ul className="divide-y divide-neutral-100 rounded-xl border border-neutral-200">
               {matches.map((employee) => {
                 const checked = selected.includes(employee.id);
                 return (

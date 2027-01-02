@@ -33,7 +33,7 @@ it('asks before "Ask" leaves unsaved choices, and stays when told to', async () 
   const router = renderAt();
   fireEvent.change(await screen.findByLabelText('Payroll finalized'), { target: { value: 'off' } });
   fireEvent.click(screen.getByRole('button', { name: 'Ask Tasa Bookkeeping' }));
-  expect(confirm).toHaveBeenCalledWith('You haven’t saved your notification choices. Leave without saving them?');
+  expect(confirm).toHaveBeenCalledWith('You haven’t saved your email choices. Leave without saving them?');
   expect(router.state.location.pathname).toBe('/notifications');
   expect((screen.getByLabelText('Payroll finalized') as HTMLSelectElement).value).toBe('off');
   // Staying leaves no half-written message behind in Messages.

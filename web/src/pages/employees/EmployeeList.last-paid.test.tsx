@@ -66,7 +66,8 @@ describe('Employee list last paid', () => {
     sign();
     open();
     // Once on the phone card, once in the table.
-    expect(await screen.findAllByText('Dec 31, 2026')).toHaveLength(2);
+    expect(await screen.findByText('Last paid Dec 31, 2026')).toBeTruthy();
+    expect(screen.getAllByText('Dec 31, 2026')).toHaveLength(1);
     expect(screen.getAllByText('Not paid yet')).toHaveLength(2);
     expect(api[who as 'staff' | 'client']).toHaveBeenLastCalledWith(expect.objectContaining({ include_last_paid: true }));
     expect(screen.queryByText('These people may have left')).toBeNull();
@@ -78,8 +79,8 @@ describe('Employee list last paid', () => {
     api.staff.mockResolvedValue(ahead);
     api.client.mockResolvedValue(ahead);
     open();
-    const [card, cell] = await screen.findAllByText('Jan 4, 2999');
-    expect(card.parentElement!.textContent).toBe('PaydayJan 4, 2999');
+    const cell = await screen.findByText('Jan 4, 2999');
+    expect(screen.getByText('Payday Jan 4, 2999', { selector: 'p' })).toBeTruthy();
     expect(cell.parentElement!.textContent).toBe('Payday Jan 4, 2999');
   });
 

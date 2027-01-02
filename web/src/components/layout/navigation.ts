@@ -109,7 +109,6 @@ import {
   FileCheck2,
   type LucideIcon,
   UserPlus,
-  UserRoundPlus,
 } from 'lucide-react';
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
 import type { TaxPracticeContext } from '@/services/tax-practice';
@@ -915,7 +914,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   // ── Time & shifts (selected client) ──────────────────────────────────
   {
     id: 'timekeeping-today',
-    label: "Today & Who's Working",
+    label: "Today & who's working",
     description: 'Actionable timekeeping attention list and live Who’s Working board.',
     group: 'time',
     scope: 'client',
@@ -1444,8 +1443,9 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'portal-team-access',
-    label: 'Team Access',
-    description: 'Manage who on your team can access the client portal.',
+    label: 'Who can sign in',
+    formerLabel: 'Team Access',
+    description: 'See who at your company can sign in, and ask for a change.',
     group: 'client_setup',
     scope: 'client',
     href: () => '/team-access',
@@ -1468,17 +1468,6 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => ctx.isClient,
     icon: ShieldCheck,
     keywords: ['support access', 'firm visits', 'who opened my portal', 'view as', 'audit', 'logs'],
-  },
-  {
-    id: 'settings-give-coworker-access',
-    label: 'Give a coworker access',
-    description: 'Ask your payroll firm to set up a login for someone at your company. Only the firm creates logins.',
-    group: 'client_setup',
-    scope: 'client',
-    href: () => '/give-coworker-access',
-    visible: canAskForCoworkerAccess,
-    icon: UserRoundPlus,
-    keywords: ['add user', 'add a user', 'invite coworker', 'coworker', 'new login', 'give access', 'team access', 'add someone'],
   },
 
   // ── Your firm (all clients; folded) ──────────────────────────────────

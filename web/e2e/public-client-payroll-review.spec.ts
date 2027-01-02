@@ -260,8 +260,8 @@ for (const viewport of VIEWPORTS) {
     test('with firm tools off, the home page also says the firm is working on the change', async ({ page }) => {
       await mockClient(page, 'changed', { firmOps: false });
       await page.goto('/app');
-      await expect(page.getByRole('heading', { name: 'Needs your attention' })).toBeVisible();
-      await expect(page.getByText('Next payroll · Dec 14 – 27, 2026')).toBeVisible();
+      await expect(page.getByRole('heading', { name: after ? 'Next payroll' : 'Needs your attention' })).toBeVisible();
+      await expect(page.getByText(after ? 'Dec 14 – 27, 2026' : 'Next payroll · Dec 14 – 27, 2026', { exact: true }).first()).toBeVisible();
       if (after) {
         await expect(page.getByText(`You asked for a change. ${FIRM} is working on it. This payroll isn’t approved yet.`).first()).toBeVisible();
         await expect(page.getByText('No payroll needs your approval right now.')).toHaveCount(0);

@@ -33,7 +33,7 @@ const NUMBER_FIELDS: { field: PolicyNumberField; label: string; hint?: string }[
   { field: 'stale_shift_post_schedule_hours', label: '…or this long past the scheduled end' },
   {
     field: 'unscheduled_long_shift_hours',
-    label: 'Flag an unscheduled shift for the manager after',
+    label: 'Flag a shift that isn’t on the schedule for the manager after',
     hint: 'Must be less than the “still working” hours.',
   },
   { field: 'late_delivery_review_seconds', label: 'Flag a kiosk punch that reached the server late by more than' },

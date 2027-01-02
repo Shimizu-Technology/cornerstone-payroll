@@ -466,7 +466,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
   const time = [
     ...(timekeeping && clientGrants
       ? [
-          ...(leaveRequests ? [item("Today & Who's Working", '/companies/7/timekeeping-today', 'lucide-sun')] : []),
+          ...(leaveRequests ? [item("Today & who's working", '/companies/7/timekeeping-today', 'lucide-sun')] : []),
           item('Review shifts', '/companies/7/timekeeping-review', 'lucide-clock'),
           item('Weekly schedule', '/companies/7/timekeeping-schedule', 'lucide-calendar-plus'),
           item("Who's working", '/companies/7/timekeeping-team', 'lucide-users-round'),
@@ -611,9 +611,8 @@ function expectedClientSections({ portals = true, employeePortalEnabled = true, 
       section: 'Settings',
       items: [
         ...(showEmployeeApp && !viewer ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
-        ...(teamAccess ? [item('Team Access', '/team-access', 'lucide-user-cog')] : []),
+        ...(teamAccess ? [item('Who can sign in', '/team-access', 'lucide-user-cog')] : []),
         item('Visits from your payroll firm', '/support-access', 'lucide-shield-check'),
-        ...(coworkerAccess ? [item('Give a coworker access', '/give-coworker-access', 'lucide-user-round-plus')] : []),
       ],
     },
   ];
@@ -683,9 +682,9 @@ function beforeRegroupHrefs(role: TestRole, clientKind: ClientKind): string[] {
 
 /** Buried pages the regroup surfaces, each shown only to people its own route already lets in. */
 function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
-  // Give a coworker access (Dec 2026): a client manager asks the firm for a login. It's under People and Settings,
+  // Give a coworker access (Dec 2026): a client manager asks the firm for a login. It's under People, once,
   // only where the plan lets the client portal send messages (Portals & HR).
-  if (role === 'client') return clientKind === 'no_portals' ? [] : ['/give-coworker-access', '/give-coworker-access'];
+  if (role === 'client') return clientKind === 'no_portals' ? [] : ['/give-coworker-access'];
   return [
     // Company policies and Licenses & certificates: payroll staff on a client whose plan has Portals & HR.
     ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),
@@ -1747,7 +1746,7 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     const employeeQueryTitles = readCommandTitles(dialog);
     expect(employeeQueryTitles).toContain('Employees');
     expect(employeeQueryTitles).toContain('Loans & deductions');
-    expect(employeeQueryTitles).toContain('Add Employee');
+    expect(employeeQueryTitles).toContain('Add employee');
     const employeeSwitchClientMatches = employeeQueryTitles.filter((title) =>
       ['Demo Client', 'Harbor Bakery LLC', 'Pacific Cafe', 'Island Logistics', 'Coral Dental'].includes(title),
     );

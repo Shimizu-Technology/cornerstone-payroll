@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildNavigationContext, getVisibleNavigationEntries, type NavigationCompany } from './navigation';
 
-const IDS = ['people-give-coworker-access', 'settings-give-coworker-access'];
+const IDS = ['people-give-coworker-access'];
 
 function coworkerEntries(company: NavigationCompany, clientAccessLevel: 'manager' | 'viewer' = 'manager',
   { supportSession = false, portals = true }: { supportSession?: boolean; portals?: boolean } = {}): string[] {
@@ -19,11 +19,11 @@ function coworkerEntries(company: NavigationCompany, clientAccessLevel: 'manager
     activeOrganizationId: 1,
     supportSession,
   });
-  return getVisibleNavigationEntries(ctx, { includeSearchOnly: true }).map((entry) => entry.id).filter((id) => IDS.includes(id));
+  return getVisibleNavigationEntries(ctx, { includeSearchOnly: true }).map((entry) => entry.id).filter((id) => id.includes('coworker'));
 }
 
 describe('Give a coworker access in the menus', () => {
-  it('shows both entries to a client manager on a site that can send messages', () => {
+  it('shows one entry, under People, to a client manager on a site that can send messages', () => {
     expect(coworkerEntries({ id: 7, active: true })).toEqual(IDS);
   });
 
@@ -33,15 +33,15 @@ describe('Give a coworker access in the menus', () => {
     ['a practice copy', { id: 7, active: true, practice_portal: true }, 'manager'],
     ['a read-only workspace', { id: 7, active: true, test_workspace_read_only: true }, 'manager'],
     ['a closed client', { id: 7, active: false }, 'manager'],
-  ] as const)('hides both entries for %s, where it is blocked', (_label, company, level) => {
+  ] as const)('hides it for %s, where it is blocked', (_label, company, level) => {
     expect(coworkerEntries(company, level)).toEqual([]);
   });
 
-  it('hides both entries, in the menu and in Find, when the plan has no client portal messages', () => {
+  it('hides it, in the menu and in Find, when the plan has no client portal messages', () => {
     expect(coworkerEntries({ id: 7, active: true }, 'manager', { portals: false })).toEqual([]);
   });
 
-  it('hides both entries in a Sign in as or View As session', () => {
+  it('hides it in a Sign in as or View As session', () => {
     expect(coworkerEntries({ id: 7, active: true }, 'manager', { supportSession: true })).toEqual([]);
   });
 });

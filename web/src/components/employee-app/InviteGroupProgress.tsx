@@ -167,7 +167,7 @@ function ResultList({ rows, recordPath, tone }: {
   tone: 'problem' | 'ok';
 }) {
   return (
-    <ul className="max-h-64 divide-y divide-neutral-100 overflow-y-auto">
+    <ul className="divide-y divide-neutral-100">
       {rows.map((row) => (
         <li key={row.id} className="py-1.5 text-sm [overflow-wrap:anywhere]">
           <Link className={textLink} to={recordPath(row.id)}>{row.name}</Link>

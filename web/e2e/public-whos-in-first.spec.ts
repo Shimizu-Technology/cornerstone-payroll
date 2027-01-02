@@ -118,8 +118,8 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/companies/1/timekeeping-today');
       const whosWorking = page.getByTestId('whos-working-board');
       await expectAbove(page, whosWorking, page.getByTestId('today-attention'));
-      await expectAbove(page, page.getByTestId('today-attention'), page.getByRole('region', { name: 'Checked areas' }));
-      await expect(page.locator('main').getByRole('heading', { level: 2 })).toHaveText(["Who's working", 'Needs your attention', 'Checked areas']);
+      await expectAbove(page, page.getByTestId('today-attention'), page.getByRole('region', { name: 'Also checked' }));
+      await expect(page.locator('main').getByRole('heading', { level: 2 })).toHaveText(["Who's working", 'Needs your attention', 'Also checked']);
       await capture(page, 'staff-today', viewport.width);
 
       // The counts are readable without scrolling.
@@ -130,7 +130,8 @@ for (const viewport of VIEWPORTS) {
       await expect(actions).toHaveCount(3);
       await expectSameSize(actions, 3);
       const tiles = page.getByTestId('today-area-tile');
-      await expectSameSize(tiles, 4);
+      // Only what isn't already listed under Needs your attention.
+      await expectSameSize(tiles, 1);
       for (const tile of await boxes(tiles)) expect(tile.height).toBeGreaterThanOrEqual(44);
       await actions.last().scrollIntoViewIfNeeded();
       await capture(page, 'staff-today-attention', viewport.width);
@@ -161,7 +162,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/companies/1/timekeeping-review');
       const strip = page.getByTestId('whos-in-now-strip');
       await expect(strip).toContainText('4 working · 1 on break · 1 late or not in');
-      await expectAbove(page, strip, page.getByRole('region', { name: 'Shift summary' }));
+      await expectAbove(page, strip, page.getByTestId('review-filter-chips'));
       await capture(page, 'review-shifts', viewport.width);
 
       const rowActions = page.getByTestId('shift-row-actions');
@@ -192,7 +193,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/companies/1/timekeeping-review');
       const section = page.getByTestId('whos-working-board');
       await expect(section.getByRole('heading', { level: 2, name: "Who's in now" })).toBeVisible();
-      await expectAbove(page, section, page.getByRole('region', { name: 'Shift summary' }));
+      await expectAbove(page, section, page.getByTestId('review-filter-chips'));
       await capture(page, 'client-review', viewport.width);
     });
   });

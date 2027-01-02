@@ -52,7 +52,7 @@ describe('Employee app panel', () => {
     const user = openPanel(manager);
     expect(await screen.findByRole('button', { name: 'Unlock sign-up' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Reset sign-up' })).toBeNull();
-    expect(screen.getByText('If they need to start their sign-up over, ask Cornerstone to reset this sign-up.')).toBeTruthy();
+    expect(screen.getByText('If they need to start their sign-up over, ask your payroll firm to reset this sign-up.')).toBeTruthy();
 
     mocks.post.mockResolvedValueOnce({ data: { ...manager, status: 'invited', locked_until: null } });
     await user.click(screen.getByRole('button', { name: 'Unlock sign-up' }));
@@ -78,13 +78,13 @@ describe('Employee app panel', () => {
     const user = openPanel({ ...employee, status: 'active', invite_delivery: 'email', can_unlock: true, can_revoke: true, reinvite_needs_staff: true });
     await user.click(await screen.findByRole('button', { name: 'Turn off app access' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Turn off app access' }));
-    expect(dialog.getByText(/To give it back later, ask Cornerstone to invite them again\./)).toBeTruthy();
+    expect(dialog.getByText(/To give it back later, ask your payroll firm to invite them again\./)).toBeTruthy();
     expect(dialog.queryByText(/You can invite them again later/)).toBeNull();
   });
 
   it('tells a client manager to ask Cornerstone for a printed code when there is no email', async () => {
     openPanel({ ...employee, status: 'not_invited', access_id: null, email: null, can_invite: true, can_unlock: true, can_revoke: true });
-    expect(await screen.findByText('No personal email? Ask Cornerstone for a printed code.')).toBeTruthy();
+    expect(await screen.findByText('No personal email? Ask your payroll firm for a printed code.')).toBeTruthy();
   });
 
   it('gives a client viewer no unlock or turn-off actions', async () => {
@@ -352,7 +352,7 @@ describe('Employee app panel', () => {
     expect(facts.textContent).toContain('terms-2026-10 · Oct 5, 2026');
     expect(facts.textContent).toContain('Paperless');
     expect(facts.textContent).toContain('Not answered');
-    expect(screen.getByRole('link', { name: 'Company report' }).getAttribute('href')).toBe('/companies/1/employee-app/status');
+    expect(screen.getByRole('link', { name: 'Who has signed up' }).getAttribute('href')).toBe('/companies/1/employee-app/status');
   });
 
   it('notes a rehire’s earlier-employment app open without counting it', async () => {
@@ -374,7 +374,7 @@ describe('Employee app panel', () => {
     expect(facts.textContent).toContain('During an earlier employment, last opened Nov 25, 2026. Not counted now.');
   });
 
-  it('says Not asked yet for terms when the employee was never invited', async () => {
+  it('shows one line instead of empty answers until the employee signs up', async () => {
     openPanel({
       ...employee, status: 'not_invited', access_id: null, invite_expires_at: null, can_invite: true,
       agreements: {
@@ -385,12 +385,9 @@ describe('Employee app panel', () => {
         current_terms_version: 'terms-2026-11', opens_recorded_since: '2026-11-25', delivery_consent_enabled: false,
       },
     });
-    const facts = await screen.findByLabelText('Agreements');
-    expect(facts.textContent).toContain('Not asked yet');
-    // Nobody is asked while paperless is off, so it isn't a missing answer.
-    expect(within(facts).getAllByText('Not applicable')).toHaveLength(2);
-    expect(facts.textContent).not.toContain('Not answered');
-    expect(facts.textContent).not.toContain('Not accepted');
+    expect(await screen.findByText(/show here once they sign up/)).toBeTruthy();
+    expect(screen.queryByLabelText('Agreements')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Not answered|Not accepted|Not applicable|Not asked yet/);
   });
 
   it('gives a client viewer the same facts and still no actions', async () => {
@@ -398,7 +395,7 @@ describe('Employee app panel', () => {
     openPanel({
       ...employee, can_manage_invites: false,
       agreements: {
-        account: { status: 'invited', label: 'Invited', signed_up: false, invite_sent_at: '2026-11-01T00:00:00Z', signed_up_at: null, last_opened_at: null },
+        account: { status: 'active', label: 'Signed up', signed_up: true, invite_sent_at: '2026-11-01T00:00:00Z', signed_up_at: '2026-11-02T00:00:00Z', last_opened_at: null },
         terms: { version: null, accepted_at: null, current: false },
         pay_statements: { answer: 'not_answered', answered_at: null },
         w2gu: { answer: 'not_answered', answered_at: null },

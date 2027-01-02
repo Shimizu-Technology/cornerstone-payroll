@@ -254,11 +254,11 @@ test.describe('employee app on a phone', () => {
     await page.getByRole('button', { name: 'Send request' }).click();
     await page.getByRole('dialog', { name: "Confirm it's you" }).getByRole('button', { name: 'Confirm' }).click();
 
-    await expect(page.getByText('Request sent to Coral Kitchen.')).toBeVisible();
+    await expect(page.getByText("Sent to Coral Kitchen. You'll see the answer here.")).toBeVisible();
     await expect(address.getByText('Waiting for approval')).toBeVisible();
-    await expect(address).toContainText('Current');
+    await expect(address).toContainText('Address we have now');
     await expect(address).toContainText('100 Example Rd');
-    await expect(address).toContainText('Requested');
+    await expect(address).toContainText('You already asked to change it to 200 Sample Ave');
     await expect(address).toContainText('200 Sample Ave');
     expect(log.requests.find((r) => r.path === '/employee/address_requests')?.body).toEqual({
       address: { address_line1: '200 Sample Ave', address_line2: '', city: 'Hagåtña', state: 'GU', zip: '96910' },
@@ -303,7 +303,7 @@ test.describe('employee app on a phone', () => {
     await snap(page, '17-emergency-remove-confirm');
   });
 
-  test('My job sits at the top of My info, with pay masked, and fits a 360-390px phone', async ({ page }) => {
+  test('My job follows what people can change on My info, with pay masked, and fits a 360-390px phone', async ({ page }) => {
     await signIn(page);
     await page.clock.setFixedTime(new Date('2026-11-25T09:00:00+10:00'));
     await mockEmployeeApi(page, { context: { ...context, next_payday: '2026-12-04' } });
@@ -313,7 +313,9 @@ test.describe('employee app on a phone', () => {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'My info' }).click();
     const card = page.getByRole('region', { name: 'My job' });
     await expect(card).toContainText('Every two weeks');
-    await expect(page.locator('.emp-cards-grid > section').first()).toHaveAttribute('aria-label', 'My job');
+    const cards = await page.locator('.emp-cards-grid > section').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
+    expect(cards.indexOf('Contact details')).toBe(0);
+    expect(cards.indexOf('My job')).toBeGreaterThan(cards.indexOf('Home address'));
     await expect(card).toContainText('Employee (W-2)');
     await expect(card).not.toContainText('$15.00');
     await card.getByRole('button', { name: 'Show amounts' }).click();

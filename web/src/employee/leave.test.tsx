@@ -129,7 +129,8 @@ describe('Time off', () => {
     })));
     expect(await screen.findByText('Other: Jury duty')).toBeTruthy();
     expect(screen.getByText('Waiting for review')).toBeTruthy();
-    const sent = screen.getByText(/is waiting for review/);
+    // Says what was sent, with its dates, where the person is looking.
+    const sent = screen.getByText(/^Sent: .*Dec 28.* will answer/);
     // Brought into view above the bottom bar and a phone's home-bar inset (round 1, N2).
     const holder = sent.closest('.emp-clear-tabbar');
     expect(holder).toBeTruthy();

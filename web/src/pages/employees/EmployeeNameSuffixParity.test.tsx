@@ -113,13 +113,16 @@ function renderEmployeeList(isClient: boolean) {
 type DirectoryLayout = 'mobile' | 'desktop';
 
 // Locate the employee name button structurally from the employee's email row
-// (inside <tbody><tr> for desktop, outside <table> for mobile) rather than by
+// (inside <tbody><tr>) on a desktop, or from its id on the phone row, rather than by
 // matching /Mateo/i, so a dropped or placeholder button label is never skipped.
 async function findDirectoryNameButton(layout: DirectoryLayout): Promise<HTMLButtonElement> {
   const emailMatches = await screen.findAllByText(mateoWithSuffix.email);
-  const matchingEmails = emailMatches.filter((el) =>
-    layout === 'desktop' ? el.closest('tbody tr') !== null : el.closest('table') === null,
-  );
+  if (layout === 'mobile') {
+    const buttons = document.querySelectorAll<HTMLButtonElement>(`button[data-open-employee="${mateoWithSuffix.id}"]`);
+    expect(buttons).toHaveLength(1);
+    return buttons[0];
+  }
+  const matchingEmails = emailMatches.filter((el) => el.closest('tbody tr') !== null);
   expect(matchingEmails).toHaveLength(1);
 
   const nameContainer = matchingEmails[0].parentElement;

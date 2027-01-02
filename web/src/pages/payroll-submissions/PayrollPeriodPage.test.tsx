@@ -495,6 +495,9 @@ it.each([390, 1280])('shows clients the firm schedule dates in Guam time apart f
   // One column on a phone, three side by side from the sm breakpoint.
   expect(section.querySelector('dl')?.className).toContain('sm:grid-cols-3');
   expect(screen.getByText('This period opens for files on Nov 15, 2026.')).toBeTruthy();
+  // No empty boxes: nothing sent and no earlier draft, so neither section shows.
+  expect(screen.queryByRole('heading', { name: 'What you sent' })).toBeNull();
+  expect(screen.queryByText(/earlier uploaded drafts|No files for this period yet/i)).toBeNull();
   expect(screen.queryByRole('button', { name: /Send/ })).toBeNull();
   expect(screen.queryByLabelText(/Revel/)).toBeNull();
 });
@@ -552,7 +555,7 @@ describe('says plainly when nothing is owed for a payday', () => {
   const shows = async (detail: PeriodDetail) => {
     mocks.get.mockResolvedValue({ data: detail });
     renderAt('client');
-    await screen.findByRole('heading', { name: 'What you sent' });
+    await screen.findByRole('heading', { name: 'Status' });
     // The conversation is read after the page appears; let it answer.
     await waitFor(() => expect(mocks.get).toHaveBeenCalled());
     await new Promise(resolve => setTimeout(resolve, 0));

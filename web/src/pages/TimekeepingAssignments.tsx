@@ -487,7 +487,10 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
         </Card>
 
         <Card id="review-groups" className="scroll-mt-24">
-          <CardHeader><CardTitle>Review groups</CardTitle></CardHeader>
+          <CardHeader>
+            <CardTitle>Review groups</CardTitle>
+            <p className="mt-1 text-sm text-neutral-600">A review group is the people whose hours the same reviewers approve.</p>
+          </CardHeader>
           <CardContent className="space-y-3">
             {supportSession && <SupportSessionNote />}
             <form
@@ -892,7 +895,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
                       <span>
                         <span className="block font-medium">Flexible hours</span>
                         <span className="block text-neutral-600">
-                          Time worked outside a scheduled shift skips the unscheduled-work review. Early and after-shift clock-in limits still apply on scheduled days.
+                          They don&apos;t work to a set schedule, so a shift that isn&apos;t on it needs no extra check. On days they are scheduled, early and after-shift clock-in limits still apply.
                         </span>
                       </span>
                     </label>

@@ -661,7 +661,7 @@ export function ShiftFixDrawer({
                     {shift.attendance.status === 'unscheduled'
                       ? (shift.attendance.unscheduled_review_required
                         ? 'No shift was scheduled. Confirm this time was approved before approving the shift.'
-                        : 'No shift was scheduled; the worker has Flexible hours, so no schedule review is needed.')
+                        : 'They don’t work to a set schedule, so there’s nothing to check here.')
                       : shift.attendance.minutes_from_scheduled_start !== null
                         ? `${Math.abs(shift.attendance.minutes_from_scheduled_start)} min ${shift.attendance.minutes_from_scheduled_start < 0 ? 'before' : 'after'} the scheduled start`
                         : ''}

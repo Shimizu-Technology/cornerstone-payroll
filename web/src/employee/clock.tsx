@@ -537,13 +537,13 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'period_locked':
       return 'That pay period is locked, so the change could not be saved. Ask your manager for help.';
     case 'on_break':
-      return 'End your break before switching work category.';
+      return 'End your break before switching jobs.';
     case 'segment_too_short':
       return 'That was less than a minute after your last change, so nothing was switched. Wait a minute, then switch.';
     case 'same_work_category':
-      return "You're already working under that category.";
+      return "You're already working on that job.";
     case 'too_many_switches':
-      return 'This shift has reached the most work category switches allowed. Ask your manager for help.';
+      return 'This shift has reached the most job switches allowed. Ask your manager for help.';
     case 'exception_already_recorded':
       return 'You already saved that note for this shift.';
     case 'meal_waiver_ineligible_duration':
@@ -565,31 +565,31 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'extraordinary_emergency_required':
       return 'Check the box to confirm an emergency required working past 14 hours.';
     case 'future_recovery_time':
-      return 'Recovered clock-out time cannot be in the future.';
+      return "The time you left can't be later than now.";
     case 'invalid_recovery_interval':
-      return 'Check the recovered start and end times (clock-out must be on or after clock-in and within 24 hours).';
+      return 'Check the start and end times. Clock-out must be after clock-in, and within 24 hours.';
     case 'clock_action_key_reused':
       return 'That request key was already used for another clock action. Please try again.';
     case 'assignment_changed':
       return 'Your assigned schedule or work choices changed. We refreshed your current choices below.';
     case 'site_not_assigned':
-      return 'That site is no longer assigned to you for new work. Select from your refreshed choices.';
+      return 'That site is no longer assigned to you. Pick from the updated list.';
     case 'site_archived':
-      return 'That site has been archived and cannot be selected for new work.';
+      return "That site isn't used anymore. Pick another one.";
     case 'work_category_not_assigned':
-      return 'That work category is no longer assigned to you for new work. Select from your refreshed choices.';
+      return 'That job is no longer assigned to you. Pick from the updated list.';
     case 'work_category_archived':
-      return 'That work category has been archived and cannot be selected for new work.';
+      return "That job isn't used anymore. Pick another one.";
     case 'no_active_assignment':
-      return 'You do not have an active work choice assignment. You can still clock in without selecting a site or category.';
+      return 'No site or job is assigned to you right now. You can still clock in without one.';
     case 'no_assignment_at_time':
-      return 'You did not have a work site or category assigned when that shift started. Leave work site and work category blank, or ask your manager for help.';
+      return 'You had no site or job assigned when that shift started. Leave both blank, or ask your manager for help.';
     case 'incomplete_work_choice':
-      return 'Select both a work site and a work category, or leave both blank.';
+      return 'Choose both a site and a job, or leave both blank.';
     case 'invalid_site':
-      return 'Choose a valid work site from your assigned list.';
+      return 'Choose a site from your list.';
     case 'invalid_work_category':
-      return 'Choose a valid work category from your assigned list.';
+      return 'Choose a job from your list.';
     case 'invalid_assignment_version':
       return 'Your assigned schedule or work choices changed. We refreshed your current choices below.';
     case 'work_choice_retired':
@@ -1754,10 +1754,15 @@ function ClockActionControls({
   const clockStatus = state.status === 'ready' ? state.data.status : null;
   const seededJobRef = useRef(false);
   const [seededJob, setSeededJob] = useState(false);
-  useEffect(() => {
+  // Opened with a site and a job already picked: Clock in comes first and the pickers sit under it,
+  // so the button shows without scrolling on a phone. Decided once, so changing a pick never moves it (UI-07).
+  const [openedWithJob, setOpenedWithJob] = useState(false);
+  // Before the page paints, so the pickers and the button start where they stay.
+  useLayoutEffect(() => {
     if (clockStatus !== 'clocked_out') {
       seededJobRef.current = false;
       setSeededJob(false);
+      setOpenedWithJob(false);
       return;
     }
     if (seededJobRef.current || !hasChoices || !readyWorkChoices) return;
@@ -1766,11 +1771,13 @@ function ClockActionControls({
       setSelectedSiteId(lastUsedJob.siteId);
       setSelectedWorkCategoryId(lastUsedJob.workCategoryId);
       setSeededJob(true);
+      setOpenedWithJob(true);
       return;
     }
     const start = defaultWorkStart(recentShifts, readyWorkChoices);
     if (start.siteId) setSelectedSiteId(start.siteId);
     if (start.workCategoryId) setSelectedWorkCategoryId(start.workCategoryId);
+    setOpenedWithJob(Boolean(start.siteId && start.workCategoryId));
   }, [clockStatus, hasChoices, lastUsedJob, recentShifts, readyWorkChoices]);
 
   if (state.status === 'loading') return <SkeletonRows rows={2} label="Loading your time clock" />;
@@ -1839,14 +1846,81 @@ function ClockActionControls({
     }
     : undefined;
 
+  const pickedSite = allowedSites.find((site) => site.id === selectedSiteId);
+  const pickedJob = allowedCategories.find((category) => category.id === selectedWorkCategoryId);
+  const workPickers = canSubmit && data.status === 'clocked_out' && hasChoices ? (
+    <div className="space-y-2">
+      <label className="block text-sm">
+        <span className="emp-label-quiet mb-1 block">Site (optional)</span>
+        <select
+          aria-label="Site"
+          className="emp-input w-full"
+          disabled={submitting}
+          value={selectedSiteId}
+          onChange={(event) => setSelectedSiteId(event.target.value)}
+        >
+          <option value="">No site selected</option>
+          {allowedSites.map((site) => (
+            <option key={site.id} value={site.id}>
+              {site.name}{site.isPrimary ? ' (Primary)' : ''}
+            </option>
+          ))}
+        </select>
+      </label>
+      {showCategoryChips ? (
+        <div className="text-sm">
+          <span className="emp-label-quiet mb-1 block" id="clock-work-chips-label">Job (optional)</span>
+          <div className="emp-work-chips" role="group" aria-labelledby="clock-work-chips-label" data-testid="clock-work-chips">
+            {allowedCategories.map((category) => (
+              <button
+                key={category.id}
+                type="button"
+                className="emp-work-chip"
+                aria-pressed={selectedWorkCategoryId === category.id}
+                disabled={submitting}
+                onClick={() => pickCategoryChip(category.id)}
+              >
+                {category.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <label className="block text-sm">
+          <span className="emp-label-quiet mb-1 block">Job (optional)</span>
+          <select
+            aria-label="Job"
+            className="emp-input w-full"
+            disabled={submitting}
+            value={selectedWorkCategoryId}
+            onChange={(event) => setSelectedWorkCategoryId(event.target.value)}
+          >
+            <option value="">No job selected</option>
+            {allowedCategories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {showingLastUsed && (
+        <p className="emp-hint" data-testid="clock-last-used-job">Your last job is picked. Tap another to change it.</p>
+      )}
+      {partialChoice && (
+        <p className="emp-hint" data-testid="clock-partial-choice">
+          {selectedSiteId ? 'Pick a job too, or set Site to No site selected to clock in without one.' : 'Choose both a site and a job, or leave both blank.'}
+        </p>
+      )}
+    </div>
+  ) : null;
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Chip tone={chip.tone} data-testid="clock-status-chip">{chip.label}</Chip>
         <LiveClockTime timezone={data.timezone} serverNow={data.serverNow} observedAtMs={data.observedAtMs} />
       </div>
-
-      {data.hoursAlerts && <HoursAlertLine alerts={data.hoursAlerts} contractor={contractor} />}
 
       {active ? (
         <div className="space-y-1">
@@ -1881,81 +1955,14 @@ function ClockActionControls({
           )}
           <BreakTotalsLine shift={active} />
         </div>
-      ) : (
-        <p className="text-neutral-700">
-          {canSubmit ? 'Ready to start your shift.' : 'No active shift right now.'}
-        </p>
+      ) : !canSubmit && (
+        <p className="text-neutral-700">No active shift right now.</p>
       )}
 
       {data.status === 'clocked_out' && data.scheduleWindow && (
         <ScheduleWindowNote window={contractor ? { ...data.scheduleWindow, message: contractorWording(data.scheduleWindow.message) } : data.scheduleWindow} />
       )}
-      {canSubmit && data.status === 'clocked_out' && hasChoices && (
-        <div className="space-y-2">
-          <label className="block text-sm">
-            <span className="emp-label-quiet mb-1 block">Site (optional)</span>
-            <select
-              aria-label="Site"
-              className="emp-input w-full"
-              disabled={submitting}
-              value={selectedSiteId}
-              onChange={(event) => setSelectedSiteId(event.target.value)}
-            >
-              <option value="">No site selected</option>
-              {allowedSites.map((site) => (
-                <option key={site.id} value={site.id}>
-                  {site.name}{site.isPrimary ? ' (Primary)' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          {showCategoryChips ? (
-            <div className="text-sm">
-              <span className="emp-label-quiet mb-1 block" id="clock-work-chips-label">Work category (optional)</span>
-              <div className="emp-work-chips" role="group" aria-labelledby="clock-work-chips-label" data-testid="clock-work-chips">
-                {allowedCategories.map((category) => (
-                  <button
-                    key={category.id}
-                    type="button"
-                    className="emp-work-chip"
-                    aria-pressed={selectedWorkCategoryId === category.id}
-                    disabled={submitting}
-                    onClick={() => pickCategoryChip(category.id)}
-                  >
-                    {category.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <label className="block text-sm">
-              <span className="emp-label-quiet mb-1 block">Work category (optional)</span>
-              <select
-                aria-label="Work category"
-                className="emp-input w-full"
-                disabled={submitting}
-                value={selectedWorkCategoryId}
-                onChange={(event) => setSelectedWorkCategoryId(event.target.value)}
-              >
-                <option value="">No work category selected</option>
-                {allowedCategories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {showingLastUsed && (
-            <p className="emp-hint" data-testid="clock-last-used-job">Your last job is picked. Tap another to change it.</p>
-          )}
-          {partialChoice && (
-            <p className="emp-hint" data-testid="clock-partial-choice">
-              {selectedSiteId ? 'Pick a work category too, or set Site to No site selected to clock in without one.' : 'Choose both a site and a work category, or leave both blank.'}
-            </p>
-          )}
-        </div>
-      )}
+      {!openedWithJob && workPickers}
 
       {canSubmit && data.status === 'clocked_out' && practice && practice.clients.length > 0 && (
         <div className="space-y-2" data-testid="practice-choices">
@@ -2030,9 +2037,18 @@ function ClockActionControls({
 
       {canSubmit && (
         <div className="space-y-2">
+          {/* What this tap will record, above the button. Its line stays, so changing the job never moves the button. */}
+          {data.status === 'clocked_out' && openedWithJob && (
+            <p className="text-neutral-800" id="clock-in-as" data-testid="clock-in-as">
+              {pickedSite && pickedJob
+                ? <><span className="font-semibold">{pickedJob.name}</span> at {pickedSite.name}</>
+                : partialChoice ? 'Pick both where and which job below.' : 'No site or job picked. You can still clock in.'}
+            </p>
+          )}
           {data.status === 'clocked_out' && (
             <EmpButton
               block
+              aria-describedby={openedWithJob ? 'clock-in-as' : undefined}
               disabled={submitting || partialChoice}
               onClick={() => {
                 const practicePick = practice && selectedClientId
@@ -2053,6 +2069,7 @@ function ClockActionControls({
               Clock in
             </EmpButton>
           )}
+          {openedWithJob && workPickers}
           {data.status === 'clocked_out' && locationRules && (
             <p className="emp-hint flex items-start gap-1.5" data-testid="clock-location-notice">
               <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
@@ -2120,7 +2137,7 @@ function ClockActionControls({
                 )}
               >
                 <CheckCircle2 aria-hidden="true" className="size-5" />
-                {activeBreak?.breakType === 'unpaid_meal' ? (asksMealRelief ? 'End lunch' : 'Clock back in') : 'End break'}
+                {activeBreak?.breakType === 'unpaid_meal' ? 'Back from lunch' : 'End break'}
               </EmpButton>
               {stopCheck ? (
                 <StopCheckPanel
@@ -2202,6 +2219,9 @@ function ClockActionControls({
         </div>
       )}
 
+      {/* Under the buttons: on a phone it pushed Clock in below the tabs (round 2). */}
+      {data.hoursAlerts && <HoursAlertLine alerts={data.hoursAlerts} contractor={contractor} />}
+
       {/* Straight to the list of shifts, not the top of another clock screen (round 1, M2). */}
       {showHistoryLink && (
         <Link to={{ pathname: '/clock', hash: RECENT_SHIFTS_ID }} className="emp-link">
@@ -2231,9 +2251,9 @@ function thresholdText(label: string, threshold: HoursAlertThreshold): string {
 }
 
 /**
- * Today's and this workweek's hours against the company's alerts (p3.02). Always
- * the same two lines while an alert is set, so passing one changes the tone,
- * never the layout (UI-07). It's a heads-up only; pay doesn't change.
+ * Today's and this workweek's hours against the company's alerts (p3.02). It sits
+ * under the clock buttons, so passing an alert never moves one (UI-07). It's a
+ * heads-up only; pay doesn't change.
  */
 function HoursAlertLine({ alerts, contractor = false }: { alerts: ClockHoursAlerts; contractor?: boolean }): ReactElement | null {
   // A contractor has no 40-hour overtime week, so the weekly progress line is left out.
@@ -2257,7 +2277,7 @@ function HoursAlertLine({ alerts, contractor = false }: { alerts: ClockHoursAler
       {/* The hours below change with every read, so only the alert itself is announced, once, when it triggers. */}
       <p role="status" className="sr-only" data-testid="hours-alert-announcement">{triggered ? headline : ''}</p>
       <p className="font-semibold" aria-hidden={triggered ? true : undefined}>{headline}</p>
-      <p>{parts.join(' · ')}. Alerts are a heads-up for you and {contractor ? 'the company' : 'your manager'}; they don't change your pay.</p>
+      <p>{parts.join(' · ')}{triggered && `. This is a heads-up for you and ${contractor ? 'the company' : 'your manager'}. It doesn't change your pay.`}</p>
     </div>
   );
 }
@@ -2465,15 +2485,15 @@ function WorkCategorySwitcher({
       {options.length > 1 && (
         <>
           <label className="block text-sm">
-            <span className="emp-label-quiet mb-1 block">Switch work category</span>
+            <span className="emp-label-quiet mb-1 block">Switch job</span>
             <select
-              aria-label="Switch to work category"
+              aria-label="Switch to job"
               className="emp-input w-full"
               disabled={disabled || saving || waiting}
               value={targetId}
               onChange={(event) => setTargetId(event.target.value)}
             >
-              <option value="">Choose a category</option>
+              <option value="">Choose a job</option>
               {options.map((category) => (
                 <option key={category.id} value={category.id}>{category.name}</option>
               ))}
@@ -2968,6 +2988,31 @@ function ShiftHistoryRow({
   const crossesMidnight = correction ? correction.clockOutWorkDate !== correction.clockInWorkDate : shift.crossesMidnight;
   const policy = shift.policySummary;
   const review = finishedShiftChip(shift);
+  // An approved day with nothing waiting is one short row: its punches, breaks and notes open on a tap (round 2).
+  // A change the worker can still ask for, or its answer, always shows.
+  const settled = shift.status === 'completed' && shift.reviewStatus === 'approved'
+    && !entryChanges?.changeRequest && !entryChanges?.canRequestChange && !entryChanges?.canWithdraw;
+  const evidence = (
+    <>
+      {correction ? <OriginalPunches punches={shift.punches} /> : <PunchEvidenceList punches={shift.punches} />}
+      <BreakEvidenceList breaks={shift.breaks} />
+      <ExceptionEvidenceList exceptions={shift.exceptions} />
+      <RecoveryEvidenceList recoveries={shift.recoveries} />
+    </>
+  );
+  const entryControls = <ShiftEntryChangeControls info={entryChanges} canEdit={canEdit} onChanged={(kind) => onEntryChanged(shift.id, kind)} />;
+  const noteButton = canEdit && !showExceptionForm && (
+    <div className="mt-2.5">
+      <button
+        type="button"
+        className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium text-neutral-700 underline hover:text-neutral-950"
+        onClick={() => setShowExceptionForm(true)}
+      >
+        <ShieldAlert aria-hidden="true" className="size-3.5" />
+        Add a skipped-lunch or long-day note
+      </button>
+    </div>
+  );
 
   return (
     <li className="rounded-xl border border-neutral-200 bg-white p-3.5">
@@ -2994,7 +3039,8 @@ function ShiftHistoryRow({
       </div>
 
       <p className="mt-1 text-sm text-neutral-700" data-testid="shift-times">
-        {formatClockTime(shownIn, shift.timezone)}
+        {/* "Guam time" once, after both times. */}
+        {shownOut ? clockTimeOnly(shownIn, shift.timezone) : formatClockTime(shownIn, shift.timezone)}
         {' – '}
         {shownOut ? formatClockTime(shownOut, shift.timezone) : 'In progress'}
         {duration ? ` · ${duration}` : ''}
@@ -3011,12 +3057,14 @@ function ShiftHistoryRow({
       {shift.practiceChoice && <PracticeChoiceLine choice={shift.practiceChoice} />}
 
       <BreakTotalsLine shift={shift} />
-      {correction ? <OriginalPunches punches={shift.punches} /> : <PunchEvidenceList punches={shift.punches} />}
-      <BreakEvidenceList breaks={shift.breaks} />
-      <ExceptionEvidenceList exceptions={shift.exceptions} />
-      <RecoveryEvidenceList recoveries={shift.recoveries} />
-
-      <ShiftEntryChangeControls info={entryChanges} canEdit={canEdit} onChanged={(kind) => onEntryChanged(shift.id, kind)} />
+      {settled ? (
+        <details className="emp-details mt-1" data-testid="shift-details">
+          <summary className="text-sm">See details</summary>
+          {evidence}
+          {entryControls}
+          {noteButton}
+        </details>
+      ) : <>{evidence}{entryControls}</>}
 
       {canEdit && onReportWorkedLunch && shift.status === 'completed' && workedLunchRows(shift, reportableLunches, lunchReports).map((lunch, _index, rows) => (
         <WorkedLunchAction
@@ -3029,18 +3077,7 @@ function ShiftHistoryRow({
         />
       ))}
 
-      {canEdit && !showExceptionForm && (
-        <div className="mt-2.5">
-          <button
-            type="button"
-            className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium text-neutral-700 underline hover:text-neutral-950"
-            onClick={() => setShowExceptionForm(true)}
-          >
-            <ShieldAlert aria-hidden="true" className="size-3.5" />
-            Add a skipped-lunch or long-day note
-          </button>
-        </div>
-      )}
+      {!settled && noteButton}
 
       {canEdit && showExceptionForm && (
         <ShiftExceptionForm
@@ -3406,7 +3443,7 @@ function ManualRecoveryCard({
       return;
     }
     if (partialChoice) {
-      setError('Choose both a work site and a work category, or leave both blank.');
+      setError('Choose both a site and a job, or leave both blank.');
       return;
     }
 
@@ -3560,9 +3597,9 @@ function ManualRecoveryCard({
                 </label>
 
                 <label className="block text-xs font-medium text-neutral-700">
-                  Work category / job (optional)
+                  Job (optional)
                   <select
-                    aria-label={completedWork ? "Completed work category" : "Recovery work category"}
+                    aria-label={completedWork ? "Job for completed work" : "Job for missed time"}
                     className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                     disabled={submitting}
                     value={selectedWorkCategoryId}
@@ -3577,7 +3614,7 @@ function ManualRecoveryCard({
                       }
                     }}
                   >
-                    <option value="">No work category selected</option>
+                    <option value="">No job selected</option>
                     {allowedCategories.map((category) => (
                       <option key={category.id} value={category.id}>
                         {category.name}
@@ -3587,16 +3624,16 @@ function ManualRecoveryCard({
                 </label>
               </div>
               {partialChoice && (
-                <p className="text-xs text-amber-800">Choose both a work site and a work category, or leave both blank.</p>
+                <p className="text-xs text-amber-800">Choose both a site and a job, or leave both blank.</p>
               )}
               {siteAutoOnly && (
                 <p className="text-xs text-neutral-600">
-                  Choose a work category to tag this shift at {allowedSites[0].name}, or leave it blank.
+                  Choose a job for this shift at {allowedSites[0].name}, or leave it blank.
                 </p>
               )}
               {categoryAutoOnly && (
                 <p className="text-xs text-neutral-600">
-                  Choose a work site to tag this shift under {allowedCategories[0].name}, or leave it blank.
+                  Choose a site for this shift under {allowedCategories[0].name}, or leave it blank.
                 </p>
               )}
             </div>
@@ -4254,11 +4291,11 @@ export function ClockScreen(): ReactElement {
       )}
 
       {clock.state.status === 'ready' && (
-        <Card title="Work summary">
-          <p className="text-sm text-neutral-700">See your hours for a pay period by client and task, and download them as CSV or PDF.</p>
+        <Card title="My hours">
+          <p className="text-sm text-neutral-700">See your hours for a pay period, and download them.</p>
           <Link to={WORK_SUMMARY_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
             <ChartColumn aria-hidden="true" className="size-4" />
-            View work summary
+            See my hours
           </Link>
         </Card>
       )}

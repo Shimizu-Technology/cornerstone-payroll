@@ -146,9 +146,9 @@ describe('phone clock fixes (PR-D)', () => {
     const site = await screen.findByRole('combobox', { name: 'Site' }) as HTMLSelectElement;
     expect(screen.queryByTestId('clock-work-chips')).toBeNull();
     await waitFor(() => expect(site.value).toBe('102'));
-    const category = screen.getByRole('combobox', { name: 'Work category' }) as HTMLSelectElement;
+    const category = screen.getByRole('combobox', { name: 'Job' }) as HTMLSelectElement;
     expect(category.value).toBe('');
-    expect(screen.getByTestId('clock-partial-choice').textContent).toContain('Pick a work category too');
+    expect(screen.getByTestId('clock-partial-choice').textContent).toContain('Pick a job too');
     expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(true);
 
     // The worker can still change the site freely.
@@ -180,6 +180,41 @@ describe('phone clock fixes (PR-D)', () => {
     const blank = await screen.findByRole('combobox', { name: 'Site' }) as HTMLSelectElement;
     expect(blank.value).toBe('');
     expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('says what Clock in will record as the site and job change, and agrees with the button', async () => {
+    const posts: Array<Record<string, unknown> | null> = [];
+    const jobs = [{ id: '201', name: 'Prep line', code: 'P' }, { id: '202', name: 'Grill', code: 'G' }];
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({
+        status: 'clocked_out', active_shift: null,
+        recent_shifts: [shift({ id: '790', status: 'completed', clocked_in_at: '2026-12-05T08:00:00+10:00', clocked_out_at: '2026-12-05T12:00:00+10:00', clock_in_work_date: '2026-12-05', worked_seconds: 14400, work_choice: workChoice })],
+        work_choices: { assignment_version: 3, allowed_sites: sites, allowed_work_categories: jobs },
+      })),
+      'POST /employee/clock/in': ({ body }) => {
+        posts.push(body);
+        return Response.json({ code: 'already_clocked_in', error: 'x' }, { status: 409 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const line = await screen.findByTestId('clock-in-as');
+    const button = screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement;
+    expect(line.textContent).toBe('Prep line at Main Line');
+    expect(button.disabled).toBe(false);
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Site' }), '');
+    expect(line.textContent).toBe('Pick both where and which job below.');
+    expect(button.disabled).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: 'Prep line' }));
+    expect(line.textContent).toBe('No site or job picked. You can still clock in.');
+    expect(button.disabled).toBe(false);
+    await user.click(button);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]?.site_id ?? null).toBeNull();
+    expect(posts[0]?.work_category_id ?? null).toBeNull();
   });
 
   it('shows every work category a shift switched through in Recent shifts (#7)', async () => {

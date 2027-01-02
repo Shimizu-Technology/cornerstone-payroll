@@ -129,7 +129,7 @@ function JobDetails({ job }: { job: EmployeeJob }): ReactElement {
         {job.employeeId && <Row label={contractor ? 'Contractor ID' : 'Employee ID'}>{job.employeeId}</Row>}
       </dl>
       <p className="emp-hint mt-4">
-        Something wrong?{' '}
+        {job.paymentMethod === 'direct_deposit' ? 'New bank account, or something wrong?' : 'Something wrong?'}{' '}
         <Link to="/help" className="emp-link-inline inline-flex min-h-11 items-center" onClick={focusHeadingOnNextScreen}>
           Contact {job.contactName ?? employer ?? (contractor ? 'the company' : 'your employer')}
         </Link>
@@ -138,7 +138,7 @@ function JobDetails({ job }: { job: EmployeeJob }): ReactElement {
   );
 }
 
-/** The first card on My info. Nothing for a former job. */
+/** On My info, under what the person can change. Nothing for a former job. */
 export function MyJobCard(): ReactElement | null {
   const { isFormer } = useReadySession();
   const { state, reload } = useJob();

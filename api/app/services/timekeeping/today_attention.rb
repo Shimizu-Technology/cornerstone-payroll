@@ -411,8 +411,7 @@ module Timekeeping
         now: now
       )
 
-      # Evaluate missing categories over the exact same candidate pending/needs_correction
-      # shift set so counts align 1:1 with ShiftReview ?status=needs_review&flag=missing_category.
+      # Evaluate missing categories over the exact same candidate to-do shift set so counts align 1:1 with ShiftReview ?status=needs_review&flag=missing_category.
       missing_entry = build_missing_work_categories_category(
         company: company,
         actor: actor,
@@ -486,7 +485,9 @@ module Timekeeping
         decision = state[:decision]
         overtime_flagged = state[:overtime_flagged] == true
         needs_approval = review_status == "pending" || review_status == "needs_correction"
-        ot_explicit_pending = review_status == "approved" && overtime_flagged && decision&.overtime_authorization_status == "pending"
+        ot_explicit_pending = CutoffPendingApprovals.overtime_waiting?(
+          review_status: review_status, overtime_status: decision&.overtime_authorization_status
+        )
         ot_pending = ot_explicit_pending || (needs_approval && overtime_flagged)
         next unless needs_approval || ot_pending
 
@@ -522,10 +523,8 @@ module Timekeeping
       end
 
       base_review_path = staff?(scope) ? "/companies/#{company.id}/timekeeping-review" : "/supervisor"
-      query = if pending_approval_ids.empty? && overtime_pending_ids.any?
-        "flag=overtime"
-      elsif pending_approval_ids.any? && approved_ot_pending_ids.any?
-        "status=all"
+      query = if approved_ot_pending_ids.any?
+        "status=needs_review"
       elsif needs_correction_ids.any? && pending_only_ids.empty?
         "status=needs_correction"
       elsif needs_correction_ids.any?
@@ -773,7 +772,9 @@ module Timekeeping
 
       candidate_missing = scoped_completed_shifts.select do |shift|
         state = review_states[shift.id]
-        next false unless state && %w[pending needs_correction].include?(state[:review_status])
+        next false unless state && CutoffPendingApprovals.to_do?(
+          review_status: state[:review_status], overtime_status: state[:decision]&.overtime_authorization_status
+        )
         next false if work_lines_shift_ids.include?(shift.id)
         next false if shift.work_choice_record&.work_category_id.present?
         next false if shift.work_category_switches.any?
@@ -840,7 +841,7 @@ module Timekeeping
       cutoff = view[:cutoff]
       notice = view[:notice]
 
-      review_path = staff?(scope) ? "/companies/#{company.id}/timekeeping-review?status=pending" : "/supervisor?status=pending"
+      review_path = staff?(scope) ? "/companies/#{company.id}/timekeeping-review?status=needs_review" : "/supervisor?status=needs_review"
 
       if cutoff.nil?
         return {
@@ -1022,7 +1023,7 @@ module Timekeeping
 
       {
         "category" => "statement_requests",
-        "title" => "Statement requests",
+        "title" => "Pay stub requests",
         "count" => open_count,
         "severity" => open_count.positive? ? "warning" : "info",
         "summary" => summary,

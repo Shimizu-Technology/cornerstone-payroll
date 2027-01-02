@@ -22,7 +22,7 @@ import { ActionMenu, type ActionMenuItem } from '@/components/ui/action-menu';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
-import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
+import { MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
 import { ListRowsSkeleton, LoadingRegion, Skeleton, UpdatingIndicator } from '@/components/ui/skeleton';
 import { Select } from '@/components/ui/select';
@@ -80,6 +80,12 @@ function wageRateRowKey(employeeId: number, rate: EmployeeWageRate, index: numbe
 function lastPaidDay(employee: Employee): string {
   if (employee.last_paid_on === undefined) return '—';
   return employee.last_paid_on ? formatDate(employee.last_paid_on) : NOT_PAID_YET;
+}
+
+/** "Last paid Dec 24, 2026", "Payday Jan 8, 2027" or "Not paid yet": one line on a phone. */
+function lastPaidLine(employee: Employee): string {
+  if (!employee.last_paid_on) return lastPaidDay(employee) === '—' ? 'Last paid: not known' : NOT_PAID_YET;
+  return `${paydayAhead(employee.last_paid_on) ? 'Payday' : 'Last paid'} ${lastPaidDay(employee)}`;
 }
 
 export function EmployeeList() {
@@ -395,7 +401,7 @@ export function EmployeeList() {
   const iconClass = 'h-4 w-4';
   const contactDetailsWaiting = companyMeta?.needs_contact_details_count ?? 0;
   const canReviewForms = !isClient && hasCapability?.('payroll_operations');
-  // Staff find these under More; clients have few enough to keep as buttons.
+  // Add employee is the one button; the rest sit under More for everyone.
   const headerLinks: ActionMenuItem[] = [
     { key: 'contact', label: `${isClient ? 'Employee contact details' : 'Contact details'}${contactDetailsWaiting > 0 ? ` (${contactDetailsWaiting} to finish)` : ''}`,
       icon: <Mail className={iconClass} />, onSelect: () => navigate(employeeContactDetailsPath(companyId)) },
@@ -407,10 +413,12 @@ export function EmployeeList() {
       icon: <FileCheck2 className={iconClass} />, onSelect: () => navigate(w4ReviewsPath(companyId)) }] : []),
     ...(canReviewForms && activeCompany?.w9_digital_enabled === true ? [{ key: 'w9-reviews', label: 'W-9s to review',
       icon: <FileCheck2 className={iconClass} />, onSelect: () => navigate(w9ReviewsPath(companyId)) }] : []),
-    ...((isClient ? !isClientViewer : hasCapability?.('payroll_operations')) && activeCompany?.w4_digital_enabled === true ? [{ key: 'exempt', label: 'Exempt W-4 Renewals',
+    ...((isClient ? !isClientViewer : hasCapability?.('payroll_operations')) && activeCompany?.w4_digital_enabled === true ? [{ key: 'exempt', label: 'Exempt W-4 renewals',
       icon: <FileCheck2 className={iconClass} />, onSelect: () => navigate(w4ExemptRenewalsPath(companyId)) }] : []),
     ...(!isClient && canAddEmployee ? [
       { key: 'bulk', label: 'Add many from a file', icon: <Upload className={iconClass} />, onSelect: () => setShowBulkImport(true) },
+    ] : []),
+    ...(canAddEmployee && !isClientViewer ? [
       { key: 'organization', label: 'Roles and departments', icon: <Users className={iconClass} />, onSelect: () => setPanel('organization') },
     ] : []),
     ...(!isClient && canChangeEntryRules ? [{ key: 'entry', label: 'Allow incomplete entry temporarily', icon: <Clock3 className={iconClass} />, onSelect: () => setPanel('entry') }] : []),
@@ -425,12 +433,11 @@ export function EmployeeList() {
           ? isClientViewer || activeCompany?.client_view_only
             ? 'View employees and their setup. Your access is view only.'
             : `Add, edit, terminate, and rehire employees directly. Incomplete setup blocks pay until finished or an admin at ${firm} overrides it. ${sentenceStart(firm)} verifies the changes afterwards.`
-          : 'Choose a name to open their record.'}
+          : isClient && canAddEmployee
+            ? 'Choose a name to open their record, ask for a raise or say someone left.'
+            : 'Choose a name to open their record.'}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {isClient && headerLinks.map((link) => (
-              <Button key={link.key} variant="outline" onClick={() => link.onSelect?.(null)}>{link.icon}<span className="ml-2">{link.label}</span></Button>
-            ))}
             {onboardingPermissions?.add_contractor && !readOnlyWorkspace && (
               <Button variant="outline" onClick={() => setShowAddContractor(true)}>
                 <Plus className="w-4 h-4 mr-2" />
@@ -440,10 +447,10 @@ export function EmployeeList() {
             {canAddEmployee && (
               <Button onClick={() => navigate(newEmployeePath(companyId, { returnTo }))}>
                 <Plus className="w-4 h-4 mr-2" />
-                Add Employee
+                Add employee
               </Button>
             )}
-            {!isClient && <ActionMenu size="md" items={headerLinks} menuLabel="More for employees" ariaLabel="More for employees" />}
+            <ActionMenu size="md" items={headerLinks} menuLabel="More for employees" ariaLabel="More for employees" />
           </div>
         }
       />
@@ -463,9 +470,9 @@ export function EmployeeList() {
           </div>
         </ActionFeedback>}
         {!clientManaged && <EmployeeIntakeSettingsPanel key={`intake-${companyId}-${panel === 'entry'}`} companyId={companyId} isClient={isClient} readOnly={readOnlyWorkspace}
-          quiet={!isClient && panel !== 'entry'} startOpen={panel === 'entry'} onClose={() => setPanel(null)} />}
-        {canAddEmployee && !isClientViewer && (isClient || panel === 'organization') && (
-          <EmployeeOrganizationPanel key={`org-${companyId}`} onClose={isClient ? undefined : () => setPanel(null)} companyId={companyId} isClient={isClient} employees={companyEmployees}
+          quiet={panel !== 'entry'} startOpen={panel === 'entry'} onClose={() => setPanel(null)} />}
+        {canAddEmployee && !isClientViewer && panel === 'organization' && (
+          <EmployeeOrganizationPanel key={`org-${companyId}`} onClose={() => setPanel(null)} companyId={companyId} isClient={isClient} employees={companyEmployees}
             onSaved={() => { void fetchEmployees(); void fetchDepartments(); }} />
         )}
         {/* Filters */}
@@ -493,7 +500,7 @@ export function EmployeeList() {
               className="w-full sm:w-36"
             >
               <option value="active">Active</option>
-              <option value="all">All Status</option>
+              <option value="all">All statuses</option>
               <option value="inactive">Inactive</option>
               <option value="terminated">Terminated</option>
             </Select>
@@ -504,7 +511,7 @@ export function EmployeeList() {
               onChange={(e) => updateFilter('employment_type', e.target.value)}
               className="w-full sm:w-36"
             >
-              <option value="">All Types</option>
+              <option value="">All types</option>
               <option value="salary">Salary</option>
               <option value="hourly">Hourly</option>
               <option value="contractor">Contractor</option>
@@ -516,7 +523,7 @@ export function EmployeeList() {
               onChange={(e) => updateFilter('department_id', e.target.value)}
               className="w-full sm:w-44"
             >
-              <option value="">All Departments</option>
+              <option value="">All departments</option>
               {companyDepartments.map((dept) => (
                 <option key={dept.id} value={dept.id}>
                   {dept.name} ({dept.employee_count})
@@ -614,7 +621,7 @@ export function EmployeeList() {
               <div className="mt-6">
                 <Button onClick={() => navigate(newEmployeePath(companyId, { returnTo }))}>
                   <Plus className="w-4 h-4 mr-2" />
-                  Add Employee
+                  Add employee
                 </Button>
               </div>
             )}
@@ -647,14 +654,13 @@ export function EmployeeList() {
                               key={employee.id}
                               employee={employee}
                               departments={companyDepartments}
-                              actionLabel="Open employee"
                               onOpen={() => openEmployee(employee.id)}
                               showReadiness={clientManaged}
                             />
                           ))}
                         </div>
                         <Card className="hidden sm:block [&_td]:px-4 [&_th]:px-4 [&_th]:normal-case [&_th]:tracking-normal">
-                          <Table stickyHeader containerClassName="max-h-[32rem]">
+                          <Table>
                             <TableHeader>
                             <TableRow>
                               <SortableHead
@@ -783,13 +789,11 @@ export function EmployeeList() {
 function EmployeeMobileCard({
   employee,
   departments,
-  actionLabel,
   onOpen,
   showReadiness,
 }: {
   employee: Employee;
   departments: (Department & { employee_count: number })[];
-  actionLabel: string;
   onOpen: () => void;
   showReadiness: boolean;
 }) {
@@ -816,47 +820,27 @@ function EmployeeMobileCard({
 
   return (
     <MobileRecordCard>
-      <div className="flex items-start gap-3">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-semibold text-primary-700">
-          {getInitials(employee.first_name, employee.last_name)}
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <button type="button" onClick={onOpen} className="inline-flex min-h-11 max-w-full items-center truncate text-left font-semibold text-primary-800 hover:text-primary-950 hover:underline">
-                {employee.first_name} {employee.last_name}
-              </button>
-              {employee.email && <p className="truncate text-sm text-neutral-500">{employee.email}</p>}
-            </div>
-            <div className="flex flex-col items-end gap-2">
-              <Badge variant={status.variant}>{status.label}</Badge>
-              {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
-              {employee.w9_intake_pending && <Badge variant="info">{employee.w9_intake_closed_at ? 'W-9 intake closed' : 'W-9 requested'}</Badge>}
-              {employee.configuration_review_status === 'needs_review' && <Badge variant="warning">Setup review</Badge>}
-            </div>
-          </div>
-          {showReadiness && employee.readiness && <div className="mt-2"><EmployeeReadinessBadge status={employee.readiness.status} /></div>}
-          <div className="mt-4 grid grid-cols-2 gap-3">
-            <MobileField label="Department" value={deptName || '—'} />
-            <MobileField label="Pay" value={payRateLabel} />
-            <MobileField label="Paid by" value={showReadiness && paymentMethodMissing(employee.readiness) ? 'Not chosen' : employeePaymentDelivery(employee).label} />
-            <MobileField label={paydayAhead(employee.last_paid_on) ? 'Payday' : 'Last paid'} value={lastPaidDay(employee)} />
-          </div>
-          {!showReadiness && !employee.payment_delivery_method && <p className="mt-2 text-xs font-medium text-amber-700">Payment method not reviewed</p>}
-          {hasMultipleRates && (
-            <div className="mt-3 rounded-xl border border-neutral-200 bg-neutral-50 p-3">
-              {activeWageRates.map((rate, index) => (
-                <p key={wageRateRowKey(employee.id, rate, index)} className="text-xs text-neutral-600">
-                  <span className="font-semibold text-neutral-900">{rate.label}</span> {formatCurrency(rate.rate)}/hr
-                </p>
-              ))}
-            </div>
-          )}
-          <MobileCardActions>
-            <Button variant="outline" size="sm" className="min-h-11 sm:min-h-11" onClick={onOpen}>{actionLabel}</Button>
-          </MobileCardActions>
+      <div className="flex items-start justify-between gap-3">
+        <button type="button" data-open-employee={employee.id} onClick={onOpen} className="inline-flex min-h-11 min-w-0 items-center text-left font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]">
+          {employee.first_name} {employee.last_name}
+        </button>
+        <div className="flex flex-col items-end gap-2 pt-2">
+          <Badge variant={status.variant}>{status.label}</Badge>
+          {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
+          {employee.w9_intake_pending && <Badge variant="info">{employee.w9_intake_closed_at ? 'W-9 intake closed' : 'W-9 requested'}</Badge>}
+          {employee.configuration_review_status === 'needs_review' && <Badge variant="warning">Setup review</Badge>}
         </div>
       </div>
+      {/* One short block a person, so a phone shows several at once. The rest is on their record. */}
+      <p className="text-sm text-neutral-700 [overflow-wrap:anywhere]">
+        {[deptName, payRateLabel, showReadiness && paymentMethodMissing(employee.readiness) ? 'Payment not chosen' : employeePaymentDelivery(employee).label].filter(Boolean).join(' · ')}
+      </p>
+      <p className="text-sm text-neutral-600">{lastPaidLine(employee)}</p>
+      {showReadiness && employee.readiness && <div className="mt-2"><EmployeeReadinessBadge status={employee.readiness.status} /></div>}
+      {!showReadiness && !employee.payment_delivery_method && <p className="mt-1 text-xs font-medium text-amber-700">Payment method not reviewed</p>}
+      {hasMultipleRates && (
+        <p className="mt-1 text-xs text-neutral-600">{activeWageRates.map((rate) => `${rate.label} ${formatCurrency(rate.rate)}/hr`).join(' · ')}</p>
+      )}
     </MobileRecordCard>
   );
 }

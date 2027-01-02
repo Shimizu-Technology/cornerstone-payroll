@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { MobileRecordCard } from '@/components/ui/mobile-record';
 import { LoadMoreFooter } from '@/components/ui/load-more';
 import { appendUniqueById, hasMorePages } from '@/lib/paged-list';
@@ -27,6 +27,7 @@ import { useFirmName } from '@/hooks/useFirmName';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useOptionalEntitlements } from '@/hooks/useEntitlements';
 import { CLIENT_PORTAL_MODULE, clientFileSending } from '@/lib/clientFileSending';
+import { employeesPath } from '@/lib/routes';
 import { firmCheckingLine } from '@/pages/employees/w4-turn';
 
 export function ClientChangeRequests() {
@@ -57,6 +58,8 @@ export function ClientChangeRequests() {
   const listGeneration = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // Until there has been a request, a search box and an empty details panel only push the first step down.
+  const [hasRequests, setHasRequests] = useState(false);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState<EmployeeChangeRequest | null>(null);
@@ -91,6 +94,7 @@ export function ClientChangeRequests() {
       if (generation !== listGeneration.current) return;
       setProfileRequestsEnabled(response.meta?.profile_requests_enabled === true);
       setRequests(response.data);
+      if (response.data.length > 0) setHasRequests(true);
       setRequestsMeta(response.meta ?? null);
       setLoadMoreError(null);
       setSelected(null);
@@ -194,7 +198,8 @@ export function ClientChangeRequests() {
       <Header title="Change requests"
         description={viewOnly
           ? pageAbout
-          : `${pageAbout}${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`} />
+          : `${pageAbout}${profileRequestsEnabled ? ' You approve address requests here too.' : ''}`}
+        actions={!viewOnly && <ButtonLink to={activeCompany?.id ? employeesPath(activeCompany.id) : '/employees'}>{clientManaged ? 'Change an employee' : 'Ask for a change'}</ButtonLink>} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         {notice && notice === savedHireNotice && !viewOnly
@@ -223,19 +228,19 @@ export function ClientChangeRequests() {
           Asked {firm} something in a message? Replies are in <Link className="py-3 font-semibold text-primary-800 underline underline-offset-2" to="/messages">Messages</Link>.
         </p>
         </div>
-        <div className="flex flex-col gap-4 md:flex-row">
+        {hasRequests && <div className="flex flex-col gap-4 md:flex-row">
           <Input aria-label="Search employees" value={search} onChange={(e) => { pendingSelection.current = null; setSearch(e.target.value); }} placeholder="Search employees..." className="max-w-md" />
           <Select aria-label="Request status" value={status} onChange={(e) => { pendingSelection.current = null; setStatus(e.target.value); }} className="w-full md:w-44">
-            <option value="">All Statuses</option>
+            <option value="">All statuses</option>
             <option value="pending">Pending</option>
             <option value="approved">Approved</option>
             <option value="rejected">Rejected</option>
             <option value="cancelled">Cancelled</option>
-            <option value="superseded">Superseded</option>
+            <option value="superseded">Replaced by a newer one</option>
           </Select>
-        </div>
+        </div>}
 
-        <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div className={`grid min-w-0 gap-6 ${hasRequests ? 'xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]' : ''}`}>
           <Card className="min-w-0">
             <CardContent className="p-0">
               {loading ? (
@@ -253,7 +258,7 @@ export function ClientChangeRequests() {
                       {profileRequestsEnabled && ' Address changes employees ask for in the employee app appear here too.'}
                     </p>
                     {!viewOnly && <p>
-                      To ask for a change, open <Link className="font-semibold text-primary-800 underline underline-offset-2" to="/employees">Employees</Link>, choose the employee and select <strong>Edit employee</strong>.
+                      For a raise, new details or a tax form change, choose <strong>{clientManaged ? 'Change an employee' : 'Ask for a change'}</strong> above, then the person.
                     </p>}
                   </div>
                 )
@@ -317,7 +322,7 @@ export function ClientChangeRequests() {
             </CardContent>
           </Card>
 
-          <Card ref={detailsRef} className="min-w-0 scroll-mt-4">
+          {(hasRequests || selected) && <Card ref={detailsRef} className="min-w-0 scroll-mt-4">
             <CardHeader>
               <CardTitle>{selected ? `Request #${selected.id}` : 'Request details'}</CardTitle>
             </CardHeader>
@@ -386,7 +391,7 @@ export function ClientChangeRequests() {
                 <div className="text-sm text-gray-500">Select a change request to view details.</div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
         </div>
         </>}
       </div>
@@ -419,7 +424,7 @@ export function ClientChangeRequests() {
 
 function StatusBadge({ status }: { status: EmployeeChangeRequest['status'] }) {
   const variant = status === 'approved' ? 'success' : status === 'rejected' ? 'danger' : status === 'pending' ? 'warning' : 'default';
-  return <Badge variant={variant}>{status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;
+  return <Badge variant={variant}>{status === 'superseded' ? 'Replaced' : status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;
 }
 
 function DetailBlock({ title, value }: { title: string; value?: string | null }) {

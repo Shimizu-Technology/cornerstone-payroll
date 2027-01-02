@@ -22,16 +22,16 @@ const FILTERS: [Filter, string][] = [
   ['needs_attention', 'Needs attention'],
   ['not_invited', 'Not invited'],
   ['needs_info', 'Needs info'],
-  ['invited', 'Invited, waiting'],
-  ['set_up', 'Has a login'],
+  ['invited', 'Invited'],
+  ['set_up', 'Signed up'],
   ['missing_email', 'Missing email'],
   ['locked', 'Locked out'],
   ['turned_off', 'Turned off'],
 ];
 
 const BADGES: Record<PersonState, { label: string; variant: 'success' | 'warning' | 'danger' | 'info' | 'default' | 'outline' }> = {
-  set_up: { label: 'Has a login', variant: 'success' },
-  invited: { label: 'Invited, waiting', variant: 'info' },
+  set_up: { label: 'Signed up', variant: 'success' },
+  invited: { label: 'Invited', variant: 'info' },
   not_invited: { label: 'Not invited', variant: 'default' },
   needs_info: { label: 'Needs info', variant: 'warning' },
   missing_email: { label: 'Missing email', variant: 'warning' },
@@ -183,6 +183,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
               Resend to everyone still pending ({resendable.length})
             </Button>
           </div>
+          {!groupRunning && invitable.length > 0 && <p className="text-sm text-neutral-600">You see how many people get an email before anything is sent.</p>}
           {groupRunning && <p className="text-sm text-neutral-600">{groupUnconfirmed
             ? 'These buttons stay off until we can confirm the invites above.'
             : 'Invites are going out now. These buttons come back when they finish.'}</p>}
@@ -221,7 +222,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
           {people.length === 0 ? 'No active employees yet.' : 'No employees match.'}
         </p>
       ) : (
-        <ul aria-label="Employees" className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white sm:max-h-[36rem] sm:overflow-y-auto">
+        <ul aria-label="Employees" className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white">
           {shown.map((person) => (
             <PersonRow key={person.id} person={person} audience={audience} companyId={companyId} canAct={canAct} canEdit={canManage}
               firm={firm} paused={paused} rowInvites={rowInvites}
@@ -238,7 +239,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
       {/* Shown once someone is picked, and kept in view at the bottom of the screen while the list scrolls. */}
       {canAct && selectedIds.length > 0 && (
         <div data-testid="invite-selected-bar"
-          className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-3 border-t border-neutral-200 bg-white px-4 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] sm:mx-0 sm:rounded-xl sm:border">
+          className="sticky bottom-(--app-sticky-bottom) z-10 -mx-4 flex flex-wrap items-center gap-3 border-t border-neutral-200 bg-white px-4 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] sm:mx-0 sm:rounded-xl sm:border">
           <Button type="button" disabled={paused} onClick={() => confirm('invite', selectedIds, 'selected')}>
             Invite selected ({selectedIds.length})
           </Button>

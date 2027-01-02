@@ -175,7 +175,7 @@ export function LeaveScreen(): ReactElement {
       });
       replaceRequest(created);
       setForm(EMPTY_FORM);
-      setFormNotice({ tone: 'good', text: `Sent. Your ${created.leaveTypeLabel.toLowerCase()} request is waiting for review.` });
+      setFormNotice({ tone: 'good', text: `Sent: ${created.leaveTypeLabel}, ${windowLabel(created)}. ${contractor ? 'The company' : 'Your manager'} will answer, and it's in My requests below.` });
     } catch (error) {
       if (isSessionError(error)) {
         reportError(error);
@@ -310,7 +310,7 @@ export function LeaveScreen(): ReactElement {
                 <p>{contractor ? "Requests you send show here with the company's decision." : "Requests you send show here with your manager's decision."}</p>
               </Placeholder>
             ) : (
-              <ul className="divide-y divide-[var(--border)]">
+              <ul className="divide-y divide-neutral-200">
                 {data.requests.map((request) => {
                   const busy = busyId === request.id;
                   return (

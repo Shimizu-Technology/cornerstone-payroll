@@ -605,7 +605,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
         } : {}),
         ...(formattedBreaks.length > 0 ? { breaks: formattedBreaks } : {}),
       });
-      const review = result.attendance?.unscheduled_review_required ? ' It is flagged as unscheduled work for review.' : '';
+      const review = result.attendance?.unscheduled_review_required ? ' It wasn\'t on the schedule, so it needs a check.' : '';
       setFeedback(`Recorded ${formatHours(result.shift.worked_seconds)} for ${recordTarget.name}. It goes to shift review.${review}`);
       returnFocusRef.current = statusRef.current;
       setRecordTarget(null);
@@ -1049,7 +1049,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             </div>
           </div>
           <p className="text-sm text-neutral-600">
-            {formatHours(activity.summary.worked_seconds)} worked of {formatHours(activity.summary.scheduled_seconds)} scheduled · {activity.summary.late_count} late · {activity.summary.review_flag_count} unscheduled for review
+            {formatHours(activity.summary.worked_seconds)} worked of {formatHours(activity.summary.scheduled_seconds)} scheduled · {activity.summary.late_count} late · {activity.summary.review_flag_count} not on the schedule, to check
           </p>
         </CardHeader>
         <CardContent>
@@ -1087,7 +1087,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     <th scope="col" className="py-2 pr-3">Scheduled</th>
                     <th scope="col" className="py-2 pr-3">Worked</th>
                     <th scope="col" className="py-2 pr-3">Early / on time / late</th>
-                    <th scope="col" className="py-2 pr-3">Unscheduled</th>
+                    <th scope="col" className="py-2 pr-3">Not on the schedule</th>
                     <th scope="col" className="py-2 pr-3">Now</th>
                     <th scope="col" className="py-2 pr-3"><span className="sr-only">Actions</span></th>
                   </tr>

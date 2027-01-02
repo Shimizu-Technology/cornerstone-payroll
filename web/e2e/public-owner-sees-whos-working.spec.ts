@@ -16,7 +16,7 @@ const PREFIX = process.env.CAPTURE_PREFIX ?? 'after-';
 const after = PREFIX !== 'before-';
 const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1280, height: 900 }];
 const NO_GROUP = { error: 'You are not assigned to any timekeeping review group for this company.', code: 'reviewer_scope_required' };
-const OWNER_SAYS = "You can see who's working. To approve hours, you need to be added as a reviewer.";
+const OWNER_SAYS = "To approve hours here, ask another owner or admin at your firm to add you.";
 const OTHERS_SAY = "To see who's working and approve hours here, ask a firm owner or admin to add you as a reviewer.";
 
 const worker = (id: number, over: Partial<WhosWorkingShiftRow> = {}): WhosWorkingShiftRow => ({

@@ -2344,9 +2344,9 @@ describe('employee phone clock UI', () => {
     await userEvent.type(within(recoveryCard).getByLabelText(/What happened/i), 'Phone died on site');
     await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save missed time/i }));
     expect(submitted).toHaveLength(0);
-    expect(within(recoveryCard).getAllByText(/Choose both a work site and a work category/).length).toBeGreaterThanOrEqual(1);
+    expect(within(recoveryCard).getAllByText(/Choose both a site and a job/).length).toBeGreaterThanOrEqual(1);
 
-    await userEvent.selectOptions(within(recoveryCard).getByLabelText('Recovery work category'), '201');
+    await userEvent.selectOptions(within(recoveryCard).getByLabelText('Job for missed time'), '201');
 
     // Add two breaks, test out-of-window validation, then fix and add/remove a third.
     await userEvent.click(within(recoveryCard).getByRole('button', { name: /Add break/i }));
@@ -2470,7 +2470,7 @@ describe('employee phone clock UI', () => {
     const recoveryCard = screen.getByRole('region', { name: 'Fix a missed punch' });
     // Single eligible site is auto-selected; multi-category starts blank.
     expect((within(recoveryCard).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
-    expect((within(recoveryCard).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
+    expect((within(recoveryCard).getByLabelText('Job for missed time') as HTMLSelectElement).value).toBe('');
 
     // Switching to missed_clock_out hides work choice & breaks pickers and does not send site_id/work_category_id/breaks.
     await userEvent.selectOptions(within(recoveryCard).getByLabelText(/What to fix/i), 'missed_clock_out');
@@ -2549,15 +2549,15 @@ describe('employee phone clock UI', () => {
 
     // Today's date (2026-12-06) initially resolves v5 (North Ramp / Admin Duties).
     expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('102');
-    expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('202');
+    expect((within(card).getByLabelText('Job for missed time') as HTMLSelectElement).value).toBe('202');
 
     // Change shift start to yesterday (2026-12-05) -> switches to v4 (Main Hangar / Flight Hours)!
     fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
     fireEvent.change(within(card).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-05' } });
     const siteSelect = within(card).getByLabelText('Recovery work site') as HTMLSelectElement;
-    const catSelect = within(card).getByLabelText('Recovery work category') as HTMLSelectElement;
+    const catSelect = within(card).getByLabelText('Job for missed time') as HTMLSelectElement;
     expect(Array.from(siteSelect.options).map((o) => o.text)).toEqual(['No site selected', 'Main Hangar (Primary)']);
-    expect(Array.from(catSelect.options).map((o) => o.text)).toEqual(['No work category selected', 'Flight Hours']);
+    expect(Array.from(catSelect.options).map((o) => o.text)).toEqual(['No job selected', 'Flight Hours']);
     await userEvent.selectOptions(siteSelect, '101');
     await userEvent.selectOptions(catSelect, '201');
     await userEvent.type(within(card).getByLabelText(/What happened/i), 'Yesterday outage');
@@ -2759,7 +2759,7 @@ describe('employee phone clock UI', () => {
     const card = screen.getByRole('region', { name: 'Fix a missed punch' });
 
     expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
-    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '201');
+    await userEvent.selectOptions(within(card).getByLabelText('Job for missed time'), '201');
     fireEvent.change(within(card).getByLabelText(/Clock-out time/i), { target: { value: '12:00' } });
     await userEvent.type(within(card).getByLabelText(/What happened/i), 'Reconfirmed category');
 
@@ -2768,18 +2768,18 @@ describe('employee phone clock UI', () => {
     await waitFor(() => expect(clockReads).toBe(2));
 
     expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
-    expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
+    expect((within(card).getByLabelText('Job for missed time') as HTMLSelectElement).value).toBe('');
     expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
 
     // Edit start time by 1 minute inside the same window -> warning stays, 202 is NOT auto-selected, submit blocked.
     fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '08:01' } });
-    expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
+    expect((within(card).getByLabelText('Job for missed time') as HTMLSelectElement).value).toBe('');
     expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
     await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     expect(submitted).toHaveLength(0);
 
     // Explicitly selecting Category 202 clears warning and submits cleanly.
-    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '202');
+    await userEvent.selectOptions(within(card).getByLabelText('Job for missed time'), '202');
     expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
     await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     await waitFor(() => expect(submitted).toHaveLength(1));
@@ -2867,7 +2867,7 @@ describe('employee phone clock UI', () => {
     fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
     fireEvent.change(within(card).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-05' } });
     await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '101');
-    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '201');
+    await userEvent.selectOptions(within(card).getByLabelText('Job for missed time'), '201');
     await userEvent.type(within(card).getByLabelText(/What happened/i), 'Historical retype check');
 
     // Background refresh removes Site 101 from v4 (leaving only Site 103).

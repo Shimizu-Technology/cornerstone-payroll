@@ -123,6 +123,10 @@ describe('Time clock PIN card', () => {
       ? { pin: '482910', kiosk_pin: { ...PIN_STATUS, identification_mode: 'pin_only', pin_length: 6, can_generate: true } }
       : { kiosk_pin: { ...PIN_STATUS, identification_mode: 'pin_only', pin_length: 6, can_generate: true } }));
     const card = await screen.findByRole('region', { name: 'Time clock PIN' });
+    // One way in: Change opens the form, with "Get a new PIN" under it.
+    expect(within(card).queryByRole('button', { name: 'Get a new PIN' })).toBeNull();
+    expect(card.textContent).not.toContain('..');
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose my own PIN' }));
     await userEvent.click(within(card).getByRole('button', { name: 'Get a new PIN' }));
     expect(await within(card).findByText('482910')).toBeTruthy();
     expect(card.textContent).toContain('Save this PIN now. It will only be shown once.');

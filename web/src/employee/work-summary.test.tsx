@@ -111,7 +111,7 @@ describe('WorkSummaryScreen', () => {
   it('shows the pay period hours by client, category and task with the totals by status', async () => {
     renderScreen(makeApi());
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Work summary' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'My hours' })).toBeTruthy();
     expect(await screen.findByText('6.25')).toBeTruthy();
     expect(screen.getByText(/hours · 6 h 15 min/)).toBeTruthy();
     expect((screen.getByLabelText('Pay period') as HTMLSelectElement).value).toBe(CURRENT.key);
@@ -125,14 +125,31 @@ describe('WorkSummaryScreen', () => {
     const tasks = screen.getByRole('list', { name: 'Alpha Co, Bookkeeping' });
     expect(within(tasks).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'Bank reconciliation2.00 h2.00 Approved',
-      'No task1.50 h1.50 Pending review',
+      'No task1.50 h1.50 Waiting for approval',
     ]);
     const breakdown = screen.getByRole('region', { name: 'Total' });
     expect(within(breakdown).getByText('Approved').nextSibling?.textContent).toBe('2.00 h');
-    expect(within(breakdown).getByText('Pending review').nextSibling?.textContent).toBe('4.25 h');
+    expect(within(breakdown).getByText('Waiting for approval').nextSibling?.textContent).toBe('4.25 h');
     expect(within(breakdown).getByText('Log my day').nextSibling?.textContent).toBe('1.25 h');
     expect(screen.getByText(/Only approved time has been reviewed/)).toBeTruthy();
     expect(document.body.innerHTML).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+
+  it('shows only the statuses with hours, and a way back to last period when this one has none', async () => {
+    renderScreen(makeApi());
+    const total = await screen.findByRole('region', { name: 'Total' });
+    expect(within(total).queryByText('Denied')).toBeNull();
+    expect(within(total).queryByText('Needs correction')).toBeNull();
+    cleanup();
+
+    const empty = { ...summaryPayload(), clients: [], totals: { ...amount(0), by_status: byStatus(0, 0), by_source: { clock: amount(0), day_log: amount(0) } } };
+    const workSummary = vi.fn(async (_linkId: string, period: string | null) => parseWorkSummary(period === PREVIOUS.key ? summaryPayload(PREVIOUS) : empty));
+    renderScreen(makeApi({ workSummary } as unknown as Partial<EmployeeApi>));
+    expect(await screen.findByText('No hours yet for Nov 30 – Dec 13, 2026.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'See Nov 16 – Nov 29, 2026' }));
+    expect(await screen.findByText('6.25')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Download PDF' })).toBeTruthy();
   });
 
   it('keeps the chosen period in the address and loads it', async () => {
@@ -253,7 +270,7 @@ describe('TimeOnlySummary revalidation', () => {
     view.rerender(<MemoryRouter><TimeOnlySummary api={api} grantId="71" refreshKey={1} /></MemoryRouter>);
     await waitFor(() => expect(timeOnlySummary).toHaveBeenCalledTimes(2));
     expect(screen.getByText('6.25')).toBeTruthy();
-    expect(screen.queryByText('Loading your work summary')).toBeNull();
+    expect(screen.queryByText('Loading your hours')).toBeNull();
     finish(parseWorkSummary(summaryPayload()));
     expect(await screen.findByText('6.25')).toBeTruthy();
   });
@@ -264,7 +281,7 @@ describe('TimeOnlySummary refusals', () => {
     const timeOnlySummary = vi.fn().mockRejectedValue(new EmployeeApiError('not_found', 404));
     render(<MemoryRouter><TimeOnlySummary api={{ timeOnlySummary } as unknown as EmployeeApi} grantId="71" refreshKey={0} /></MemoryRouter>);
 
-    expect((await screen.findByRole('alert')).textContent).toContain("Your work summary isn't available right now.");
+    expect((await screen.findByRole('alert')).textContent).toContain("Your hours can't be shown right now.");
     timeOnlySummary.mockResolvedValueOnce(parseWorkSummary(summaryPayload()));
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('6.25')).toBeTruthy();

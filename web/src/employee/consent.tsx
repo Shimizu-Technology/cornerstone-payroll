@@ -97,10 +97,32 @@ function WithdrawalConfirmationNote({ confirmation }: { confirmation: Withdrawal
   );
 }
 
+const HOLD_MS = 3_000;
+const TAKES_OVER = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const;
+
+/**
+ * The cards above may still be loading when a link lands here, and change height once they have.
+ * Keeps the card where the link put it until the person does something, or a few seconds pass.
+ */
+function holdInView(card: HTMLElement): (() => void) | undefined {
+  if (typeof ResizeObserver === 'undefined' || !card.parentElement) return undefined;
+  const observer = new ResizeObserver(() => card.scrollIntoView?.({ block: 'start' }));
+  const stop = (): void => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+    TAKES_OVER.forEach(type => window.removeEventListener(type, stop, true));
+  };
+  const timer = window.setTimeout(stop, HOLD_MS);
+  TAKES_OVER.forEach(type => window.addEventListener(type, stop, { capture: true, passive: true }));
+  observer.observe(card.parentElement);
+  return stop;
+}
+
 function ConsentCard({
   item,
   canConsent,
   canWithdraw,
+  saved,
   isPrintTarget,
   onPrint,
   onUpdated,
@@ -109,6 +131,8 @@ function ConsentCard({
   item: DeliveryConsentItem;
   canConsent: boolean;
   canWithdraw: boolean;
+  /** What the last answer given here saved. */
+  saved: string | null;
   isPrintTarget: boolean;
   onPrint: () => void;
   onUpdated: (next: DeliveryConsentsState, message: string) => void;
@@ -133,7 +157,23 @@ function ConsentCard({
 
   const isConsented = item.status === 'consented' && item.activeConsent !== null;
   const needsReconsent = isConsented && item.activeConsent && !item.activeConsent.matchesCurrentDisclosure;
-  const showConsentForm = canConsent && disclosure !== null && (!isConsented || Boolean(needsReconsent));
+  const canAnswer = canConsent && disclosure !== null && (!isConsented || Boolean(needsReconsent));
+
+  // Pay and Tax forms link here to change how pay stubs come.
+  const anchor = item.kind === 'pay_statements' ? PAY_STUB_DELIVERY_ANCHOR : undefined;
+  const cardRef = useRef<HTMLElement>(null);
+  // The visit too: the same link followed again brings focus back here.
+  const { hash, key: visit } = useLocation();
+  const linkedHere = anchor !== undefined && hash === `#${anchor}`;
+  // The terms are long, so they open when someone wants to choose, not on every look at the page.
+  const [choosing, setChoosing] = useState(false);
+  // An answer saved from the link's visit folds the form too; following the link again opens it.
+  const [answeredVisit, setAnsweredVisit] = useState<string | null>(null);
+  const fold = (): void => {
+    setChoosing(false);
+    setDisclosureOpen(false);
+    setAnsweredVisit(visit);
+  };
 
   const openTestPdf = async (): Promise<void> => {
     setLoadingPdf(true);
@@ -191,6 +231,7 @@ function ConsentCard({
       setProofCode('');
       setPdfNotice(null);
       const paperStopped = next.consents.find(row => row.kind === item.kind)?.paperContinues === false;
+      fold();
       onUpdated(next, `Consent recorded for electronic ${copy.shortLabel}. ${paperStopped ? 'Yours now come only in this app.' : 'Paper copies still continue for now.'}`);
     } catch (failure) {
       if (failure instanceof EmployeeApiError && failure.kind === 'mfa_enrollment_required') {
@@ -221,6 +262,7 @@ function ConsentCard({
     try {
       const next = await api.keepPaperDelivery(state.link.id, item.kind);
       setAcknowledged(false);
+      fold();
       onUpdated(next, `Saved. You'll keep getting paper ${copy.shortLabel}.`);
     } catch (failure) {
       if (isSessionError(failure)) {
@@ -239,6 +281,7 @@ function ConsentCard({
     try {
       const next = await api.withdrawDeliveryConsent(state.link.id, item.kind);
       setConfirmingWithdraw(false);
+      fold();
       onUpdated(next, "Saved. You'll get paper copies.");
     } catch (failure) {
       if (isSessionError(failure)) {
@@ -251,21 +294,29 @@ function ConsentCard({
     }
   };
 
+  const consentForm = useRef<HTMLDivElement>(null);
+  const showConsentForm = canAnswer && (choosing || (linkedHere && answeredVisit !== visit) || Boolean(needsReconsent));
+
   const canSubmit = acknowledged && (!item.requiresAccessProof || (challenge !== null && proofCode.trim().length >= 6));
   // Consent is given only with the disclosure in view; it folds away after.
   const showDisclosure = showConsentForm || disclosureOpen || isPrintTarget;
   const disclosureId = `emp-disclosure-${item.kind}`;
 
-  // Pay and Tax forms link here to change how pay stubs come.
-  const anchor = item.kind === 'pay_statements' ? PAY_STUB_DELIVERY_ANCHOR : undefined;
-  const cardRef = useRef<HTMLElement>(null);
-  // The visit too: the same link followed again brings focus back here.
-  const { hash, key: visit } = useLocation();
+  const showSaved = saved !== null && !showConsentForm && !confirmingWithdraw;
+  const savedRef = useRef<HTMLDivElement>(null);
+  // What was saved takes the place of the form (or of the switch-back question), and focus goes with it:
+  // the button that was tapped is gone.
   useEffect(() => {
-    if (!anchor || hash !== `#${anchor}`) return;
-    cardRef.current?.scrollIntoView?.({ block: 'start' });
-    cardRef.current?.focus({ preventScroll: true });
-  }, [anchor, hash, visit]);
+    if (showSaved) savedRef.current?.focus();
+  }, [showSaved, saved]);
+
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!linkedHere || !card) return;
+    card.scrollIntoView?.({ block: 'start' });
+    card.focus({ preventScroll: true });
+    return holdInView(card);
+  }, [linkedHere, visit]);
 
   return (
     <Card
@@ -317,8 +368,23 @@ function ConsentCard({
           <WithdrawalConfirmationNote confirmation={item.withdrawalConfirmation} />
         )}
 
+        {showSaved && (
+          <div ref={savedRef} tabIndex={-1} className="emp-no-print" data-testid="consent-saved">
+            <FormMessage tone="good">{saved}</FormMessage>
+          </div>
+        )}
+
+        {canAnswer && !showConsentForm && (
+          <EmpButton variant="secondary" className="emp-narrow-button emp-no-print" block onClick={() => {
+            setChoosing(true);
+            window.requestAnimationFrame(() => consentForm.current?.focus());
+          }}>
+            {item.answer === 'not_answered' ? copy.chooseLabel : 'Change to paperless'}
+          </EmpButton>
+        )}
+
         {disclosure ? (
-          <div className="space-y-3">
+          <div ref={consentForm} tabIndex={-1} className="space-y-3">
             <div className="emp-no-print flex flex-wrap items-center justify-between gap-2">
               {showConsentForm ? <span /> : (
                 <button
@@ -488,7 +554,7 @@ function DeliveryConsentCards({ kinds, loaded: { state, reload, update } }: {
   kinds: readonly DeliveryConsentKind[]; loaded: DeliveryConsents;
 }): ReactElement | null {
   const { api, state: session, isFormer, isViewOnly } = useReadySession();
-  const [notice, setNotice] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ kind: DeliveryConsentKind; message: string } | null>(null);
   const [printingKind, setPrintingKind] = useState<DeliveryConsentKind | null>(null);
 
   useEffect(() => {
@@ -520,11 +586,6 @@ function DeliveryConsentCards({ kinds, loaded: { state, reload, update } }: {
 
   return (
     <>
-      {notice && (
-        <div className="emp-span-all emp-no-print">
-          <FormMessage tone="good">{notice}</FormMessage>
-        </div>
-      )}
       {visible.map((item) => (
         <ConsentCard
           key={item.kind}
@@ -533,6 +594,7 @@ function DeliveryConsentCards({ kinds, loaded: { state, reload, update } }: {
           // never given again (the API refuses it).
           canConsent={canConsent && !(session.info.workerType === '1099' && item.kind === 'w2gu')}
           canWithdraw={canWithdraw}
+          saved={saved?.kind === item.kind ? saved.message : null}
           isPrintTarget={printingKind === item.kind}
           onPrint={() => setPrintingKind(item.kind)}
           onRefresh={() => {
@@ -540,7 +602,7 @@ function DeliveryConsentCards({ kinds, loaded: { state, reload, update } }: {
           }}
           onUpdated={(next, message) => {
             update(next);
-            setNotice(message);
+            setSaved({ kind: item.kind, message });
           }}
         />
       ))}

@@ -483,7 +483,7 @@ export const ATTENDANCE_LABELS: Record<AttendanceStatus, string> = {
   early: 'Early',
   on_time: 'On time',
   late: 'Late',
-  unscheduled: 'Unscheduled',
+  unscheduled: 'Not on the schedule',
 };
 
 // A datetime-local value entered in Guam time, as an ISO instant with +10:00.

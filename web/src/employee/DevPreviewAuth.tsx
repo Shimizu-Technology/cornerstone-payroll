@@ -86,7 +86,7 @@ function DevPreviewStepUp({ onConfirm, onCancel }: { onConfirm: () => void; onCa
 function DevPreviewAccountSecurityPanel(): ReactElement {
   return (
     <div className="emp-notice-inline" data-testid="dev-preview-account-settings">
-      <p className="text-neutral-600">Clerk's account settings show here, where two-step sign-in is set up. This local preview has no Clerk key.</p>
+      <p className="text-neutral-700">Sign-in settings aren't available in this preview.</p>
     </div>
   );
 }

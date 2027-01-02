@@ -37,7 +37,7 @@ async function mockPracticeClient(page: Page): Promise<void> {
 }
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-  test(`practice client sees the Client Portal label, copied history and Add Employee at ${viewport.width}px`, async ({ page }, testInfo) => {
+  test(`practice client sees the Client Portal label, copied history and Add employee at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await mockPracticeClient(page);
 
@@ -53,7 +53,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await page.screenshot({ path: testInfo.outputPath(`practice-pay-periods-${viewport.width}.png`), fullPage: true });
 
     await page.goto('/companies/12/employees');
-    await expect(page.getByRole('button', { name: 'Add Employee' }).filter({ visible: true }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add employee' }).filter({ visible: true }).first()).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath(`practice-employees-${viewport.width}.png`), fullPage: true });
   });
 }

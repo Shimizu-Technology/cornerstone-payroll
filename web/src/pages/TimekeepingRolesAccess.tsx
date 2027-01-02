@@ -114,7 +114,7 @@ function InviteTimeSupervisor({ companyId, demo }: { companyId: number; demo: bo
                 Account created for <span className="break-all">{invited.email}</span>. {invited.message}
               </>
             )}{' '}
-            Next, add them as a reviewer on a review group in{' '}
+            Next, choose whose time they approve (a review group) in{' '}
             <Link to={`/companies/${companyId}/timekeeping-assignments`} className="font-semibold underline underline-offset-4">Schedules &amp; work choices</Link>.
           </Alert>
         )}
