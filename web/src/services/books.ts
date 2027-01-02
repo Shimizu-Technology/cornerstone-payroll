@@ -24,6 +24,14 @@ export interface LatestExport {
   re_export: boolean;
 }
 
+export interface PriorRevisionExport {
+  signed_entry_id: number;
+  journal_number: string;
+  import_status: ImportOutcome;
+  by: string;
+  at: string;
+}
+
 export interface Payday {
   id: number;
   pay_date: string;
@@ -166,6 +174,10 @@ export interface ExportableEntry extends EntryIdentity {
   export_status: ExportStatus;
   export_count: number;
   latest_export: LatestExport | null;
+  payroll_changed?: boolean;
+  prior_revision_exports?: PriorRevisionExport[];
+  missing_name_warnings?: string[];
+  desktop_blockers?: string[];
 }
 export interface ExportBatchEntry {
   id: number;
@@ -209,19 +221,25 @@ export interface ExportBatch {
 export interface BooksExportsResponse {
   edition: QuickBooksEdition;
   can_export: boolean;
+  max_entries_per_export?: number;
   signed_entries: ExportableEntry[];
   batches: ExportBatch[];
+  has_more_batches?: boolean;
 }
 export interface ExportDownloadRequest {
   edition: QuickBooksEdition;
   signed_entry_ids: number[];
-  include_already_exported?: boolean;
+  confirmed_repeat_entry_ids?: number[];
   retry_batch_id?: number;
 }
 export interface ImportStatusUpdateItem {
   signed_entry_id: number;
-  status: 'imported' | 'refused';
+  status: ImportOutcome;
   note?: string;
+}
+export interface ImportStatusUpdateOptions {
+  markWaitingImported?: boolean;
+  changeRefused?: boolean;
 }
 
 const base = '/admin/books';
@@ -248,16 +266,30 @@ export function booksApi(companyId: number) {
       api.patch<{ account: BooksAccount }>(`${base}/accounts/${account.id}`, { ...input, lock_version: account.lock_version }, { companyId }),
     sign: (id: number, { kind, source_id, fingerprint }: BooksEntry) =>
       api.post<{ status: 'signed' | 'payroll_changed'; message: string | null }>(`${base}/entries/${id}/sign`, { kind, source_id, fingerprint }, { companyId }),
-    withdraw: (id: number, reason: string, acknowledgeImported = false) =>
-      api.post(`${base}/signed_entries/${id}/withdraw`, { reason, ...(acknowledgeImported ? { acknowledge_imported: true } : {}) }, { companyId }),
-    exports: (signal: AbortSignal) =>
-      api.get<BooksExportsResponse>(`${base}/exports`, undefined, { companyId, signal }),
+    withdraw: (id: number, reason: string, acknowledgeExported = false) =>
+      api.post(`${base}/signed_entries/${id}/withdraw`, {
+        reason,
+        ...(acknowledgeExported ? { acknowledge_exported: true, acknowledge_imported: true } : {}),
+      }, { companyId }),
+    exports: (signal: AbortSignal, beforeBatchId?: number) =>
+      api.get<BooksExportsResponse>(
+        `${base}/exports`,
+        beforeBatchId ? { before_batch_id: beforeBatchId } : undefined,
+        { companyId, signal },
+      ),
     saveEdition: (edition: QuickBooksEdition) =>
       api.patch<{ edition: QuickBooksEdition }>(`${base}/exports/settings`, { edition }, { companyId }),
     downloadExport: (input: ExportDownloadRequest) =>
       api.postBlob(`${base}/exports`, input as unknown as Record<string, unknown>, { companyId }),
-    updateImportStatus: (batchId: number, entries: ImportStatusUpdateItem[]) =>
-      api.post<{ batch: ExportBatch }>(`${base}/exports/${batchId}/import_status`, { entries }, { companyId }),
+    updateImportStatus: (batchId: number, entries: ImportStatusUpdateItem[], options: ImportStatusUpdateOptions = {}) =>
+      api.post<{ batch: ExportBatch }>(
+        `${base}/exports/${batchId}/import_status`,
+        {
+          ...(options.markWaitingImported ? { mark_waiting_imported: true } : { entries }),
+          ...(options.changeRefused ? { change_refused: true } : {}),
+        },
+        { companyId },
+      ),
   };
 }
 

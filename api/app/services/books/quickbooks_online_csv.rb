@@ -12,7 +12,9 @@ module Books
   #
   # Respects Intuit's 1,000-row CSV limit (header + up to 999 data rows per
   # file) by splitting whole entries across files inside a ZIP archive — never
-  # splitting a single entry across files. Guards spreadsheet formula cells.
+  # splitting a single entry across files. Guards spreadsheet formula cells on
+  # descriptions and names, and refuses unsafe account names rather than
+  # quietly changing them.
   class QuickbooksOnlineCsv
     HEADERS = %w[JournalNo JournalDate AccountName Description Debits Credits Name].freeze
     MAX_DATA_ROWS_PER_FILE = 999
@@ -26,6 +28,23 @@ module Books
       new(entries, base_name: base_name).write
     end
 
+    def self.validate_account_name!(account_name)
+      text = account_name.to_s
+      if text.strip.empty?
+        raise Write::Invalid, "One of the signed lines is missing an account name."
+      end
+      if text.match?(/[[:cntrl:]"]/)
+        raise Write::Invalid,
+          "Account name \"#{text}\" contains quotes, tabs, or line breaks that can't be exported safely. Fix it in Accounts, then withdraw and sign again."
+      end
+      if CsvFormulaGuard.formula?(text)
+        raise Write::Invalid,
+          "Account name \"#{text}\" starts with a character that isn't safe in a QuickBooks import file. Fix it in Accounts, then withdraw and sign again."
+      end
+
+      text
+    end
+
     def initialize(entries, base_name: nil)
       @entries = entries
       @base_name = base_name
@@ -33,6 +52,10 @@ module Books
 
     def write
       raise Write::Invalid, "Choose at least one signed entry to download." if @entries.empty?
+
+      @entries.each do |entry|
+        entry.lines.each { |line| self.class.validate_account_name!(line.account_name) }
+      end
 
       chunks = split_entries(@entries)
       entry_parts = {}
@@ -103,7 +126,7 @@ module Books
             csv << [
               journal_no,
               date_str,
-              safe_cell(line.account_name),
+              line.account_name,
               safe_cell(line.description),
               debit,
               credit,

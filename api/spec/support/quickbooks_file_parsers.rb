@@ -12,6 +12,8 @@ module QuickbooksFileParsers
   QBO_MAX_ROWS_INCLUDING_HEADER = 1_000
   QBO_MAX_JOURNAL_NO_LENGTH = 21
   QBD_MAX_DOCNUM_LENGTH = 11
+  QBD_MAX_ACCOUNT_SEGMENT_LENGTH = 31
+  QBD_MAX_NAME_LENGTH = 41
   AMOUNT_FORMAT = /\A\d+\.\d{2}\z/
   SIGNED_AMOUNT_FORMAT = /\A-?\d+\.\d{2}\z/
   DATE_FORMAT = /\A\d{2}\/\d{2}\/\d{4}\z/
@@ -104,9 +106,9 @@ module QuickbooksFileParsers
   end
 
   def parse_qbd_iif(bytes)
-    text = bytes.dup.force_encoding("UTF-8")
-    raise "IIF is not valid UTF-8" unless text.valid_encoding?
-    raise "IIF must not contain a UTF-8 BOM" if text.start_with?("\uFEFF")
+    text = bytes.dup.force_encoding(Encoding::US_ASCII)
+    raise "IIF is not valid US-ASCII" unless text.valid_encoding? && text.ascii_only?
+    raise "IIF must not contain a UTF-8 BOM" if bytes.b.start_with?("\xEF\xBB\xBF".b)
 
     lines = text.split("\r\n")
     raise "IIF missing header rows" if lines.size < 4
@@ -190,6 +192,12 @@ module QuickbooksFileParsers
     raise "IIF row #{line_no} TRNSTYPE must be GENERAL JOURNAL" unless row.fetch("TRNSTYPE") == "GENERAL JOURNAL"
     raise "IIF row #{line_no} invalid DATE: #{row['DATE']}" unless row["DATE"].to_s.match?(DATE_FORMAT)
     raise "IIF row #{line_no} missing ACCNT" if row["ACCNT"].to_s.empty?
+    if row["ACCNT"].split(":", -1).any? { |seg| seg.empty? || seg.length > QBD_MAX_ACCOUNT_SEGMENT_LENGTH }
+      raise "IIF row #{line_no} ACCNT segment exceeds #{QBD_MAX_ACCOUNT_SEGMENT_LENGTH} chars: #{row['ACCNT']}"
+    end
+    if row["NAME"].to_s.length > QBD_MAX_NAME_LENGTH
+      raise "IIF row #{line_no} NAME exceeds #{QBD_MAX_NAME_LENGTH} chars: #{row['NAME']}"
+    end
     raise "IIF row #{line_no} missing DOCNUM" if row["DOCNUM"].to_s.empty?
     raise "IIF row #{line_no} DOCNUM exceeds #{QBD_MAX_DOCNUM_LENGTH} chars: #{row['DOCNUM']}" if row["DOCNUM"].length > QBD_MAX_DOCNUM_LENGTH
   end

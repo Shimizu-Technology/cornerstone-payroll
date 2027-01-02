@@ -5,11 +5,13 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { formatDate } from '@/lib/display-date';
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import type {
-  BooksApi, ExportBatch, ExportBatchEntry, ExportableEntry, ImportStatusUpdateItem, QuickBooksEdition,
+  BooksApi, ExportBatch, ExportBatchEntry, ExportableEntry, ImportOutcome, ImportStatusUpdateItem, QuickBooksEdition,
 } from '@/services/books';
 import { entryName, errorMessage, field, money, panel, signerDate, target, useBooksLoad, useBooksSave, withRunType } from './review';
 
 type FilterChip = 'ready' | 'all' | 'in_file' | 'imported' | 'refused';
+
+const DEFAULT_MAX_ENTRIES = 50;
 
 const FILTER_CHIPS: { key: FilterChip; label: string }[] = [
   { key: 'ready', label: 'Ready to download' },
@@ -42,48 +44,96 @@ export function QuickBooksExport({ api, support, readOnly }: {
 }) {
   const load = useCallback((signal: AbortSignal) => api.exports(signal), [api]);
   const { data, error, loading, reload } = useBooksLoad(load, 'Could not load QuickBooks files. Try again.');
+  // Track the last successfully saved edition separately from optimistic selection
+  // so a failed switch rolls back to the actual saved edition, not stale initial data.
+  const [savedEdition, setSavedEdition] = useState<QuickBooksEdition | null>(null);
   const [editionOverride, setEditionOverride] = useState<QuickBooksEdition | null>(null);
   const [editionNote, setEditionNote] = useState('');
   const [filter, setFilter] = useState<FilterChip>('ready');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [confirmRepeat, setConfirmRepeat] = useState(false);
+  const [confirmedRepeatIds, setConfirmedRepeatIds] = useState<number[]>([]);
+  const [selectionLimitNote, setSelectionLimitNote] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [refusalBatch, setRefusalBatch] = useState<ExportBatch | null>(null);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const [olderBatches, setOlderBatches] = useState<ExportBatch[]>([]);
+  const [hasMoreOlder, setHasMoreOlder] = useState<boolean | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const { saving, run } = useBooksSave();
   const statusRef = useRef<HTMLParagraphElement>(null);
 
-  const edition: QuickBooksEdition = editionOverride ?? data?.edition ?? 'quickbooks_online';
+  const effectiveSavedEdition: QuickBooksEdition = savedEdition ?? data?.edition ?? 'quickbooks_online';
+  const edition: QuickBooksEdition = editionOverride ?? effectiveSavedEdition;
+  const maxEntries = data?.max_entries_per_export ?? DEFAULT_MAX_ENTRIES;
   const canDownload = !support && !readOnly && data?.can_export !== false;
   const canChangeEdition = !readOnly;
 
   const entries = useMemo(() => data?.signed_entries ?? [], [data?.signed_entries]);
   const visibleEntries = useMemo(() => filterEntries(entries, filter), [entries, filter]);
 
+  const isEntryBlocked = useCallback((entry: ExportableEntry) => (
+    Boolean(entry.payroll_changed)
+    || (edition === 'quickbooks_desktop' && (entry.desktop_blockers?.length ?? 0) > 0)
+  ), [edition]);
+
+  const payrollChangedEntries = useMemo(
+    () => entries.filter((entry) => entry.payroll_changed),
+    [entries],
+  );
+
   const activeSelected = useMemo(() => {
-    const valid = new Set(entries.map((entry) => entry.id));
-    return selectedIds.filter((id) => valid.has(id));
-  }, [entries, selectedIds]);
+    const allowed = new Set(entries.filter((entry) => !isEntryBlocked(entry)).map((entry) => entry.id));
+    return selectedIds.filter((id) => allowed.has(id)).slice(0, maxEntries);
+  }, [entries, selectedIds, isEntryBlocked, maxEntries]);
 
   const selectedEntries = useMemo(() => {
     const picked = new Set(activeSelected);
     return entries.filter((entry) => picked.has(entry.id));
   }, [entries, activeSelected]);
 
-  const alreadyExportedSelected = useMemo(
-    () => selectedEntries.filter((entry) => entry.export_status !== 'not_exported'),
+  const repeatSelected = useMemo(
+    () => selectedEntries.filter((entry) => needsRepeatConfirmation(entry)),
     [selectedEntries],
   );
+
+  const activeConfirmedRepeats = useMemo(() => {
+    const repeatSet = new Set(repeatSelected.map((entry) => entry.id));
+    return confirmedRepeatIds.filter((id) => repeatSet.has(id));
+  }, [repeatSelected, confirmedRepeatIds]);
+
+  const allRepeatsConfirmed = repeatSelected.every((entry) => activeConfirmedRepeats.includes(entry.id));
+
+  const visibleSelectable = useMemo(
+    () => visibleEntries.filter((entry) => !isEntryBlocked(entry)),
+    [visibleEntries, isEntryBlocked],
+  );
+
+  const allShownSelected = visibleSelectable.length > 0 && visibleSelectable.every((entry) => activeSelected.includes(entry.id));
+
+  const allBatches = useMemo(() => {
+    const recent = data?.batches ?? [];
+    const seen = new Set(recent.map((batch) => batch.id));
+    return [...recent, ...olderBatches.filter((batch) => !seen.has(batch.id))];
+  }, [data?.batches, olderBatches]);
+
+  const hasMoreBatches = hasMoreOlder ?? Boolean(data?.has_more_batches);
 
   const totalDebitCents = selectedEntries.reduce((sum, entry) => sum + entry.debit_cents, 0);
   const totalCreditCents = selectedEntries.reduce((sum, entry) => sum + entry.credit_cents, 0);
 
   const chooseEdition = (next: QuickBooksEdition) => {
     if (!canChangeEdition || next === edition) return;
+    const previousSaved = effectiveSavedEdition;
     setEditionOverride(next);
     setEditionNote('Saving…');
     void api.saveEdition(next).then(
-      () => setEditionNote(`Saved ${editionMeta(next).short} for this client.`),
+      () => {
+        setSavedEdition(next);
+        setEditionOverride(null);
+        setEditionNote(`Saved ${editionMeta(next).short} for this client.`);
+      },
       (problem) => {
+        setSavedEdition(previousSaved);
         setEditionOverride(null);
         setEditionNote('');
         setNotice({ text: errorMessage(problem, 'Could not save the QuickBooks edition. Try again.'), error: true });
@@ -93,25 +143,69 @@ export function QuickBooksExport({ api, support, readOnly }: {
 
   const toggleEntry = (id: number) => {
     setNotice(null);
-    setSelectedIds((old) => (old.includes(id) ? old.filter((item) => item !== id) : [...old, id]));
-    setConfirmRepeat(false);
+    setSelectionLimitNote(null);
+    setSelectedIds((old) => {
+      if (old.includes(id)) {
+        setConfirmedRepeatIds((prev) => prev.filter((item) => item !== id));
+        return old.filter((item) => item !== id);
+      }
+      if (activeSelected.length >= maxEntries) {
+        setSelectionLimitNote(`Up to ${maxEntries} entries can go in one download. Download these ${maxEntries} first, then select the rest.`);
+        return old;
+      }
+      return [...old, id];
+    });
+  };
+
+  const toggleConfirmRepeat = (id: number) => {
+    setConfirmedRepeatIds((old) => (old.includes(id) ? old.filter((item) => item !== id) : [...old, id]));
   };
 
   const selectAllVisible = () => {
     setNotice(null);
-    const ids = visibleEntries.map((entry) => entry.id);
-    const allPicked = ids.length > 0 && ids.every((id) => activeSelected.includes(id));
-    if (allPicked) {
+    setSelectionLimitNote(null);
+    const ids = visibleSelectable.map((entry) => entry.id);
+    if (allShownSelected) {
       setSelectedIds((old) => old.filter((id) => !ids.includes(id)));
+      setConfirmedRepeatIds((old) => old.filter((id) => !ids.includes(id)));
     } else {
-      setSelectedIds((old) => Array.from(new Set([...old, ...ids])));
+      const merged = Array.from(new Set([...activeSelected, ...ids]));
+      if (merged.length > maxEntries) {
+        setSelectedIds(merged.slice(0, maxEntries));
+        setSelectionLimitNote(
+          `Selected the first ${maxEntries} entries (the limit per download). Download these ${maxEntries} first, then select the remaining ${merged.length - maxEntries}.`,
+        );
+      } else {
+        setSelectedIds(merged);
+      }
     }
-    setConfirmRepeat(false);
+  };
+
+  const refreshAll = async () => {
+    setOlderBatches([]);
+    setHasMoreOlder(null);
+    await reload();
+  };
+
+  const loadOlderBatches = () => {
+    const oldest = allBatches[allBatches.length - 1];
+    if (!oldest || loadingOlder) return;
+    setLoadingOlder(true);
+    const controller = new AbortController();
+    void api.exports(controller.signal, oldest.id).then(
+      (page) => {
+        setOlderBatches((old) => [...old, ...page.batches]);
+        setHasMoreOlder(Boolean(page.has_more_batches));
+      },
+      (problem) => {
+        setNotice({ text: errorMessage(problem, 'Could not load older downloads. Try again.'), error: true });
+      },
+    ).finally(() => setLoadingOlder(false));
   };
 
   const download = (request: {
     signed_entry_ids: number[];
-    include_already_exported?: boolean;
+    confirmed_repeat_entry_ids?: number[];
     retry_batch_id?: number;
   }) => {
     void run(async () => {
@@ -122,32 +216,37 @@ export function QuickBooksExport({ api, support, readOnly }: {
         const filename = result.filename || fallbackName;
         triggerBrowserDownload(result.blob, filename);
         setSelectedIds([]);
-        setConfirmRepeat(false);
-        await reload();
+        setConfirmedRepeatIds([]);
+        setSelectionLimitNote(null);
+        setSavedEdition(edition);
+        setEditionOverride(null);
+        await refreshAll();
         setNotice({
           text: `Downloaded ${filename} (${request.signed_entry_ids.length} ${request.signed_entry_ids.length === 1 ? 'entry' : 'entries'}). Follow the steps below to import it, then mark the result under Recent downloads.`,
         });
         statusRef.current?.focus();
       } catch (problem) {
         setNotice({ text: errorMessage(problem, 'Could not build the QuickBooks file. Try again.'), error: true });
-        await reload();
+        await refreshAll();
         statusRef.current?.focus();
       }
     });
   };
 
-  const markBatchImported = (batch: ExportBatch) => {
-    const remaining = batch.entries.filter((entry) => entry.import_status !== 'imported');
-    const targets = remaining.length ? remaining : batch.entries;
+  const markWaitingImported = (batch: ExportBatch) => {
+    const waiting = batch.entries.filter((entry) => entry.import_status === 'downloaded');
+    if (waiting.length === 0) return;
     void run(async () => {
       setNotice(null);
       try {
-        await api.updateImportStatus(
-          batch.id,
-          targets.map((entry) => ({ signed_entry_id: entry.signed_entry_id, status: 'imported' })),
-        );
+        const updated = await api.updateImportStatus(batch.id, [], { markWaitingImported: true });
+        setOlderBatches((old) => old.map((item) => (item.id === batch.id ? updated.batch : item)));
         await reload();
-        setNotice({ text: `Marked ${batch.filename} as imported into QuickBooks.` });
+        setNotice({
+          text: waiting.length === batch.entries.length
+            ? `Marked ${batch.filename} as imported into QuickBooks.`
+            : `Marked ${waiting.length} waiting ${waiting.length === 1 ? 'entry' : 'entries'} in ${batch.filename} as imported. Refused entries were left refused.`,
+        });
         statusRef.current?.focus();
       } catch (problem) {
         setNotice({ text: errorMessage(problem, 'Could not save the import status. Try again.'), error: true });
@@ -157,20 +256,25 @@ export function QuickBooksExport({ api, support, readOnly }: {
 
   const savePartialStatus = async (batch: ExportBatch, updates: ImportStatusUpdateItem[]) => {
     await run(async () => {
+      setDialogError(null);
       setNotice(null);
       try {
-        await api.updateImportStatus(batch.id, updates);
+        const updated = await api.updateImportStatus(batch.id, updates, { changeRefused: true });
+        setOlderBatches((old) => old.map((item) => (item.id === batch.id ? updated.batch : item)));
         setRefusalBatch(null);
         await reload();
         const refusedCount = updates.filter((item) => item.status === 'refused').length;
+        const waitingCount = updates.filter((item) => item.status === 'downloaded').length;
         setNotice({
           text: refusedCount > 0
             ? `Saved import results: ${refusedCount} ${refusedCount === 1 ? 'entry' : 'entries'} marked refused and ready to retry.`
-            : `Marked ${batch.filename} as imported into QuickBooks.`,
+            : waitingCount > 0
+              ? `Saved import results for ${batch.filename}.`
+              : `Marked ${batch.filename} as imported into QuickBooks.`,
         });
         statusRef.current?.focus();
       } catch (problem) {
-        setNotice({ text: errorMessage(problem, 'Could not save the import status. Try again.'), error: true });
+        setDialogError(errorMessage(problem, 'Could not save the import status. Try again.'));
       }
     });
   };
@@ -207,11 +311,11 @@ export function QuickBooksExport({ api, support, readOnly }: {
         <p role="status" className="mt-2 min-h-5 text-sm text-green-900">{editionNote}</p>
         {edition === 'quickbooks_desktop' ? (
           <p className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-            Accounts must exist in QuickBooks Desktop first, with the exact same names (including parent accounts like Payroll:Wages), because IIF can create new accounts if a name doesn’t match.
+            Every account, and every person or agency in the Name column, must exist in QuickBooks Desktop first with the exact same name (including parent accounts like Payroll:Wages), because IIF can create new accounts if a name doesn’t match. QuickBooks Desktop does not block duplicate journal numbers.
           </p>
         ) : (
           <p className="mt-2 rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
-            Make sure every account exists in QuickBooks Online with the exact same name (including parent accounts like Payroll:Wages). Turn off account numbers in QuickBooks settings before importing, then turn them back on after.
+            Every account, and every person or agency in the Name column, must exist in QuickBooks Online first with the exact same name (including parent accounts like Payroll:Wages). Turn on “Warn if duplicate journal number is used” and turn off account numbers before importing, then turn account numbers back on after.
           </p>
         )}
       </section>
@@ -219,9 +323,9 @@ export function QuickBooksExport({ api, support, readOnly }: {
       <section aria-labelledby="books-export-pick-title" className={panel}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="books-export-pick-title" className="text-lg font-semibold">Pick signed entries</h2>
-          {visibleEntries.length > 0 && (
+          {visibleSelectable.length > 0 && (
             <Button variant="ghost" className={target} onClick={selectAllVisible}>
-              {visibleEntries.every((entry) => activeSelected.includes(entry.id)) ? 'Clear shown' : 'Select shown'}
+              {allShownSelected ? 'Clear shown' : 'Select shown'}
             </Button>
           )}
         </div>
@@ -268,6 +372,18 @@ export function QuickBooksExport({ api, support, readOnly }: {
           </p>
         )}
 
+        {payrollChangedEntries.length > 0 && (
+          <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+            Payroll changed after signing for {payrollChangedEntries.map((entry) => exportEntryTitle(entry)).join(', ')}. Those entries can’t be ticked — open Paydays to withdraw them and sign the new ones.
+          </p>
+        )}
+
+        {selectionLimitNote && (
+          <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+            {selectionLimitNote}
+          </p>
+        )}
+
         {data && (visibleEntries.length === 0 ? (
           <p className="mt-3 text-sm text-gray-600">
             {entries.length === 0
@@ -278,20 +394,47 @@ export function QuickBooksExport({ api, support, readOnly }: {
           <ul className="mt-3 divide-y divide-gray-200">
             {visibleEntries.map((entry) => {
               const checked = activeSelected.includes(entry.id);
+              const blocked = isEntryBlocked(entry);
+              const atLimit = !checked && activeSelected.length >= maxEntries;
+              const disabled = blocked || atLimit;
+              const desktopBlockers = edition === 'quickbooks_desktop' ? (entry.desktop_blockers ?? []) : [];
+              const missingNames = entry.missing_name_warnings ?? [];
+              const priorRevs = entry.prior_revision_exports ?? [];
               return (
                 <li key={entry.id} className="py-2">
-                  <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg p-2 hover:bg-gray-50">
+                  <label className={`flex min-h-11 items-start gap-3 rounded-lg p-2 ${disabled ? 'cursor-not-allowed bg-gray-50 opacity-80' : 'cursor-pointer hover:bg-gray-50'}`}>
                     <input
                       type="checkbox"
                       checked={checked}
+                      disabled={disabled}
                       onChange={() => toggleEntry(entry.id)}
                       className="mt-1 size-5 shrink-0 rounded border-gray-400"
                     />
-                    <span className="min-w-0 flex-1 space-y-0.5 break-words text-sm">
+                    <span className="min-w-0 flex-1 space-y-1 break-words text-sm">
                       <span className="block font-semibold text-gray-950">{exportEntryTitle(entry)}</span>
                       <span className="block text-gray-600">
                         {exportStatusLine(entry)}
                       </span>
+                      {entry.payroll_changed && (
+                        <span className="block font-medium text-red-900">
+                          Payroll changed after this was signed for {exportEntryTitle(entry)}. Open Paydays to withdraw it and sign the new one.
+                        </span>
+                      )}
+                      {priorRevs.length > 0 && (
+                        <span className="block text-amber-900">
+                          {priorRevisionSummary(priorRevs)}
+                        </span>
+                      )}
+                      {desktopBlockers.map((blocker, idx) => (
+                        <span key={idx} className="block font-medium text-red-900">
+                          Can’t go in a QuickBooks Desktop file: {blocker}
+                        </span>
+                      ))}
+                      {missingNames.map((warning, idx) => (
+                        <span key={idx} className="block text-amber-900">
+                          {warning}
+                        </span>
+                      ))}
                       {entry.kind !== 'payday' && entry.date.slice(0, 4) !== entry.pay_date.slice(0, 4) && (
                         <span className="block text-amber-900">
                           Void dated {formatDate(entry.date)}, in a different year from its {formatDate(entry.pay_date)} payday.
@@ -313,29 +456,39 @@ export function QuickBooksExport({ api, support, readOnly }: {
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <p className="font-semibold text-gray-950">
                 {selectedEntries.length} {selectedEntries.length === 1 ? 'entry' : 'entries'} selected
+                {selectedEntries.length >= maxEntries ? ` (limit ${maxEntries} per file)` : ''}
               </p>
               <p className="tabular-nums text-gray-700">
                 Debits {money(totalDebitCents)} · Credits {money(totalCreditCents)}
               </p>
             </div>
 
-            {alreadyExportedSelected.length > 0 && (
-              <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-                <p>
-                  {alreadyExportedSelected.length === 1
-                    ? `1 selected entry (${alreadyExportedSelected[0].journal_number}) is already in a file.`
-                    : `${alreadyExportedSelected.length} selected entries are already in a file.`}
-                  {' '}Putting it in another file uses the same journal number so QuickBooks can spot a repeat.
+            {repeatSelected.length > 0 && (
+              <div className="space-y-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+                <p className="font-medium">
+                  Confirm each entry below before downloading:
                 </p>
-                <label className="flex min-h-11 cursor-pointer items-center gap-2 font-medium">
-                  <input
-                    type="checkbox"
-                    checked={confirmRepeat}
-                    onChange={(event) => setConfirmRepeat(event.target.checked)}
-                    className="size-5 shrink-0 rounded border-amber-700"
-                  />
-                  <span>Yes, include entries already in a file</span>
-                </label>
+                <ul className="space-y-2">
+                  {repeatSelected.map((entry) => {
+                    const isConfirmed = activeConfirmedRepeats.includes(entry.id);
+                    const priorRevs = entry.prior_revision_exports ?? [];
+                    return (
+                      <li key={entry.id}>
+                        <label className="flex min-h-11 cursor-pointer items-start gap-2 font-medium">
+                          <input
+                            type="checkbox"
+                            checked={isConfirmed}
+                            onChange={() => toggleConfirmRepeat(entry.id)}
+                            className="mt-1 size-5 shrink-0 rounded border-amber-700"
+                          />
+                          <span className="min-w-0 break-words">
+                            {repeatConfirmationText(entry, priorRevs, edition)}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
             )}
 
@@ -346,11 +499,12 @@ export function QuickBooksExport({ api, support, readOnly }: {
                 disabled={
                   !canDownload
                   || selectedEntries.length === 0
-                  || (alreadyExportedSelected.length > 0 && !confirmRepeat)
+                  || selectedEntries.length > maxEntries
+                  || !allRepeatsConfirmed
                 }
                 onClick={() => download({
                   signed_entry_ids: selectedEntries.map((entry) => entry.id),
-                  include_already_exported: alreadyExportedSelected.length > 0,
+                  ...(activeConfirmedRepeats.length > 0 ? { confirmed_repeat_entry_ids: activeConfirmedRepeats } : {}),
                 })}
               >
                 <Download aria-hidden className="size-4" />
@@ -371,80 +525,105 @@ export function QuickBooksExport({ api, support, readOnly }: {
       {data && (
         <section aria-labelledby="books-recent-downloads-title" className={panel}>
           <h2 id="books-recent-downloads-title" className="text-lg font-semibold">Recent downloads</h2>
-          {data.batches.length === 0 ? (
+          {allBatches.length === 0 ? (
             <p className="mt-2 text-sm text-gray-600">No QuickBooks files downloaded yet.</p>
           ) : (
-            <ul className="mt-3 divide-y divide-gray-200">
-              {data.batches.map((batch) => {
-                const retryable = batch.entries.filter((entry) => entry.can_retry);
-                const allImported = batch.entries.every((entry) => entry.import_status === 'imported');
-                return (
-                  <li key={batch.id} className="space-y-3 py-4 first:pt-1">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-1 break-words">
-                        <p className="font-semibold text-gray-950">{batch.filename}</p>
-                        <p className="text-sm text-gray-600">
-                          {editionMeta(batch.edition).label} · Downloaded {formatGuamDateTimeShort(batch.downloaded_at)} by {batch.downloaded_by}
-                        </p>
-                        <p className="text-sm tabular-nums text-gray-700">
-                          {batch.entry_count} {batch.entry_count === 1 ? 'entry' : 'entries'}
-                          {batch.file_count > 1 ? ` · ${batch.file_count} files` : ''}
-                          {' · '}Debits {money(batch.debit_cents)} · Credits {money(batch.credit_cents)}
-                        </p>
-                      </div>
-                      {canDownload && (
-                        <div className="flex flex-wrap gap-2">
-                          {!allImported && (
-                            <Button variant="secondary" className={target} disabled={saving} onClick={() => markBatchImported(batch)}>
-                              I imported this
-                            </Button>
-                          )}
-                          <Button variant="secondary" className={target} disabled={saving} onClick={() => setRefusalBatch(batch)}>
-                            QuickBooks refused some
-                          </Button>
-                          {retryable.length > 0 && (
+            <>
+              <ul className="mt-3 divide-y divide-gray-200">
+                {allBatches.map((batch) => {
+                  const waitingEntries = batch.entries.filter((entry) => entry.import_status === 'downloaded');
+                  const refusedEntries = batch.entries.filter((entry) => entry.import_status === 'refused');
+                  const retryable = batch.entries.filter((entry) => entry.can_retry);
+                  return (
+                    <li key={batch.id} className="space-y-3 py-4 first:pt-1">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1 break-words">
+                          <p className="font-semibold text-gray-950">{batch.filename}</p>
+                          <p className="text-sm text-gray-600">
+                            {editionMeta(batch.edition).label} · Downloaded {formatGuamDateTimeShort(batch.downloaded_at)} by {batch.downloaded_by}
+                          </p>
+                          <p className="text-sm tabular-nums text-gray-700">
+                            {batch.entry_count} {batch.entry_count === 1 ? 'entry' : 'entries'}
+                            {batch.file_count > 1 ? ` · ${batch.file_count} files` : ''}
+                            {' · '}Debits {money(batch.debit_cents)} · Credits {money(batch.credit_cents)}
+                          </p>
+                        </div>
+                        {canDownload && (
+                          <div className="flex flex-wrap gap-2">
+                            {waitingEntries.length > 0 && (
+                              <Button variant="secondary" className={target} disabled={saving} onClick={() => markWaitingImported(batch)}>
+                                I imported this
+                              </Button>
+                            )}
                             <Button
+                              variant="secondary"
                               className={target}
                               disabled={saving}
-                              onClick={() => download({
-                                signed_entry_ids: retryable.map((entry) => entry.signed_entry_id),
-                                retry_batch_id: batch.id,
-                              })}
+                              onClick={() => {
+                                setDialogError(null);
+                                setRefusalBatch(batch);
+                              }}
                             >
-                              Retry {retryable.length} refused {retryable.length === 1 ? 'entry' : 'entries'}
+                              QuickBooks refused some
                             </Button>
-                          )}
-                        </div>
+                            {retryable.length > 0 && (
+                              <Button
+                                className={target}
+                                disabled={saving}
+                                onClick={() => download({
+                                  signed_entry_ids: retryable.map((entry) => entry.signed_entry_id),
+                                  retry_batch_id: batch.id,
+                                })}
+                              >
+                                Retry {retryable.length} refused {retryable.length === 1 ? 'entry' : 'entries'}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {refusedEntries.length > 0 && (
+                        <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
+                          If QuickBooks refused an account name: fix the name in QuickBooks and retry this file, or fix it in Accounts, then withdraw and sign the entry again.
+                        </p>
                       )}
-                    </div>
 
-                    <ul className="space-y-1.5 rounded-lg bg-gray-50 p-3 text-sm">
-                      {batch.entries.map((entry) => (
-                        <li key={entry.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                          <span className="min-w-0 break-words">
-                            <span className="font-mono font-medium text-gray-900">{entry.journal_number}</span>
-                            {' · '}
-                            <span>{batchEntryTitle(entry)}</span>
-                            {entry.re_export && <span className="text-gray-600"> · Repeat download</span>}
-                          </span>
-                          <span className="shrink-0 tabular-nums text-gray-700">
-                            {money(entry.debit_cents)} · {batchEntryStatus(entry)}
-                          </span>
-                          {entry.import_note && (
-                            <span className="w-full break-words text-xs text-amber-900">Note: {entry.import_note}</span>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
+                      <ul className="space-y-1.5 rounded-lg bg-gray-50 p-3 text-sm">
+                        {batch.entries.map((entry) => (
+                          <li key={entry.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                            <span className="min-w-0 break-words">
+                              <span className="font-mono font-medium text-gray-900">{entry.journal_number}</span>
+                              {' · '}
+                              <span>{batchEntryTitle(entry)}</span>
+                              {entry.withdrawn && <span className="font-medium text-amber-900"> · Withdrawn</span>}
+                              {entry.re_export && <span className="text-gray-600"> · Repeat download</span>}
+                            </span>
+                            <span className="shrink-0 tabular-nums text-gray-700">
+                              {money(entry.debit_cents)} · {batchEntryStatus(entry)}
+                            </span>
+                            {entry.import_note && (
+                              <span className="w-full break-words text-xs text-amber-900">Note: {entry.import_note}</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
 
-                    <details className="text-xs text-gray-600">
-                      <summary className="min-h-11 cursor-pointer py-3 font-medium text-gray-700">File details</summary>
-                      <p className="break-all font-mono">SHA-256: {batch.file_fingerprint}</p>
-                    </details>
-                  </li>
-                );
-              })}
-            </ul>
+                      <details className="text-xs text-gray-600">
+                        <summary className="min-h-11 cursor-pointer py-3 font-medium text-gray-700">File details</summary>
+                        <p className="break-all font-mono">SHA-256: {batch.file_fingerprint}</p>
+                      </details>
+                    </li>
+                  );
+                })}
+              </ul>
+              {hasMoreBatches && (
+                <div className="mt-4">
+                  <Button variant="secondary" className={target} loading={loadingOlder} onClick={loadOlderBatches}>
+                    Show older
+                  </Button>
+                </div>
+              )}
+            </>
           )}
         </section>
       )}
@@ -453,7 +632,11 @@ export function QuickBooksExport({ api, support, readOnly }: {
         <ImportOutcomeDialog
           batch={refusalBatch}
           saving={saving}
-          onClose={() => setRefusalBatch(null)}
+          errorText={dialogError}
+          onClose={() => {
+            setDialogError(null);
+            setRefusalBatch(null);
+          }}
           onSave={(updates) => void savePartialStatus(refusalBatch, updates)}
         />
       )}
@@ -469,16 +652,16 @@ function ImportSteps({ edition }: { edition: QuickBooksEdition }) {
       </h2>
       {edition === 'quickbooks_online' ? (
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-sm text-gray-800">
-          <li>Make sure every account in this file already exists in QuickBooks Online with the same name (use Parent:Subaccount for subaccounts), and temporarily turn off account numbers in QuickBooks settings.</li>
-          <li>In QuickBooks Online, open <strong>Settings (Gear)</strong> → <strong>Import Data</strong> → <strong>Journal Entries</strong>, then upload the CSV file (if you downloaded a ZIP, unzip it and import each CSV file in order).</li>
-          <li>Match the columns (JournalNo, JournalDate, AccountName, Description, Debits, Credits, Name), select date format <strong>MM/DD/YYYY</strong>, and finish the import.</li>
+          <li>Make sure every account, and every person or agency in the Name column, already exists in QuickBooks Online with the exact same name (use Parent:Subaccount for subaccounts).</li>
+          <li>In QuickBooks Online, open <strong>Settings (Gear)</strong> → <strong>Account and settings</strong> → <strong>Advanced</strong> → <strong>Other preferences</strong> and turn on <strong>Warn if duplicate journal number is used</strong>. Temporarily turn off account numbers before importing.</li>
+          <li>Open <strong>Settings (Gear)</strong> → <strong>Import Data</strong> → <strong>Journal Entries</strong>, upload the CSV file (if you downloaded a ZIP, unzip it and import each CSV file in order), match the columns (JournalNo, JournalDate, AccountName, Description, Debits, Credits, Name), and choose date format <strong>MM/DD/YYYY</strong>.</li>
           <li>Turn account numbers back on if you use them, then mark the result under Recent downloads below.</li>
         </ol>
       ) : (
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-sm text-gray-800">
-          <li>Back up your QuickBooks Desktop company file, switch to <strong>Single-User Mode</strong>, and make sure every account already exists with the exact same name (IIF can create new accounts if a name is different).</li>
-          <li>In QuickBooks Desktop, open <strong>File</strong> → <strong>Utilities</strong> → <strong>Import</strong> → <strong>IIF Files</strong> and pick the downloaded <code>.iif</code> file.</li>
-          <li>Use the guided import check so QuickBooks separates any refused rows into a review file instead of skipping checks.</li>
+          <li>Back up your QuickBooks Desktop company file, switch to <strong>Single-User Mode</strong>, and make sure every account, and every person or agency in the Name column, already exists with the exact same name (IIF can create new accounts if a name is different).</li>
+          <li>In QuickBooks Desktop, open <strong>File</strong> → <strong>Utilities</strong> → <strong>Import</strong> → <strong>IIF Files</strong>, click <strong>Import IIF</strong>, and pick the downloaded <code>.iif</code> file. Do not choose “Import it for me. I’ll fix it later.”</li>
+          <li>Review QuickBooks Desktop’s import results and check any error file for refused entries. QuickBooks Desktop does not check for duplicate journal numbers, so check before importing an entry more than once.</li>
           <li>Come back here and mark which entries imported or if QuickBooks refused any, so you can retry only the missing ones.</li>
         </ol>
       )}
@@ -486,29 +669,33 @@ function ImportSteps({ edition }: { edition: QuickBooksEdition }) {
   );
 }
 
-function ImportOutcomeDialog({ batch, saving, onClose, onSave }: {
+function ImportOutcomeDialog({ batch, saving, errorText, onClose, onSave }: {
   batch: ExportBatch;
   saving: boolean;
+  errorText: string | null;
   onClose: () => void;
   onSave: (updates: ImportStatusUpdateItem[]) => void;
 }) {
-  const [statuses, setStatuses] = useState<Record<number, 'imported' | 'refused'>>(() =>
-    Object.fromEntries(batch.entries.map((entry) => [
-      entry.signed_entry_id,
-      entry.import_status === 'refused' ? 'refused' : 'imported',
-    ])),
-  );
+  // Nothing is chosen by default so unchecked entries are never silently flipped to imported.
+  const [statuses, setStatuses] = useState<Partial<Record<number, ImportOutcome>>>({});
   const [notes, setNotes] = useState<Record<number, string>>(() =>
     Object.fromEntries(batch.entries.map((entry) => [entry.signed_entry_id, entry.import_note ?? ''])),
   );
 
+  const chosenUpdates: ImportStatusUpdateItem[] = batch.entries.flatMap((entry) => {
+    const picked = statuses[entry.signed_entry_id];
+    if (!picked) return [];
+    return [{
+      signed_entry_id: entry.signed_entry_id,
+      status: picked,
+      note: picked === 'refused' ? notes[entry.signed_entry_id]?.trim() || undefined : undefined,
+    }];
+  });
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    onSave(batch.entries.map((entry) => ({
-      signed_entry_id: entry.signed_entry_id,
-      status: statuses[entry.signed_entry_id] ?? 'imported',
-      note: statuses[entry.signed_entry_id] === 'refused' ? notes[entry.signed_entry_id]?.trim() || undefined : undefined,
-    })));
+    if (chosenUpdates.length === 0) return;
+    onSave(chosenUpdates);
   };
 
   return (
@@ -517,20 +704,26 @@ function ImportOutcomeDialog({ batch, saving, onClose, onSave }: {
         <DialogHeader>
           <DialogTitle>QuickBooks import results</DialogTitle>
           <DialogDescription>
-            Mark each entry in {batch.filename} as imported or refused. Refused entries can be retried in a new file with only the missing ones.
+            Choose a result for each entry you want to update in {batch.filename}. Entries you leave unselected keep their current status.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="mt-4 space-y-4">
           <ul className="max-h-72 space-y-3 overflow-y-auto pr-1">
             {batch.entries.map((entry) => {
-              const status = statuses[entry.signed_entry_id] ?? 'imported';
+              const status = statuses[entry.signed_entry_id];
               return (
                 <li key={entry.id} className="space-y-2 rounded-lg border border-gray-200 p-3 text-sm">
                   <p className="font-semibold text-gray-950">
                     <span className="font-mono">{entry.journal_number}</span> · {batchEntryTitle(entry)} ({money(entry.debit_cents)})
+                    {entry.withdrawn && <span className="text-amber-900"> · Withdrawn</span>}
                   </p>
+                  <p className="text-xs text-gray-600">Current status: {batchEntryStatus(entry)}</p>
                   <div className="flex flex-wrap gap-3">
-                    {(['imported', 'refused'] as const).map((option) => (
+                    {([
+                      ['imported', 'Imported'],
+                      ['refused', 'QuickBooks refused'],
+                      ['downloaded', 'Not imported yet'],
+                    ] as const).map(([option, label]) => (
                       <label key={option} className="flex min-h-11 cursor-pointer items-center gap-2">
                         <input
                           type="radio"
@@ -539,34 +732,72 @@ function ImportOutcomeDialog({ batch, saving, onClose, onSave }: {
                           onChange={() => setStatuses((old) => ({ ...old, [entry.signed_entry_id]: option }))}
                           className="size-4"
                         />
-                        <span>{option === 'imported' ? 'Imported' : 'QuickBooks refused'}</span>
+                        <span>{label}</span>
                       </label>
                     ))}
                   </div>
                   {status === 'refused' && (
-                    <label className="grid gap-1 text-xs font-medium text-gray-700">
-                      What QuickBooks said (optional)
-                      <input
-                        className={field}
-                        maxLength={500}
-                        value={notes[entry.signed_entry_id] ?? ''}
-                        onChange={(event) => setNotes((old) => ({ ...old, [entry.signed_entry_id]: event.target.value }))}
-                        placeholder="For example: Account name not found"
-                      />
-                    </label>
+                    <div className="space-y-1.5">
+                      <label className="grid gap-1 text-xs font-medium text-gray-700">
+                        What QuickBooks said (optional)
+                        <input
+                          className={field}
+                          maxLength={500}
+                          value={notes[entry.signed_entry_id] ?? ''}
+                          onChange={(event) => setNotes((old) => ({ ...old, [entry.signed_entry_id]: event.target.value }))}
+                          placeholder="For example: Account name not found"
+                        />
+                      </label>
+                      <p className="text-xs text-amber-900">
+                        If QuickBooks refused an account name, fix the name in QuickBooks and retry, or fix it in Accounts, then withdraw and sign again.
+                      </p>
+                    </div>
                   )}
                 </li>
               );
             })}
           </ul>
+          {errorText && (
+            <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">
+              {errorText}
+            </p>
+          )}
           <DialogFooter className="gap-2">
             <Button type="button" variant="secondary" className={target} disabled={saving} onClick={onClose}>Cancel</Button>
-            <Button type="submit" className={target} loading={saving}>Save results</Button>
+            <Button type="submit" className={target} loading={saving} disabled={chosenUpdates.length === 0}>Save results</Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
   );
+}
+
+function needsRepeatConfirmation(entry: ExportableEntry) {
+  return entry.export_status !== 'not_exported' || (entry.prior_revision_exports?.length ?? 0) > 0;
+}
+
+function priorRevisionSummary(priorRevs: NonNullable<ExportableEntry['prior_revision_exports']>) {
+  const nums = Array.from(new Set(priorRevs.map((item) => item.journal_number))).join(', ');
+  const anyImported = priorRevs.some((item) => item.import_status === 'imported');
+  const statusDetail = anyImported ? 'marked imported' : 'import status not marked';
+  return `Earlier signed version (${nums}, ${statusDetail}) was in a QuickBooks file. Delete or reverse ${nums} in QuickBooks first.`;
+}
+
+function repeatConfirmationText(
+  entry: ExportableEntry,
+  priorRevs: NonNullable<ExportableEntry['prior_revision_exports']>,
+  edition: QuickBooksEdition,
+) {
+  const title = exportEntryTitle(entry);
+  if (entry.export_status !== 'not_exported') {
+    const num = entry.journal_number ?? 'earlier download';
+    if (edition === 'quickbooks_online') {
+      return `Yes, include ${title} (${num}) again — it uses the same journal number so QuickBooks Online can warn about a repeat.`;
+    }
+    return `Yes, include ${title} (${num}) again — QuickBooks Desktop does not block duplicate journal numbers, so I checked QuickBooks first.`;
+  }
+  const nums = Array.from(new Set(priorRevs.map((item) => item.journal_number))).join(', ');
+  return `Yes, include ${title} — I deleted or reversed earlier journal ${nums} in QuickBooks (or confirmed it was not imported).`;
 }
 
 function filterEntries(entries: ExportableEntry[], filter: FilterChip): ExportableEntry[] {

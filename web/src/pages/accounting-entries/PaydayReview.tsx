@@ -121,15 +121,17 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
 }) {
   const [dialog, setDialog] = useState<'sign' | 'withdraw' | null>(null);
   const [reason, setReason] = useState('');
-  const [acknowledgeImported, setAcknowledgeImported] = useState(false);
+  const [acknowledgeExported, setAcknowledgeExported] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
   const nextStep = useRef<HTMLHeadingElement>(null);
   const chooseHeading = useRef<HTMLHeadingElement>(null);
+  const pendingFocusIdRef = useRef<string | null>(null);
   const { saving, run } = useBooksSave();
   const isVoid = entry.kind !== 'payday';
   const signed = entry.signed;
   const shown = summary.status === 'signed' && signed ? signed : entry;
   const isImported = signed?.export_status === 'imported';
+  const hasBeenInFile = Boolean(signed && ((signed.export_count ?? 0) > 0 || (signed.export_status && signed.export_status !== 'not_exported')));
   const reversingEntry = !isVoid
     ? (data.entries.find((item, idx) => item.kind !== 'payday' && data.summaries[idx]?.status !== 'signed')
       ?? data.entries.find((item) => item.kind !== 'payday'))
@@ -149,7 +151,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
             onSigned();
           }
         } else if (signed) {
-          await api.withdraw(signed.id, reason.trim(), isImported && acknowledgeImported);
+          await api.withdraw(signed.id, reason.trim(), hasBeenInFile && acknowledgeExported);
           setNotice({ text: 'Signature withdrawn. The signed copy is in Earlier versions.' });
         }
       } catch (error) {
@@ -165,6 +167,8 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
 
   const step = nextStepText(summary, items.length, canSign, readOnly, signed?.event?.type === 'exported');
   const exportBadge = signedExportText(signed);
+  const journalLabel = signed?.journal_number ?? 'from this entry';
+
   return <article className="space-y-4" aria-labelledby={`title-${entryKey(entry)}`}>
     <h3 id={entryKey(entry)} tabIndex={-1} className="sr-only">{entryName(summary)} for {formatDate(entry.date)}</h3>
     <div className="rounded-xl border border-primary-200 bg-primary-50 p-4 sm:p-6">
@@ -190,15 +194,19 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
           )}
           {step.action === 'withdraw' && <Button variant={summary.status === 'signed' ? 'ghost' : 'secondary'} className={target} disabled={refreshing} onClick={() => {
             setReason('');
-            setAcknowledgeImported(false);
+            setAcknowledgeExported(false);
             setDialog('withdraw');
           }}>Withdraw signature</Button>}
         </div>
       </div>
-      {summary.status === 'payroll_changed' && isImported && (
+      {summary.status === 'payroll_changed' && hasBeenInFile && (
         <div className="mt-3 space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
           <p>
-            QuickBooks still has journal {signed.journal_number ?? 'from this entry'}. Withdrawing or replacing it here does not change QuickBooks.
+            {isImported
+              ? `QuickBooks still has journal ${journalLabel}. Withdrawing or replacing it here does not change QuickBooks.`
+              : signed?.export_status === 'refused'
+                ? `Journal ${journalLabel} was downloaded in a QuickBooks file (marked refused). Check QuickBooks before withdrawing or replacing it here.`
+                : `Journal ${journalLabel} was downloaded in a QuickBooks file and nobody has said whether it was imported. Check QuickBooks before withdrawing or replacing it here.`}
           </p>
           {reversingEntry && (
             <Button variant="secondary" className={target} onClick={() => document.getElementById(entryKey(reversingEntry))?.focus()}>
@@ -222,8 +230,18 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
       {signed && shown !== signed && <SignedRecord copy={signed} />}
     </section>
     {entry.accounts && <EntryChecks data={data} loans={entry.loans} payday={!isVoid} />}
-    <Dialog open={dialog !== null} onOpenChange={(open) => { if (!saving && !open) setDialog(null); }}
-      dismissOnEscape={!saving} returnFocusRef={nextStep}>
+    <Dialog
+      open={dialog !== null}
+      onOpenChange={(open) => { if (!saving && !open) setDialog(null); }}
+      dismissOnEscape={!saving}
+      returnFocusRef={nextStep}
+      onAfterClose={() => {
+        const targetId = pendingFocusIdRef.current;
+        if (!targetId) return;
+        pendingFocusIdRef.current = null;
+        document.getElementById(targetId)?.focus();
+      }}
+    >
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{dialog === 'withdraw' ? 'Withdraw this signature?' : 'Sign this entry?'}</DialogTitle>
@@ -231,11 +249,21 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
             : `${withRunType(`${formatDate(payday.pay_date)} payday`, payday)} · ${isVoid ? `${entryName(summary)}, ${formatDate(entry.date)} · ` : ''}${money(entry.debit_cents ?? 0)} · Signing as ${signer}`}</DialogDescription>
         </DialogHeader>
         <form className="mt-4 space-y-3" onSubmit={confirm}>
-          {dialog === 'withdraw' && isImported && (
+          {dialog === 'withdraw' && hasBeenInFile && (
             <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-              <p>
-                QuickBooks still has journal {signed.journal_number}. Withdrawing this signature here does not remove it from QuickBooks.
-              </p>
+              {isImported ? (
+                <p>
+                  QuickBooks still has journal {journalLabel}. Withdrawing this signature here does not remove it from QuickBooks.
+                </p>
+              ) : signed?.export_status === 'refused' ? (
+                <p>
+                  Journal {journalLabel} was downloaded in a QuickBooks file (marked refused). Check QuickBooks before withdrawing this signature here.
+                </p>
+              ) : (
+                <p>
+                  Journal {journalLabel} was downloaded in a QuickBooks file and nobody has said whether it was imported. Check QuickBooks before withdrawing this signature here.
+                </p>
+              )}
               {reversingEntry && (
                 <div className="space-y-2">
                   <p>You can sign and download the reversing entry below to reverse this in QuickBooks.</p>
@@ -244,8 +272,8 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
                     variant="secondary"
                     className={target}
                     onClick={() => {
+                      pendingFocusIdRef.current = entryKey(reversingEntry);
                       setDialog(null);
-                      document.getElementById(entryKey(reversingEntry))?.focus();
                     }}
                   >
                     Go to reversing entry
@@ -255,11 +283,15 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
               <label className="flex min-h-11 cursor-pointer items-center gap-2 font-medium">
                 <input
                   type="checkbox"
-                  checked={acknowledgeImported}
-                  onChange={(event) => setAcknowledgeImported(event.target.checked)}
+                  checked={acknowledgeExported}
+                  onChange={(event) => setAcknowledgeExported(event.target.checked)}
                   className="size-5 shrink-0 rounded border-amber-700"
                 />
-                <span>I understand QuickBooks still has journal {signed.journal_number}</span>
+                <span>
+                  {isImported
+                    ? `I understand QuickBooks still has journal ${journalLabel}`
+                    : `I checked whether journal ${journalLabel} was imported into QuickBooks`}
+                </span>
               </label>
             </div>
           )}
@@ -269,7 +301,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
           <DialogFooter className="gap-2">
             <Button variant="secondary" type="button" className={target} disabled={saving} onClick={() => setDialog(null)}>Cancel</Button>
             <Button type="submit" className={target} loading={saving}
-              disabled={dialog === 'withdraw' && (!reason.trim() || (isImported && !acknowledgeImported))}>
+              disabled={dialog === 'withdraw' && (!reason.trim() || (hasBeenInFile && !acknowledgeExported))}>
               {dialog === 'withdraw' ? 'Withdraw signature' : 'Confirm and sign'}
             </Button>
           </DialogFooter>

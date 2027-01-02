@@ -3,28 +3,104 @@
 require "digest"
 
 module Books
-  # Writes QuickBooks Desktop General Journal IIF files (tab-delimited TRNS /
-  # SPL / ENDTRNS blocks, MM/DD/YYYY dates, signed decimal amounts summing to
-  # 0.00 per journal).
+  # Writes QuickBooks Desktop General Journal IIF files as plain US-ASCII
+  # (tab-delimited TRNS / SPL / ENDTRNS blocks, MM/DD/YYYY dates, signed
+  # decimal amounts summing to 0.00 per journal).
   #
   # References:
+  # - https://quickbooks.intuit.com/learn-support/en-us/help-article/list-management/iif-overview-import-kit-sample-files-headers/L5CZIpJne_US_en_US
   # - https://quickbooks.intuit.com/learn-support/en-us/help-article/import-export-data-files/export-import-edit-iif-files/L56LT9Z0Q_US_en_US
   # - https://quickbooks.intuit.com/learn-support/en-us/help-article/import-export-data-files/improved-iif-import-quickbooks-2019-later/L1K3ZQDX9_US_en_US
+  # - https://quickbooks.intuit.com/learn-support/en-us/help-article/accounts-receivable/warning-cannot-use-one-ar-ap-account-transaction/L7xqDWcmE_US_en_US
   #
-  # Tabs, line breaks, control characters and double quotes are cleaned from
-  # every text cell so no name or description can break a tab-delimited row.
+  # Account names and person/payee names are never quietly altered to fit ASCII
+  # or length limits — any name that does not fit QuickBooks Desktop's rules is
+  # refused by name. Memos use plain ASCII hyphens.
   class QuickbooksDesktopIif
     COLUMNS = %w[TRNSTYPE DATE ACCNT NAME AMOUNT DOCNUM MEMO].freeze
     TRNS_HEADER = "!TRNS\t#{COLUMNS.join("\t")}"
     SPL_HEADER = "!SPL\t#{COLUMNS.join("\t")}"
     ENDTRNS_HEADER = "!ENDTRNS"
-    CONTENT_TYPE = "text/plain; charset=utf-8"
+    CONTENT_TYPE = "text/plain; charset=us-ascii"
+    MAX_ACCOUNT_SEGMENT_LENGTH = 31
+    MAX_NAME_LENGTH = 41
+    MAX_MEMO_LENGTH = 4_095
 
     OutputFile = QuickbooksOnlineCsv::OutputFile
     Result = QuickbooksOnlineCsv::Result
 
     def self.write(entries, base_name: nil)
       new(entries, base_name: base_name).write
+    end
+
+    # Pre-download Desktop checks for a single entry, returned as plain-English
+    # messages so the export page can warn before a download attempt.
+    def self.blockers_for(entry)
+      blockers = []
+
+      ar_ap = ExportReader.ar_ap_accounts(entry)
+      if ar_ap.size > 1
+        blockers << "Uses more than one Accounts Receivable or Accounts Payable account (#{ar_ap.join(', ')}). " \
+          "QuickBooks Desktop allows only one A/R or A/P account per journal entry — use a clearing account or " \
+          "change one account in Accounts, then withdraw and sign again."
+      end
+
+      entry.lines.each do |line|
+        account_error = account_name_error(line.account_name)
+        blockers << account_error if account_error
+
+        name_error = entity_name_error(line.name)
+        blockers << name_error if name_error
+      end
+
+      blockers.uniq
+    end
+
+    def self.account_name_error(account_name)
+      text = account_name.to_s
+      return "One of the signed lines is missing an account name." if text.strip.empty?
+
+      if text.match?(/[[:cntrl:]"]/)
+        return "Account name \"#{text}\" contains quotes, tabs, or line breaks that can't be exported safely. Fix it in Accounts, then withdraw and sign again."
+      end
+      if CsvFormulaGuard.formula?(text)
+        return "Account name \"#{text}\" starts with a character that isn't safe in a QuickBooks import file. Fix it in Accounts, then withdraw and sign again."
+      end
+      unless text.ascii_only?
+        return "Account name \"#{text}\" has non-ASCII characters that QuickBooks Desktop IIF can't take safely. Fix it in Accounts, then withdraw and sign again."
+      end
+
+      segments = text.split(":", -1)
+      if segments.any? { |segment| segment.empty? || segment.length > MAX_ACCOUNT_SEGMENT_LENGTH }
+        return "Account name \"#{text}\" exceeds QuickBooks Desktop's #{MAX_ACCOUNT_SEGMENT_LENGTH}-character limit per account level. Fix it in Accounts, then withdraw and sign again."
+      end
+
+      nil
+    end
+
+    def self.entity_name_error(name)
+      return nil if name.nil? || name.empty?
+
+      unless name.ascii_only?
+        return "Name \"#{name}\" has non-ASCII characters that QuickBooks Desktop IIF can't take safely. Update the name before exporting for QuickBooks Desktop."
+      end
+
+      cleaned = clean_text(name)
+      if cleaned.length > MAX_NAME_LENGTH
+        return "Name \"#{name}\" exceeds QuickBooks Desktop's #{MAX_NAME_LENGTH}-character limit. Shorten the name before exporting for QuickBooks Desktop."
+      end
+
+      nil
+    end
+
+    def self.clean_text(value)
+      value.to_s
+        .tr("\u2013\u2014", "-")
+        .tr("\u2018\u2019\u201C\u201D", "''''")
+        .tr('"', "'")
+        .gsub(/[[:cntrl:]]+/, " ")
+        .gsub(/[ \t]+/, " ")
+        .strip
     end
 
     def initialize(entries, base_name: nil)
@@ -35,6 +111,11 @@ module Books
     def write
       raise Write::Invalid, "Choose at least one signed entry to download." if @entries.empty?
 
+      @entries.each do |entry|
+        blockers = self.class.blockers_for(entry)
+        raise Write::Invalid, blockers.first if blockers.any?
+      end
+
       rows = [ TRNS_HEADER, SPL_HEADER, ENDTRNS_HEADER ]
       entry_parts = {}
       data_rows = 0
@@ -42,7 +123,7 @@ module Books
       @entries.each do |entry|
         entry_parts[entry.signed_entry_id] = 1
         date_str = entry.date.strftime("%m/%d/%Y")
-        docnum = clean_field(entry.journal_number)
+        docnum = self.class.clean_text(entry.journal_number)
 
         entry.lines.each_with_index do |line, index|
           tag = index.zero? ? "TRNS" : "SPL"
@@ -51,18 +132,18 @@ module Books
             tag,
             "GENERAL JOURNAL",
             date_str,
-            clean_field(line.account_name),
-            clean_field(line.name),
+            line.account_name,
+            self.class.clean_text(line.name),
             amount,
             docnum,
-            clean_field(line.description)
+            format_memo(line.description, entry.journal_number)
           ].join("\t")
           data_rows += 1
         end
         rows << "ENDTRNS"
       end
 
-      bytes = "#{rows.join("\r\n")}\r\n".encode("UTF-8")
+      bytes = "#{rows.join("\r\n")}\r\n".encode(Encoding::US_ASCII)
       sha256 = Digest::SHA256.hexdigest(bytes)
       filename = "#{@base_name || default_base_name}.iif"
       file = OutputFile.new(
@@ -78,10 +159,18 @@ module Books
 
     private
 
-    # Replace tabs, line breaks, control characters and double quotes so no
-    # account, person, payee or description can break a tab-delimited IIF row.
-    def clean_field(value)
-      value.to_s.tr('"', "'").gsub(/[[:cntrl:]]+/, " ").gsub(/[ \t]+/, " ").strip
+    def format_memo(value, journal_number)
+      cleaned = self.class.clean_text(value)
+      cleaned = ActiveSupport::Inflector.transliterate(cleaned, "") unless cleaned.ascii_only?
+      cleaned = cleaned.gsub(/[ \t]+/, " ").strip
+      unless cleaned.ascii_only?
+        raise Write::Invalid, "Memo for #{journal_number} (\"#{value}\") has characters QuickBooks Desktop IIF can't take."
+      end
+      if cleaned.length > MAX_MEMO_LENGTH
+        raise Write::Invalid, "Memo for #{journal_number} exceeds QuickBooks Desktop's #{MAX_MEMO_LENGTH}-character limit."
+      end
+
+      cleaned
     end
 
     def format_signed_cents(side, cents)

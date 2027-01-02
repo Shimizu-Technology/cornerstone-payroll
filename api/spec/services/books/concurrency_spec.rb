@@ -216,4 +216,20 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
     expect(retry_results.grep(Books::Exports::AlreadyExported).size).to eq(1)
     expect(BooksExportBatch.where(company: @company).count).to eq(2)
   end
+
+  it "returns no file and names the payday when payroll changes while export waits for the lock" do
+    period = simple_books_run(0) # pay_date 2026-01-08
+    copy = sign_books_entry!(period)
+    exporting = nil
+    ActiveRecord::Base.transaction do
+      ActiveRecord::Base.connection.execute("SELECT pg_advisory_xact_lock(hashtextextended('books:#{@company.id}', 0))")
+      exporting = start_blocked do
+        Books::Exports.export!(user: @actor, company: @company, edition: "quickbooks_online", signed_entry_ids: [ copy.id ])
+      end
+      period.payroll_items.sole.payroll_item_earnings.sole.update_columns(category: "overtime")
+    end
+    result = Timeout.timeout(20) { exporting.value }
+    expect(result).to be_a(Books::Exports::PayrollChanged)
+    expect(result.message).to include("Jan 8, 2026 payday")
+  end
 end

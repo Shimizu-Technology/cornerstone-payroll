@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import type { BooksExportsResponse, ExportBatch, ExportableEntry, PaydayDetail, QuickBooksEdition } from '../src/services/books';
+import type { BooksExportsResponse, ExportBatch, ExportableEntry, ImportOutcome, PaydayDetail, QuickBooksEdition } from '../src/services/books';
 import recorded from './fixtures/accounting-entries.json' with { type: 'json' };
 
 const books = '/admin/books';
@@ -28,8 +28,8 @@ const sampleIif = [
   '!TRNS\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO',
   '!SPL\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO',
   '!ENDTRNS',
-  'TRNS\tGENERAL JOURNAL\t01/15/2026\tPayroll:Wages\t\t200.00\tPR-0002\tBonus wages — 01/15/2026 bonus',
-  'SPL\tGENERAL JOURNAL\t01/15/2026\tPayroll checking\t\t-200.00\tPR-0002\tTake-home pay — 01/15/2026 bonus',
+  'TRNS\tGENERAL JOURNAL\t01/15/2026\tPayroll:Wages\t\t200.00\tPR-0002\tBonus wages - 01/15/2026 bonus',
+  'SPL\tGENERAL JOURNAL\t01/15/2026\tPayroll checking\t\t-200.00\tPR-0002\tTake-home pay - 01/15/2026 bonus',
   'ENDTRNS',
   '',
 ].join('\r\n');
@@ -41,30 +41,38 @@ function initialEntries(): ExportableEntry[] {
       run_type: null, kind: 'payday', source_id: recorded.signed.detail.pay_period_id, date: '2026-01-08',
       debit_cents: 10_000, credit_cents: 10_000, signed_by: recorded.actor_name, signed_at: '2026-01-09T01:00:00Z',
       person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
+      payroll_changed: false, prior_revision_exports: [], missing_name_warnings: [], desktop_blockers: [],
     },
     {
       id: 702, pay_period_id: recorded.signed.detail.pay_period_id + 1, pay_date: '2026-01-15', start_date: '2026-01-08', end_date: '2026-01-14',
       run_type: 'bonus', kind: 'payday', source_id: recorded.signed.detail.pay_period_id + 1, date: '2026-01-15',
       debit_cents: 20_000, credit_cents: 20_000, signed_by: recorded.actor_name, signed_at: '2026-01-16T01:00:00Z',
       person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
+      payroll_changed: false, prior_revision_exports: [], missing_name_warnings: [], desktop_blockers: [],
     },
   ];
 }
 
-async function mockExportFlow(page: Page, options: { importedDetail?: boolean } = {}) {
+async function mockExportFlow(page: Page, options: {
+  detailExportStatus?: 'imported' | 'downloaded';
+  extraEntries?: ExportableEntry[];
+  olderBatches?: ExportBatch[];
+} = {}) {
   let edition: QuickBooksEdition = 'quickbooks_online';
   let nextBatchId = 900;
-  const entries = initialEntries();
+  const entries = [...initialEntries(), ...(options.extraEntries ?? [])];
   const batches: ExportBatch[] = [];
-  const downloads: { edition: QuickBooksEdition; signed_entry_ids: number[]; include_already_exported?: boolean; retry_batch_id?: number }[] = [];
+  const olderBatches = options.olderBatches ?? [];
+  const downloads: { edition: QuickBooksEdition; signed_entry_ids: number[]; confirmed_repeat_entry_ids?: number[]; retry_batch_id?: number }[] = [];
   let withdrawAcknowledged = false;
 
   const baseDetail = structuredClone(recorded.void.detail) as unknown as PaydayDetail;
-  if (options.importedDetail && baseDetail.entries[0]?.signed) {
+  if (options.detailExportStatus && baseDetail.entries[0]?.signed) {
     baseDetail.entries[0].signed.journal_number = 'PR-0001';
-    baseDetail.entries[0].signed.export_status = 'imported';
+    baseDetail.entries[0].signed.export_status = options.detailExportStatus;
+    baseDetail.entries[0].signed.export_count = 1;
     baseDetail.summaries[0].journal_number = 'PR-0001';
-    baseDetail.summaries[0].export_status = 'imported';
+    baseDetail.summaries[0].export_status = options.detailExportStatus;
   }
 
   await page.route('**/api/v1/**', async (route) => {
@@ -94,7 +102,13 @@ async function mockExportFlow(page: Page, options: { importedDetail?: boolean } 
     if (path === `${books}/choices`) return json(route, recorded.choices);
 
     if (path === `${books}/exports` && req.method() === 'GET') {
-      const payload: BooksExportsResponse = { edition, can_export: true, signed_entries: entries, batches };
+      if (url.searchParams.get('before_batch_id')) {
+        return json(route, { batches: olderBatches, has_more_batches: false });
+      }
+      const payload: BooksExportsResponse = {
+        edition, can_export: true, max_entries_per_export: 50,
+        signed_entries: entries, batches, has_more_batches: olderBatches.length > 0,
+      };
       return json(route, payload);
     }
 
@@ -111,21 +125,22 @@ async function mockExportFlow(page: Page, options: { importedDetail?: boolean } 
       const batchId = ++nextBatchId;
       const isIif = edition === 'quickbooks_desktop';
       const filename = isIif ? 'quickbooks-desktop-journals-2026-01-15.iif' : 'quickbooks-online-journals-2026-01-15.csv';
+      const isRepeat = Boolean(body.retry_batch_id || (body.confirmed_repeat_entry_ids?.length ?? 0) > 0);
       const batchEntries = picked.map((item, idx) => {
-        const journalNo = item.journal_number ?? (item.id === 701 ? 'PR-0001' : 'PR-0002');
+        const journalNo = item.journal_number ?? (item.id === 701 ? 'PR-0001' : item.id === 702 ? 'PR-0002' : 'PR-0003');
         item.journal_number = journalNo;
         item.export_status = 'downloaded';
         item.export_count += 1;
         item.latest_export = {
           batch_id: batchId, edition, by: recorded.actor_name, at: '2026-01-16T02:00:00Z',
           import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null,
-          re_export: Boolean(body.retry_batch_id || body.include_already_exported),
+          re_export: isRepeat,
         };
         return {
           id: batchId * 10 + idx, signed_entry_id: item.id, pay_period_id: item.pay_period_id, pay_date: item.pay_date,
           run_type: item.run_type, kind: item.kind, source_id: item.source_id, date: item.date, person: item.person,
           withdrawn: false, journal_number: journalNo, part_index: 1, row_count: 3, debit_cents: item.debit_cents,
-          credit_cents: item.credit_cents, re_export: Boolean(body.retry_batch_id || body.include_already_exported),
+          credit_cents: item.credit_cents, re_export: isRepeat,
           re_export_reason: body.retry_batch_id ? 'retry_refused' : null,
           import_status: 'downloaded' as const, import_note: null, import_status_updated_by: null, import_status_updated_at: null,
           can_retry: false,
@@ -151,7 +166,7 @@ async function mockExportFlow(page: Page, options: { importedDetail?: boolean } 
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Expose-Headers': 'Content-Disposition',
-          'Content-Type': isIif ? 'text/plain; charset=utf-8' : 'text/csv; charset=utf-8',
+          'Content-Type': isIif ? 'text/plain; charset=us-ascii' : 'text/csv; charset=utf-8',
           'Content-Disposition': `attachment; filename="${filename}"`,
         },
         body: isIif ? sampleIif : sampleCsv,
@@ -161,18 +176,33 @@ async function mockExportFlow(page: Page, options: { importedDetail?: boolean } 
     const statusMatch = /\/exports\/(\d+)\/import_status$/.exec(path);
     if (statusMatch && req.method() === 'POST') {
       const batchId = Number(statusMatch[1]);
-      const batch = batches.find((b) => b.id === batchId)!;
-      const updates = req.postDataJSON().entries as { signed_entry_id: number; status: 'imported' | 'refused'; note?: string }[];
+      const batch = [...batches, ...olderBatches].find((b) => b.id === batchId)!;
+      const body = req.postDataJSON();
+      if (body.mark_waiting_imported) {
+        for (const row of batch.entries) {
+          if (row.import_status === 'downloaded') {
+            row.import_status = 'imported';
+            row.import_note = null;
+            row.can_retry = false;
+            const item = entries.find((e) => e.id === row.signed_entry_id);
+            if (item) item.export_status = 'imported';
+          }
+        }
+        return json(route, { batch });
+      }
+      const updates = body.entries as { signed_entry_id: number; status: ImportOutcome; note?: string }[];
       for (const update of updates) {
         const row = batch.entries.find((e) => e.signed_entry_id === update.signed_entry_id)!;
         row.import_status = update.status;
         row.import_note = update.status === 'refused' ? (update.note ?? null) : null;
         row.can_retry = update.status === 'refused';
-        const item = entries.find((e) => e.id === update.signed_entry_id)!;
-        item.export_status = update.status;
-        if (item.latest_export) {
-          item.latest_export.import_status = update.status;
-          item.latest_export.import_note = row.import_note;
+        const item = entries.find((e) => e.id === update.signed_entry_id);
+        if (item) {
+          item.export_status = update.status;
+          if (item.latest_export) {
+            item.latest_export.import_status = update.status;
+            item.latest_export.import_note = row.import_note;
+          }
         }
       }
       return json(route, { batch });
@@ -180,7 +210,7 @@ async function mockExportFlow(page: Page, options: { importedDetail?: boolean } 
 
     if (/\/signed_entries\/\d+\/withdraw$/.exec(path)) {
       const body = req.postDataJSON();
-      withdrawAcknowledged = Boolean(body.acknowledge_imported);
+      withdrawAcknowledged = Boolean(body.acknowledge_exported || body.acknowledge_imported);
       return json(route, { signed: baseDetail.entries[0].signed });
     }
 
@@ -197,12 +227,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
   test.describe(`Books QuickBooks file at ${viewport.width}px`, () => {
     test.use({ viewport });
 
-    test('downloads Online CSV, handles partial refusal and Desktop retry, keeps chips on one line with no sideways page scroll', async ({ page }) => {
+    test('downloads Online CSV, handles mixed-batch refusal without touching refused entries, and retries in Desktop with accurate steps and no sideways page scroll', async ({ page }) => {
       const { downloads } = await mockExportFlow(page);
       await page.goto('/accounting-entries?view=export');
 
       await expect(page.getByRole('heading', { name: 'QuickBooks edition' })).toBeVisible();
       await expect(page.getByRole('radio', { name: 'QuickBooks Online (CSV)' })).toHaveAttribute('aria-checked', 'true');
+      await expect(page.getByText(/Warn if duplicate journal number is used/).first()).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
 
       // Filter chips stay on one horizontal row.
@@ -216,19 +247,27 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       await expect(page.getByText('Debits $300.00 · Credits $300.00')).toBeVisible();
       await page.getByRole('button', { name: /Download QuickBooks Online file/ }).click();
       await expect(page.getByText(/Downloaded quickbooks-online-journals-2026-01-15\.csv/)).toBeVisible();
-      expect(downloads[0]).toEqual({ edition: 'quickbooks_online', signed_entry_ids: [701, 702], include_already_exported: false });
+      expect(downloads[0]).toEqual({ edition: 'quickbooks_online', signed_entry_ids: [701, 702] });
 
-      // Mark one imported and one refused, then switch to Desktop and retry ONLY the refused one.
+      // Mark ONLY the second entry refused in the results dialog (nothing chosen by default, first stays waiting).
       await page.getByRole('button', { name: 'QuickBooks refused some' }).click();
       const dialog = page.getByRole('dialog', { name: 'QuickBooks import results' });
+      await expect(dialog.getByRole('button', { name: 'Save results' })).toBeDisabled();
       await dialog.getByLabel('QuickBooks refused').nth(1).check();
       await dialog.getByLabel(/What QuickBooks said/).fill('Account missing');
+      await expect(dialog.getByText(/fix it in Accounts, then withdraw and sign again/i)).toBeVisible();
       await dialog.getByRole('button', { name: 'Save results' }).click();
       await expect(page.getByText(/1 entry marked refused and ready to retry/)).toBeVisible();
 
+      // Now "I imported this" marks ONLY the waiting first entry and leaves the refused second entry refused; then hides itself.
+      await page.getByRole('button', { name: 'I imported this' }).click();
+      await expect(page.getByText(/Refused entries were left refused/)).toBeVisible();
+      await expect(page.getByRole('button', { name: 'I imported this' })).toHaveCount(0);
+
+      // Switch to Desktop: check accurate Desktop instructions and retry ONLY the refused entry.
       await page.getByRole('radio', { name: 'QuickBooks Desktop (IIF)' }).click();
-      await expect(page.getByText(/Accounts must exist in QuickBooks Desktop first/)).toBeVisible();
-      await expect(page.getByRole('heading', { name: 'How to import into QuickBooks Desktop' })).toBeVisible();
+      await expect(page.getByText(/Import IIF/).first()).toBeVisible();
+      await expect(page.getByText(/Import it for me\. I['’]ll fix it later\./)).toBeVisible();
 
       await page.getByRole('button', { name: 'Retry 1 refused entry' }).click();
       await expect(page.getByText(/Downloaded quickbooks-desktop-journals-2026-01-15\.iif/)).toBeVisible();
@@ -236,25 +275,86 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 850 
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
     });
 
-    test('warns that QuickBooks still has an imported entry on withdraw and offers the reversing entry', async ({ page }) => {
-      const { getWithdrawAcknowledged } = await mockExportFlow(page, { importedDetail: true });
+    test('surfaces prior-revision confirmation, payroll-changed blocking, older downloads, and withdrawn badges without sideways scroll', async ({ page }) => {
+      const olderBatch: ExportBatch = {
+        id: 800,
+        edition: 'quickbooks_online',
+        filename: 'older-payroll.csv',
+        file_count: 1,
+        row_count: 3,
+        entry_count: 1,
+        debit_cents: 10_000,
+        credit_cents: 10_000,
+        file_fingerprint: 'c'.repeat(64),
+        file_fingerprints: [{ filename: 'older-payroll.csv', sha256: 'c'.repeat(64), rows: 3, journal_numbers: ['PR-0001'] }],
+        downloaded_by: recorded.actor_name,
+        downloaded_at: '2026-01-05T02:00:00Z',
+        entries: [{
+          id: 8001, signed_entry_id: 699, pay_period_id: 1, pay_date: '2026-01-01', run_type: null, kind: 'payday', source_id: 1,
+          date: '2026-01-01', person: null, withdrawn: true, journal_number: 'PR-0001', part_index: 1, row_count: 3,
+          debit_cents: 10_000, credit_cents: 10_000, re_export: false, re_export_reason: null,
+          import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, can_retry: false,
+        }],
+      };
+      const { downloads } = await mockExportFlow(page, {
+        extraEntries: [
+          {
+            id: 703, pay_period_id: 503, pay_date: '2026-01-22', start_date: '2026-01-15', end_date: '2026-01-21',
+            run_type: null, kind: 'payday', source_id: 503, date: '2026-01-22',
+            debit_cents: 15_000, credit_cents: 15_000, signed_by: recorded.actor_name, signed_at: '2026-01-23T01:00:00Z',
+            person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
+            payroll_changed: false,
+            prior_revision_exports: [{ signed_entry_id: 699, journal_number: 'PR-0001', import_status: 'downloaded', by: recorded.actor_name, at: '2026-01-22T01:00:00Z' }],
+            missing_name_warnings: [], desktop_blockers: [],
+          },
+          {
+            id: 704, pay_period_id: 504, pay_date: '2026-01-29', start_date: '2026-01-22', end_date: '2026-01-28',
+            run_type: null, kind: 'payday', source_id: 504, date: '2026-01-29',
+            debit_cents: 12_000, credit_cents: 12_000, signed_by: recorded.actor_name, signed_at: '2026-01-30T01:00:00Z',
+            person: null, journal_number: null, export_status: 'not_exported', export_count: 0, latest_export: null,
+            payroll_changed: true, prior_revision_exports: [], missing_name_warnings: [], desktop_blockers: [],
+          },
+        ],
+        olderBatches: [olderBatch],
+      });
+
+      await page.goto('/accounting-entries?view=export');
+      await expect(page.getByText(/Payroll changed after signing for Jan 29, 2026 payday/)).toBeVisible();
+      const checkboxes = page.getByRole('checkbox');
+      await expect(checkboxes.nth(3)).toBeDisabled();
+
+      // Re-signed entry 703 names PR-0001 and requires its own confirmation checkbox.
+      await checkboxes.nth(2).check();
+      await expect(page.getByText(/Delete or reverse PR-0001 in QuickBooks first/).first()).toBeVisible();
+      const downloadBtn = page.getByRole('button', { name: /Download QuickBooks Online file/ });
+      await expect(downloadBtn).toBeDisabled();
+      await page.getByLabel(/Yes, include Jan 22, 2026 payday.*PR-0001/).check();
+      await expect(downloadBtn).toBeEnabled();
+      await downloadBtn.click();
+      expect(downloads[0]).toEqual({ edition: 'quickbooks_online', signed_entry_ids: [703], confirmed_repeat_entry_ids: [703] });
+
+      // Show older reveals older download and displays the Withdrawn label.
+      await page.getByRole('button', { name: 'Show older' }).click();
+      await expect(page.getByText('older-payroll.csv')).toBeVisible();
+      await expect(page.getByText(/Withdrawn/)).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+    });
+
+    test('warns differently when withdrawing an unmarked downloaded entry vs a marked imported entry', async ({ page }) => {
+      const { getWithdrawAcknowledged } = await mockExportFlow(page, { detailExportStatus: 'downloaded' });
       await page.goto('/accounting-entries');
       await page.getByRole('button', { name: /Signed/ }).first().click();
 
-      await expect(page.getByText('Imported into QuickBooks (PR-0001)')).toBeVisible();
       await page.getByRole('button', { name: 'Withdraw signature' }).first().click();
-
       const dialog = page.getByRole('dialog', { name: 'Withdraw this signature?' });
-      await expect(dialog.getByText(/QuickBooks still has journal PR-0001\. Withdrawing/)).toBeVisible();
-      await expect(dialog.getByRole('button', { name: 'Go to reversing entry' })).toBeVisible();
-      const submitBtn = dialog.getByRole('button', { name: 'Withdraw signature' });
-      await expect(submitBtn).toBeDisabled();
+      await expect(dialog.getByText(/Journal PR-0001 was downloaded in a QuickBooks file and nobody has said whether it was imported/)).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Withdraw signature' })).toBeDisabled();
 
       await dialog.getByLabel('Reason for withdrawing').fill('Wrong account');
-      await expect(submitBtn).toBeDisabled();
-      await dialog.getByLabel(/I understand QuickBooks still has journal PR-0001/).check();
-      await expect(submitBtn).toBeEnabled();
-      await submitBtn.click();
+      await expect(dialog.getByRole('button', { name: 'Withdraw signature' })).toBeDisabled();
+      await dialog.getByLabel(/I checked whether journal PR-0001 was imported/).check();
+      await expect(dialog.getByRole('button', { name: 'Withdraw signature' })).toBeEnabled();
+      await dialog.getByRole('button', { name: 'Withdraw signature' }).click();
 
       await expect(page.getByText(/Signature withdrawn/)).toBeVisible();
       expect(getWithdrawAcknowledged()).toBe(true);

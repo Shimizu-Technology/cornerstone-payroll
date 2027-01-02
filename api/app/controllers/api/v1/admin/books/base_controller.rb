@@ -28,7 +28,12 @@ module Api
             render json: { error: error.message, code: "already_exported", entries: error.entries }, status: :conflict
           end
           rescue_from ::Books::SignOff::ImportedWarning do |error|
-            render json: { error: error.message, code: "imported_in_quickbooks", journal_number: error.journal_number }, status: :conflict
+            render json: {
+              error: error.message,
+              code: error.code,
+              journal_number: error.journal_number,
+              export_status: error.export_status
+            }, status: :conflict
           end
           rescue_from ::Books::Write::Stale do |error|
             render json: { error: error.message, code: "stale" }, status: :conflict

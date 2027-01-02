@@ -118,6 +118,17 @@ RSpec.describe "Books QuickBooks file writers" do
             expect(journal.debit_cents).to eq(copy.debit_cents)
             expect(journal.credit_cents).to eq(copy.credit_cents)
             expect(journal.debit_cents).to eq(journal.credit_cents)
+
+            # Independently aggregate signed copy.lines by [account_name, side]
+            # (without going through ExportReader) so swapped allocations fail.
+            expected_by_account = copy.lines.each_with_object(Hash.new(0)) do |line, totals|
+              totals[[ line.dig("account", "name").to_s.strip, line["side"].to_s ]] += line["amount_cents"]
+            end
+            actual_by_account = journal.lines.each_with_object(Hash.new(0)) do |line, totals|
+              totals[[ line.account, "debit" ]] += line.debit_cents if line.debit_cents.positive?
+              totals[[ line.account, "credit" ]] += line.credit_cents if line.credit_cents.positive?
+            end
+            expect(actual_by_account).to eq(expected_by_account)
           end
         end
 
@@ -186,7 +197,7 @@ RSpec.describe "Books QuickBooks file writers" do
     books_paycheck(period, employee: tricky, earnings: { "contract_fee" => 100 }, gross_pay: 100, net_pay: 100)
     post_books_run!(period)
 
-    choose_books_account("category:contractor_contract_fee", books_account("+Payroll:Contractors", "expense"))
+    choose_books_account("category:contractor_contract_fee", books_account("Payroll:Contractors", "expense"))
     choose_books_account("category:contractor_net_pay", books_account("Accounts Payable", "liability"))
     copy = sign_books_entry!(period)
 
@@ -195,7 +206,7 @@ RSpec.describe "Books QuickBooks file writers" do
     iif_result = Books::QuickbooksDesktopIif.write(entries)
 
     csv_journal = QuickbooksFileParsers.parse_qbo_csv(csv_result.bytes).sole
-    expect(csv_journal.lines.find { |line| line.debit_cents == 10_000 }.account).to eq("'+Payroll:Contractors")
+    expect(csv_journal.lines.find { |line| line.debit_cents == 10_000 }.account).to eq("Payroll:Contractors")
     expect(csv_journal.lines.find { |line| line.credit_cents == 10_000 }.name).to start_with("'=SUM(A1)")
     expect(csv_journal.lines.find { |line| line.credit_cents == 10_000 }.name).not_to match(/[\r\n\t]/)
 
@@ -240,5 +251,115 @@ RSpec.describe "Books QuickBooks file writers" do
     entry = Books::ExportReader.new(company: company).read([ copy ]).sole
     expect(entry.lines.map(&:account_name)).to include("Payroll:Wages")
     expect(entry.lines.map(&:account_name)).not_to include("Renamed Wages")
+  end
+
+  describe "review fixes: Desktop encoding, account name refusal, and A/R-A/P rules" do
+    it "refuses formula-looking, quote-containing, or tab-containing account names in both writers instead of changing them" do
+      [ "+Payroll:Wages", "=Wages", 'Payroll "Special"', "Payroll\tWages" ].each do |bad_account|
+        entry = Books::ExportReader::ExportEntry.new(
+          signed_entry_id: 1, pay_period_id: 1, kind: "payday", source_id: 1, journal_number: "PR-0001",
+          date: Date.new(2026, 1, 8), debit_cents: 10_000, credit_cents: 10_000,
+          lines: [
+            Books::ExportReader::ExportLine.new(account_name: bad_account, description: "Regular wages", side: "debit", amount_cents: 10_000, name: nil),
+            Books::ExportReader::ExportLine.new(account_name: "Payroll Checking", description: "Take-home pay", side: "credit", amount_cents: 10_000, name: nil)
+          ]
+        )
+
+        expect { Books::QuickbooksOnlineCsv.write([ entry ]) }
+          .to raise_error(Books::Write::Invalid, include(bad_account))
+        expect { Books::QuickbooksDesktopIif.write([ entry ]) }
+          .to raise_error(Books::Write::Invalid, include(bad_account))
+      end
+    end
+
+    it "writes QuickBooks Desktop IIF in ASCII with plain hyphens in memos, preserves repeated spaces in accounts, and refuses non-ASCII or overlong names" do
+      plain_contractor = create(:employee, company: company, employment_type: "contractor", first_name: "Kai", middle_name: nil,
+        last_name: "Builder", business_name: nil)
+      period = books_run(0)
+      books_paycheck(period, employee: plain_contractor, earnings: { "contract_fee" => 100 }, gross_pay: 100, net_pay: 100)
+      post_books_run!(period)
+
+      choose_books_account("category:contractor_contract_fee", books_account("Payroll:Workers  A", "expense"))
+      choose_books_account("category:contractor_net_pay", books_account("Accounts Payable", "liability"))
+      copy = sign_books_entry!(period)
+      entry = Books::ExportReader.new(company: company).read([ copy ]).sole.with(journal_number: "PR-0001")
+
+      result = Books::QuickbooksDesktopIif.write([ entry ])
+      expect(result.content_type).to eq("text/plain; charset=us-ascii")
+      expect(result.bytes.encoding).to eq(Encoding::US_ASCII)
+      expect(result.bytes.ascii_only?).to be(true)
+      expect(result.bytes).to include("Contractor fees - 01/08/2026 payday")
+      expect(result.bytes).to include("Payroll:Workers  A")
+
+      # Non-ASCII person/payee name is refused by name instead of silently swapping letters.
+      accented_person = entry.with(lines: [
+        entry.lines.first,
+        entry.lines.last.with(name: "José Cruz")
+      ])
+      expect { Books::QuickbooksDesktopIif.write([ accented_person ]) }
+        .to raise_error(Books::Write::Invalid, include("José Cruz"))
+
+      # Non-ASCII account name is refused by name instead of silently swapping letters.
+      accented_account = entry.with(lines: [
+        entry.lines.first.with(account_name: "Payroll:Café Wages"),
+        entry.lines.last
+      ])
+      expect { Books::QuickbooksDesktopIif.write([ accented_account ]) }
+        .to raise_error(Books::Write::Invalid, include("Payroll:Café Wages"))
+
+      # Name longer than QuickBooks Desktop's 41-character NAME limit is refused, naming it.
+      long_name = "Very Long Contractor Business Name Over Forty One Chars"
+      too_long_name = entry.with(lines: [
+        entry.lines.first,
+        entry.lines.last.with(name: long_name)
+      ])
+      expect { Books::QuickbooksDesktopIif.write([ too_long_name ]) }
+        .to raise_error(Books::Write::Invalid, include(long_name))
+
+      # Account segment longer than QuickBooks Desktop's 31-character ACCNT limit is refused, naming it.
+      long_account = "Payroll:This Account Segment Exceeds Thirty One Chars"
+      too_long_account = entry.with(lines: [
+        entry.lines.first.with(account_name: long_account),
+        entry.lines.last
+      ])
+      expect { Books::QuickbooksDesktopIif.write([ too_long_account ]) }
+        .to raise_error(Books::Write::Invalid, include(long_account))
+    end
+
+    it "refuses Desktop journals with more than one A/R or A/P account, or one of each, while allowing multiple lines on the same A/P account" do
+      two_ap = Books::ExportReader::ExportEntry.new(
+        signed_entry_id: 1, pay_period_id: 1, kind: "payday", source_id: 1, journal_number: "PR-0001",
+        date: Date.new(2026, 1, 8), debit_cents: 20_000, credit_cents: 20_000,
+        lines: [
+          Books::ExportReader::ExportLine.new(account_name: "Payroll:Wages", description: "Wages", side: "debit", amount_cents: 20_000, name: nil),
+          Books::ExportReader::ExportLine.new(account_name: "Accounts Payable", description: "AP 1", side: "credit", amount_cents: 10_000, name: "Kai Builder"),
+          Books::ExportReader::ExportLine.new(account_name: "Contractor Accounts Payable", description: "AP 2", side: "credit", amount_cents: 10_000, name: "Suri Example")
+        ]
+      )
+      expect { Books::QuickbooksDesktopIif.write([ two_ap ]) }
+        .to raise_error(Books::Write::Invalid, /Accounts Payable.*Contractor Accounts Payable/)
+
+      ar_and_ap = Books::ExportReader::ExportEntry.new(
+        signed_entry_id: 2, pay_period_id: 1, kind: "payday", source_id: 1, journal_number: "PR-0002",
+        date: Date.new(2026, 1, 8), debit_cents: 10_000, credit_cents: 10_000,
+        lines: [
+          Books::ExportReader::ExportLine.new(account_name: "Accounts Receivable", description: "Advance", side: "debit", amount_cents: 10_000, name: "Milo Practice"),
+          Books::ExportReader::ExportLine.new(account_name: "Accounts Payable", description: "Contractor", side: "credit", amount_cents: 10_000, name: "Kai Builder")
+        ]
+      )
+      expect { Books::QuickbooksDesktopIif.write([ ar_and_ap ]) }
+        .to raise_error(Books::Write::Invalid, /Accounts Receivable.*Accounts Payable/)
+
+      same_ap = Books::ExportReader::ExportEntry.new(
+        signed_entry_id: 3, pay_period_id: 1, kind: "payday", source_id: 1, journal_number: "PR-0003",
+        date: Date.new(2026, 1, 8), debit_cents: 20_000, credit_cents: 20_000,
+        lines: [
+          Books::ExportReader::ExportLine.new(account_name: "Payroll:Contract Labor", description: "Contract", side: "debit", amount_cents: 20_000, name: nil),
+          Books::ExportReader::ExportLine.new(account_name: "Accounts Payable", description: "Contractor 1", side: "credit", amount_cents: 10_000, name: "Kai Builder"),
+          Books::ExportReader::ExportLine.new(account_name: "Accounts Payable", description: "Contractor 2", side: "credit", amount_cents: 10_000, name: "Suri Example")
+        ]
+      )
+      expect { Books::QuickbooksDesktopIif.write([ same_ap ]) }.not_to raise_error
+    end
   end
 end

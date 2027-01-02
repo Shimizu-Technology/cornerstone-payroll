@@ -9,10 +9,22 @@ module Books
   # line needs a Name in QuickBooks.
   class ExportReader
     AR_AP_ACCOUNT = /\b(?:accounts?\s+(?:receivable|payable)|a\/[rp])\b/i
+    POSSIBLE_PAYABLE_ACCOUNT = /\b(?:payable|payables|vendor|vendors|bills?)\b/i
     KIND_ORDER = { "payday" => 0, "paycheck_reversal" => 1, "payroll_void" => 2 }.freeze
 
     ExportLine = Data.define(:account_name, :description, :side, :amount_cents, :name)
     ExportEntry = Data.define(:signed_entry_id, :pay_period_id, :kind, :source_id, :journal_number, :date, :debit_cents, :credit_cents, :lines)
+
+    def self.ar_ap_accounts(entry)
+      seen = {}
+      entry.lines.each do |line|
+        next unless line.account_name.match?(AR_AP_ACCOUNT)
+
+        key = line.account_name.downcase
+        seen[key] ||= line.account_name
+      end
+      seen.values
+    end
 
     def initialize(company:)
       @company = company
@@ -28,6 +40,27 @@ module Books
       periods = pay_periods(ordered)
 
       ordered.map { |copy| build_entry(copy, names:, authorities:, period: periods[copy.pay_period_id]) }
+    end
+
+    # Bounded pre-download diagnostics for the export page: missing Name
+    # explanations (since BooksAccount only stores asset/liability/equity/
+    # income/expense, not QuickBooks A/P or A/R subtype) and Desktop blockers.
+    def preflight(signed_entries)
+      ordered = order_entries(signed_entries)
+      return {} if ordered.empty?
+
+      line_sets = ordered.map(&:lines)
+      names = EntryReview.names(@company, line_sets)
+      authorities = liability_authorities(line_sets)
+      periods = pay_periods(ordered)
+
+      ordered.each_with_object({}) do |copy, out|
+        entry = build_entry(copy, names:, authorities:, period: periods[copy.pay_period_id])
+        out[copy.id] = {
+          missing_name_warnings: missing_name_warnings_for(copy, names:, authorities:),
+          desktop_blockers: QuickbooksDesktopIif.blockers_for(entry)
+        }
+      end
     end
 
     def order_entries(signed_entries)
@@ -82,6 +115,32 @@ module Books
         signed_entry_id: copy.id, pay_period_id: copy.pay_period_id, kind: copy.kind, source_id: copy.source_id,
         journal_number: nil, date: copy.entry_date, debit_cents: copy.debit_cents, credit_cents: copy.credit_cents, lines: lines
       )
+    end
+
+    def missing_name_warnings_for(copy, names:, authorities:)
+      warnings = []
+      displayed = EntryReview.display_lines(copy.lines || [])
+      displayed.each do |line|
+        account_name = line.dig("account", "name").to_s.strip
+        account_type = line.dig("account", "type").to_s
+        next if account_name.blank?
+
+        entity_name = line_name(line, account_name, names:, authorities:)
+        next if entity_name.present?
+
+        category = line["category"].to_s
+        treatment = line["treatment"].to_s
+        label = line["label"].to_s.strip.presence || line["description"].to_s.strip.presence || ChoiceRules.label(category)
+
+        if account_name.match?(AR_AP_ACCOUNT)
+          warnings << "Name is blank on #{account_name} (#{label}) because no payee or person is recorded on that line. QuickBooks requires a Name on Accounts Receivable and Accounts Payable lines."
+        elsif %w[garnishment child_support].include?(category) || treatment == "owed_to_lender"
+          warnings << "No payee name is saved for #{label} (#{account_name}), so the Name column is blank. If QuickBooks treats #{account_name} as Accounts Payable, QuickBooks will need a Name."
+        elsif account_type == "liability" && account_name.match?(POSSIBLE_PAYABLE_ACCOUNT)
+          warnings << "Name is blank on #{account_name}: Accounts only tracks liability, not QuickBooks Accounts Payable, so Cornerstone only fills Name automatically when the account name says Accounts Payable or A/P."
+        end
+      end
+      warnings.uniq
     end
 
     def line_description(copy, line, period)

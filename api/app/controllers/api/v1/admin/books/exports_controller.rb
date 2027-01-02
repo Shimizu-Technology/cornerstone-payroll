@@ -6,7 +6,11 @@ module Api
       module Books
         class ExportsController < BaseController
           def index
-            render json: ::Books::Exports.index(company: current_company)
+            render json: ::Books::Exports.index(
+              user: current_user,
+              company: current_company,
+              before_batch_id: params[:before_batch_id]
+            )
           end
 
           def update_settings
@@ -19,7 +23,7 @@ module Api
               company: current_company,
               edition: params[:edition],
               signed_entry_ids: params[:signed_entry_ids],
-              include_already_exported: ActiveModel::Type::Boolean.new.cast(params[:include_already_exported]) == true,
+              confirmed_repeat_entry_ids: params[:confirmed_repeat_entry_ids],
               retry_batch_id: params[:retry_batch_id]
             )
             response.set_header("X-Books-Export-Batch-Id", download.batch.id.to_s)
@@ -36,7 +40,9 @@ module Api
               user: current_user,
               company: current_company,
               batch_id: params[:id],
-              entries: permitted
+              entries: permitted,
+              mark_waiting_imported: ActiveModel::Type::Boolean.new.cast(params[:mark_waiting_imported]) == true,
+              change_refused: ActiveModel::Type::Boolean.new.cast(params[:change_refused]) == true
             )
           end
         end
