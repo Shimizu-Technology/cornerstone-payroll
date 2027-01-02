@@ -9,7 +9,7 @@ services:
     plan: starter
     repo: https://github.com/Shimizu-Technology/cornerstone-payroll
     branch: main
-    autoDeploy: false
+    autoDeployTrigger: "off"
     # 3:00 AM Guam, after the day's work and before the 3:30 document backup.
     schedule: "0 17 * * *"
     buildCommand: "true"

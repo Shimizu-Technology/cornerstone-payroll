@@ -16,7 +16,7 @@ Every night at **3:00 AM Guam** a small Render cron job copies the whole payroll
 
 The bucket keeps versions and locks each object for 30 days. The script never deletes. Nothing expires old copies yet; a copy is about 15 MB.
 
-`DatabaseBackupFreshnessJob` looks at 6:00 AM Guam and sends the error alert email when there is no good copy from the last 30 hours, including when the cron job itself didn't run.
+`DatabaseBackupFreshnessJob` looks at 6:00 AM Guam and sends the error alert email when there is no good copy from the last 24 hours, including when the cron job itself didn't run or the worker lost its backup settings.
 
 ## The key
 
@@ -38,6 +38,7 @@ Do this on an encrypted disk, in an isolated place named in the recovery drill, 
 
 ```sh
 umask 077
+trap 'rm -f key.pem' EXIT
 security find-generic-password -s cornerstone-db-backup -a private-key -w | base64 -d > key.pem
 openssl cms -decrypt -binary -inform DER -in neondb-….dump.cms -inkey key.pem -out database.dump
 rm key.pem

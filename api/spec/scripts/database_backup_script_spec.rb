@@ -22,7 +22,7 @@ RSpec.describe "ops/database-backup/backup.sh" do
     File.binwrite("#{dir}/dump", dump)
     Dir.mkdir("#{dir}/bin")
     Dir.mkdir("#{dir}/tmp")
-    tool("pg_dump", "echo \"$PGOPTIONS\" > #{dir}/pgoptions; cat #{dir}/dump; exit ${FAKE_DUMP_EXIT:-0}")
+    tool("pg_dump", "echo \"$PGOPTIONS\" > #{dir}/pgoptions; echo \"$*\" > #{dir}/pg-args; echo \"$PGPASSWORD\" > #{dir}/pg-password; cat #{dir}/dump; exit ${FAKE_DUMP_EXIT:-0}")
     # Like the real one, it stops reading after the table of contents.
     tool("pg_restore", "head -c 100 >/dev/null; for i in $(seq 1 #{tables}); do echo \"$i; 0 1 TABLE DATA public t$i owner\"; done")
     tool("curl", <<~SH)
@@ -44,7 +44,7 @@ RSpec.describe "ops/database-backup/backup.sh" do
   def run(extra = {})
     env = {
       "PATH" => "#{dir}/bin:#{ENV.fetch("PATH")}", "TMPDIR" => "#{dir}/tmp", "DATABASE_BACKUP_CERT" => "#{dir}/cert.pem",
-      "MIGRATION_DATABASE_URL" => "postgres://owner:db-password@direct.example/db", "DATABASE_BACKUP_MIN_BYTES" => "1000",
+      "MIGRATION_DATABASE_URL" => "postgres://owner:db-pass%40word@direct.example/db", "DATABASE_BACKUP_MIN_BYTES" => "1000",
       "BACKUP_S3_BUCKET" => "bucket", "BACKUP_S3_REGION" => "us-west-2", "BACKUP_S3_ACCESS_KEY_ID" => "key-id",
       "BACKUP_S3_SECRET_ACCESS_KEY" => "key-secret", "DEPLOYMENT_ENV" => nil
     }.merge(extra)
@@ -70,7 +70,9 @@ RSpec.describe "ops/database-backup/backup.sh" do
 
     expect(File.read("#{dir}/pgoptions")).to include("default_transaction_read_only=on")
     expect(Dir.children("#{dir}/tmp")).to be_empty
-    expect(printed).not_to match(/db-password|key-secret|direct\.example/)
+    expect(printed).not_to match(/db-pass|key-secret|direct\.example/)
+    expect(File.read("#{dir}/pg-args")).not_to include("db-pass")
+    expect(File.read("#{dir}/pg-password").strip).to eq("db-pass@word")
     expect(File.read("#{dir}/curl-args")).not_to match(/key-secret|key-id/)
     expect(File.read("#{dir}/curl-config")).to include("key-id:key-secret")
   end
@@ -82,6 +84,7 @@ RSpec.describe "ops/database-backup/backup.sh" do
     "the upload fails" => [ { "FAKE_UPLOAD_FAILS" => "1" }, "upload_failed" ],
     "what was stored differs" => [ { "FAKE_READBACK_DIFFERS" => "1" }, "read_back_mismatch" ],
     "the address is the pooled one" => [ { "MIGRATION_DATABASE_URL" => "postgres://o:p@ep-x-pooler.example/db" }, "pooled_database_address" ],
+    "the address has no password" => [ { "MIGRATION_DATABASE_URL" => "postgres://owner@direct.example/db" }, "database_address_unexpected" ],
     "it isn't production" => [ { "DEPLOYMENT_ENV" => "staging" }, "not_production" ],
     "a setting is missing" => [ { "BACKUP_S3_BUCKET" => "" }, "missing_BACKUP_S3_BUCKET" ],
     "the certificate is unreadable" => [ { "DATABASE_BACKUP_CERT" => "/nonexistent" }, "certificate_unusable" ]
@@ -114,6 +117,7 @@ RSpec.describe "ops/database-backup/backup.sh" do
   it "ships a certificate that is good for years" do
     cert = OpenSSL::X509::Certificate.new(File.read(File.expand_path("../recipient-cert.pem", script)))
 
+    expect(cert.public_key.n.num_bits).to be >= 4096
     expect(cert.not_after).to be > Time.now + (5 * 365 * 24 * 3600)
   end
 end

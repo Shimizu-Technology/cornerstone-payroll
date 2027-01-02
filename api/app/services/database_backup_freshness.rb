@@ -7,8 +7,10 @@ require "aws-sdk-s3"
 # never writes or deletes.
 class DatabaseBackupFreshness
   PREFIX = "db-nightly/"
-  # One missed night, with room for a slow one.
-  MAX_AGE = 30.hours
+  COPY_NAME = /\.dump\.cms\z/
+  # Checked three hours after the copy is made, so last night's is about 3
+  # hours old and the night before's about 27.
+  MAX_AGE = 24.hours
   # Far under a real copy, far over an empty or cut-off one.
   MIN_BYTES = 5_000_000
   REQUIRED_ENV = %w[BACKUP_S3_BUCKET BACKUP_S3_REGION BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY].freeze
@@ -25,7 +27,13 @@ class DatabaseBackupFreshness
 
   def call
     return skipped("contained_environment") if contained_environment?
-    return skipped("unconfigured") if REQUIRED_ENV.any? { |name| @env[name].to_s.strip.empty? }
+
+    missing = REQUIRED_ENV.select { |name| setting(name).empty? }
+    if missing.any?
+      # In production a check that can't look is a problem of its own.
+      report(StaleBackupError.new("The database backup check is missing #{missing.join(", ")}"))
+      return unknown("unconfigured")
+    end
 
     latest = latest_copy
     reason = if latest.nil? then "none_found"
@@ -40,15 +48,13 @@ class DatabaseBackupFreshness
     result
   rescue Aws::Errors::ServiceError, Seahorse::Client::NetworkingError => e
     report(e)
-    Result.new(status: "unknown", reason: "could_not_look", latest_at: nil, latest_bytes: nil)
+    unknown("could_not_look")
   end
 
   private
 
-  def contained_environment?
-    StagingOutboundPolicy.staging?(@env) || LocalDeployment.local?(@env) ||
-      %w[staging local].include?(@env["DEPLOYMENT_ENV"].to_s)
-  end
+  # Production can't boot without DEPLOYMENT_ENV=production.
+  def contained_environment? = @env["DEPLOYMENT_ENV"] != "production"
 
   # Copies are named by month and time, so the newest month that has any is
   # enough; last month's covers the first day of a new one.
@@ -61,17 +67,26 @@ class DatabaseBackupFreshness
   end
 
   def month_copies(month)
-    client.list_objects_v2(bucket: @env["BACKUP_S3_BUCKET"], prefix: "#{PREFIX}#{month.strftime("%Y/%m")}/").flat_map(&:contents)
+    client.list_objects_v2(bucket: setting("BACKUP_S3_BUCKET"), prefix: "#{PREFIX}#{month.strftime("%Y/%m")}/")
+      .flat_map(&:contents).select { |object| object.key.match?(COPY_NAME) }
   end
 
   def client
     @client ||= Aws::S3::Client.new(
-      region: @env["BACKUP_S3_REGION"], access_key_id: @env["BACKUP_S3_ACCESS_KEY_ID"],
-      secret_access_key: @env["BACKUP_S3_SECRET_ACCESS_KEY"], http_open_timeout: 10, http_read_timeout: 30
+      region: setting("BACKUP_S3_REGION"), access_key_id: setting("BACKUP_S3_ACCESS_KEY_ID"),
+      secret_access_key: setting("BACKUP_S3_SECRET_ACCESS_KEY"), http_open_timeout: 10, http_read_timeout: 30
     )
   end
 
+  def setting(name) = @env[name].to_s.strip
+
+  def unknown(reason)
+    PayrollTelemetry.log(:error, "database_backup.checked", status: "unknown", reason: reason)
+    Result.new(status: "unknown", reason: reason, latest_at: nil, latest_bytes: nil)
+  end
+
   def skipped(reason)
+    PayrollTelemetry.log(:info, "database_backup.checked", status: "skipped", reason: reason)
     Result.new(status: "skipped", reason: reason, latest_at: nil, latest_bytes: nil)
   end
 
