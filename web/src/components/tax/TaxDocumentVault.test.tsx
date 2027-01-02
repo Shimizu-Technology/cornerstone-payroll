@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState, type ComponentProps, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -67,6 +67,29 @@ describe('Tax Documents Vault', () => {
     await waitFor(() => expect(rows()).toBeGreaterThanOrEqual(150));
     await waitFor(() => expect(mocks.api.listDocuments).toHaveBeenLastCalledWith(71, { per_page: 100, after_id: 100 }, expect.any(AbortSignal)));
     expect(screen.getByText('paper-150.pdf')).toBeTruthy();
+  });
+
+  it('keeps what was just deleted or added when an older reading of the list arrives after it', async () => {
+    const old = document({ id: 90, filename: 'old-scan.pdf' });
+    mocks.api.listDocuments.mockResolvedValueOnce({ documents: [old, document()], nextAfterId: null });
+    const { rerender } = render(<Vault papersVersion="1" />);
+    await screen.findByText('old-scan.pdf');
+    let answer: (page: { documents: TaxDocument[]; nextAfterId: null }) => void = () => undefined;
+    mocks.api.listDocuments.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    rerender(<Vault papersVersion="2" />);
+    mocks.api.deleteDocument.mockResolvedValue(undefined);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete old-scan.pdf' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Delete old-scan.pdf?' })).getByRole('button', { name: 'Delete file' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete old-scan.pdf' })).toBeNull());
+    let again: (page: { documents: TaxDocument[]; nextAfterId: null }) => void = () => undefined;
+    mocks.api.listDocuments.mockImplementationOnce(() => new Promise((resolve) => { again = resolve; }));
+    await act(async () => { answer({ documents: [old, document()], nextAfterId: null }); });
+    expect(screen.queryByRole('button', { name: 'Delete old-scan.pdf' })).toBeNull();
+    // It asks once more, so what somebody else added still shows.
+    expect(mocks.api.listDocuments).toHaveBeenCalledTimes(3);
+    await act(async () => { again({ documents: [document(), document({ id: 95, filename: 'by-somebody-else.pdf' })], nextAfterId: null }); });
+    expect(screen.getByText('by-somebody-else.pdf')).toBeTruthy();
+    expect(mocks.api.listDocuments).toHaveBeenCalledTimes(3);
   });
 
   it('uploads staff files hidden from the client unless someone shows them', async () => {

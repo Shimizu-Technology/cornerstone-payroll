@@ -483,6 +483,31 @@ describe('staying current', () => {
     expect(screen.getByText('New one')).toBeTruthy();
   });
 
+  it('counts the tasks on screen while a change to them is being held', async () => {
+    renderHome();
+    const box = await screen.findByRole('checkbox', { name: 'Call about the extension' }) as HTMLInputElement;
+    box.matches = (selector: string) => selector === ':focus-visible' || Element.prototype.matches.call(box, selector);
+    act(() => { box.focus(); });
+    mocks.taxApi.getHome.mockResolvedValue(homeOf({ task_total: 3, tasks: [...homeOf().tasks, task({ id: 52, title: 'New one' })] }));
+    await aMinute();
+    expect(screen.getByText(/Your tasks changed\./)).toBeTruthy();
+    expect(screen.queryByText(/Showing 2 of/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the latest' }));
+    expect(screen.getByText('New one')).toBeTruthy();
+    expect(screen.queryByText(/Showing/)).toBeNull();
+  });
+
+  it('doesn’t call the page out of date for an older check that failed after a change made here', async () => {
+    renderHome();
+    await screen.findByText('9 things to do');
+    let fail: (error: Error) => void = () => undefined;
+    mocks.taxApi.getHome.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await aMinute();
+    fireEvent.click(screen.getByRole('button', { name: /^Skip/ }));
+    await act(async () => { fail(new ApiError('Down', 503)); });
+    expect(screen.queryByText(/it may be out of date/)).toBeNull();
+  });
+
   it('keeps a tick when a refresh brings another task while the list is in use, and the next press undoes it', async () => {
     renderHome();
     const box = await screen.findByRole('checkbox', { name: 'Call about the extension' }) as HTMLInputElement;

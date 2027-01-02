@@ -9,8 +9,8 @@ export function finishedStage(stages: TaxWorkflowStage[]): TaxWorkflowStage | un
   return terminal.find((stage) => stage.platform_default_key === 'complete') ?? terminal[0];
 }
 
-/** One of the firm's own stages where a return is filed: it needs the signature, and isn't where the client picks it up. */
-const isOwnFilingStage = (stage: TaxWorkflowStage) => stage.requires_signature_before_entry && !isReadyForPickupStage(stage);
+/** One of the firm's own stages where a return is filed: it needs the signature, and isn't where the client picks it up or where it's finished. */
+const isOwnFilingStage = (stage: TaxWorkflowStage) => !stage.is_terminal && stage.requires_signature_before_entry && !isReadyForPickupStage(stage);
 
 /**
  * Where a return goes once it's signed, and once it's filed: the firm's own
@@ -29,7 +29,8 @@ export function stagesAhead(taxReturn: TaxReturnDetail, stages: TaxWorkflowStage
   // Past the stage it is filed in, and no further than the one where the client picks it up. With no stage to file in,
   // only that one: what comes first is then a step before filing, such as the review.
   const pickup = active.find(isReadyForPickupStage);
-  const filedIn = filing ?? (current && isOwnFilingStage(current) ? current : toFile);
+  // The firm's own stage to file in may be the one it's in, one ahead, or one it has left.
+  const filedIn = filing ?? (current && isOwnFilingStage(current) ? current : toFile ?? active.filter((stage) => isOwnFilingStage(stage) && !ahead.includes(stage)).at(-1));
   const toPickup = ahead.find((stage) => (filedIn
     ? inOrder(stage, filedIn) > 0 && (!pickup || inOrder(stage, pickup) <= 0) && stage.id !== toFile?.id
     : stage.id === pickup?.id));

@@ -200,11 +200,12 @@ function Lane({ lane, perLane, maxPerLane, phone, stages, busy, loadingLane, fai
     const from = goOnFrom.current;
     if (from === null || loading) return;
     goOnFrom.current = null;
-    // Unless they've gone on to something else while it loaded.
+    // Unless they've gone on to something else while it loaded, another lane's Show more included.
     const active = document.activeElement;
-    if (active?.matches('a, button, input, select, textarea') && !active.matches('[data-board-more]')) return;
+    const pressed = active?.matches('[data-board-more]') && active.closest('[data-lane]')?.getAttribute('data-lane') === key;
+    if (active?.matches('a, button, input, select, textarea') && !pressed) return;
     if (shown > from) listRef.current?.querySelectorAll<HTMLElement>('[data-board-link]')[from]?.focus({ preventScroll: true });
-  }, [loading, shown]);
+  }, [loading, shown, key]);
 
   return (
     <section

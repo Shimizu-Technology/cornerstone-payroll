@@ -392,7 +392,13 @@ export function TaxHome(): ReactElement {
       refreshes.current += 1;
       // Beside the page's own read, never instead of it or in its way.
       if (firmCompanyId && (whosInMissed || (whosInBoard && refreshes.current % WHOS_IN_EVERY === 0))) void loadWhosIn(firmCompanyId);
-      await load(signal, { refresh: true, fresh: false });
+      const started = changes.current;
+      try {
+        await load(signal, { refresh: true, fresh: false });
+      } catch (error) {
+        // After a change made here the page is read again by itself: this older read says nothing about it.
+        if (refused(error) || changes.current === started) throw error;
+      }
     },
     onError: (error) => {
       if (refused(error)) setAttempt((value) => value + 1);
@@ -409,12 +415,14 @@ export function TaxHome(): ReactElement {
   const waiting = useMemo(() => ({ items, total: data?.next_up.total ?? 0, skipped: skippedCount }), [items, data, skippedCount]);
   const next = useHeld(waiting, items.map((item) => item.return.id).join(','), nextInUse && home?.fresh === false);
   const myTasks = data?.tasks ?? NO_TASKS;
-  const tasks = useHeld(myTasks, myTasks.map((task) => task.id).join(','), tasksInUse && home?.fresh === false);
+  // How many there are in all is held with the list it counts.
+  const waitingTasks = useMemo(() => ({ list: myTasks, total: data?.task_total ?? myTasks.length }), [myTasks, data]);
+  const tasks = useHeld(waitingTasks, myTasks.map((task) => task.id).join(','), tasksInUse && home?.fresh === false);
 
   // Held rows keep their order, but each shows its newest state: a tick made here, then the server's latest.
   const shownTasks = useMemo(() => {
     const newest = new Map(myTasks.map((task) => [task.id, task]));
-    return tasks.shown.map((task) => ticked.get(task.id) ?? newest.get(task.id) ?? task);
+    return tasks.shown.list.map((task) => ticked.get(task.id) ?? newest.get(task.id) ?? task);
   }, [tasks.shown, myTasks, ticked]);
 
   const staffPeople = useTaxStaffPeople(context, { skipReturnsFetch: true });
@@ -580,7 +588,7 @@ export function TaxHome(): ReactElement {
               <TodaysTasks
                 today={data.today}
                 tasks={shownTasks}
-                total={data.task_total ?? shownTasks.length}
+                total={tasks.shown.total}
                 saving={savingTasks}
                 failure={taskFailure}
                 held={tasks.held}

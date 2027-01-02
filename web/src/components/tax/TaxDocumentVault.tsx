@@ -555,6 +555,13 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
   refreshKey?: number;
 }): ReactElement {
   const [documents, setDocuments] = useState<TaxDocument[]>();
+  // Counts what changed the list here, so a read that began before it never puts the old list back.
+  const changes = useRef(0);
+  const [overtaken, setOvertaken] = useState(0);
+  const changeList = useCallback((change: (current?: TaxDocument[]) => TaxDocument[] | undefined) => {
+    changes.current += 1;
+    setDocuments(change);
+  }, []);
   const [nextAfterId, setNextAfterId] = useState<number | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -574,11 +581,11 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
   const reportedRemoved = useRef(new Set<number>());
 
   const removeDocument = useCallback((id: number) => {
-    setDocuments((current) => current?.filter((item) => item.id !== id));
+    changeList((current) => current?.filter((item) => item.id !== id));
     if (reportedRemoved.current.has(id)) return;
     reportedRemoved.current.add(id);
     onDocumentsChanged?.(-1);
-  }, [onDocumentsChanged]);
+  }, [onDocumentsChanged, changeList]);
 
   // After an upload, bring the newest file's row into view (on a phone it is below the form).
   useEffect(() => {
@@ -589,29 +596,34 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
   }, [scrollToId, documents]);
 
   const blockPreview = useCallback((document: TaxDocument, scanStatus: TaxDocument['scan_status']) => {
-    setDocuments((current) => current?.map((item) => (item.id === document.id ? { ...item, scan_status: scanStatus, downloadable: false } : item)));
-  }, []);
+    changeList((current) => current?.map((item) => (item.id === document.id ? { ...item, scan_status: scanStatus, downloadable: false } : item)));
+  }, [changeList]);
 
   useEffect(() => {
     const controller = new AbortController();
     generation.current += 1;
     setLoadError(false);
     setLoadingMore(false);
+    const started = changes.current;
     readAsFar(returnId, listed.current, byItself(), controller.signal)
       .then((page) => {
         if (controller.signal.aborted) return;
+        if (changes.current !== started) {
+          setOvertaken((value) => value + 1);
+          return;
+        }
         setDocuments(page.documents);
         setNextAfterId(page.nextAfterId);
       })
       .catch(() => { if (!controller.signal.aborted) setLoadError(true); });
     return () => controller.abort();
-  }, [returnId, attempt, refreshKey, papersVersion, byItself]);
+  }, [returnId, attempt, refreshKey, papersVersion, overtaken, byItself]);
 
-  useEffect(() => { if (added) setDocuments((current) => mergeDocuments(current, [added])); }, [added]);
+  useEffect(() => { if (added) changeList((current) => mergeDocuments(current, [added])); }, [added, changeList]);
 
   const replace = useCallback((document: TaxDocument) => {
-    setDocuments((current) => current?.map((item) => (item.id === document.id ? document : item)));
-  }, []);
+    changeList((current) => current?.map((item) => (item.id === document.id ? document : item)));
+  }, [changeList]);
 
   async function loadMore(): Promise<void> {
     if (!nextAfterId || loadingMore) return;
@@ -620,7 +632,7 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
     try {
       const page = await taxPracticeApi.listDocuments(returnId, { after_id: nextAfterId });
       if (generation.current !== started) return;
-      setDocuments((current) => mergeDocuments(current, page.documents));
+      changeList((current) => mergeDocuments(current, page.documents));
       setNextAfterId(page.nextAfterId);
     } catch {
       if (generation.current === started) setNotice({ tone: 'error', text: 'More papers couldn’t be loaded. Try again.' });
@@ -667,7 +679,7 @@ export function TaxDocumentVault({ returnId, adding, onAddingChange, requests, c
   return (
     <section aria-label="Files" className="space-y-2">
       {adding && <AddPaperDialog returnId={returnId} onClose={(signedForm) => { onAddingChange(false); if (signedForm) onSignedForm?.(signedForm); }} onUploaded={(uploaded, signedForm) => {
-        setDocuments((current) => mergeDocuments(current, uploaded));
+        changeList((current) => mergeDocuments(current, uploaded));
         if (uploaded.length > 0) onDocumentsChanged?.(uploaded.length);
         setNotice({
           tone: 'success',

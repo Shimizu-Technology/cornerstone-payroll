@@ -330,6 +330,24 @@ for (const viewport of VIEWPORTS) {
       await expect(card.getByRole('link')).toBeFocused();
     });
 
+    test('leaves the keyboard on another lane’s Show more when somebody went there while one loaded', async ({ page }) => {
+      test.skip(viewport.name === 'phone', 'A phone shows one lane at a time.');
+      await mockApi(page, { rows: season() });
+      await open(page);
+      const column = lane(page, heading('Documents Pending', 236));
+      const other = lane(page, heading('In Preparation', 214)).getByRole('button', { name: /Show 20 more/ });
+      let answer: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => { answer = resolve; });
+      await page.route(/\/tax_practice\/returns\/board/, async (route) => { await held; await route.fallback(); });
+      await column.getByRole('button', { name: /Show 20 more/ }).click();
+      await expect(column.getByRole('button', { name: /Loading/ })).toBeVisible();
+      await other.focus();
+      answer();
+      await expect(column.getByRole('listitem')).toHaveCount(40);
+      await expect(column.getByRole('button', { name: /Show 20 more/ })).toBeVisible();
+      await expect(other).toBeFocused();
+    });
+
     test('the return’s own back link comes to the same lane', async ({ page }) => {
       await mockApi(page);
       await open(page, '&lane=5');
