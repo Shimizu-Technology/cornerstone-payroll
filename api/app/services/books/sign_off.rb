@@ -5,6 +5,15 @@ module Books
   module SignOff
     CHANGED = "This entry changed since you opened it. Reload and check it again."
 
+    class ImportedWarning < Write::Conflict
+      attr_reader :journal_number
+
+      def initialize(message, journal_number: nil)
+        @journal_number = journal_number
+        super(message)
+      end
+    end
+
     module_function
 
     # fingerprint: the one shown with the entry the person checked.
@@ -41,7 +50,7 @@ module Books
       PaydayEntries.new(user: user, company: company).current(signed)
     end
 
-    def withdraw!(user:, company:, id:, reason:)
+    def withdraw!(user:, company:, id:, reason:, acknowledge_imported: false)
       reason = reason.to_s.delete("\0").strip
       raise Write::Invalid, "Enter a reason of up to 500 characters." unless reason.length.between?(1, 500)
 
@@ -52,9 +61,18 @@ module Books
           raise Write::Conflict, "Withdraw the signed reversing entry first."
         end
 
+        imported_row = BooksExportBatchEntry.where(company_id: locked.id, signed_entry_id: copy.id, import_status: "imported").order(id: :desc).first
+        if imported_row && !acknowledge_imported
+          raise ImportedWarning.new(
+            "QuickBooks still has journal #{imported_row.journal_number} from this entry. Confirm that you want to withdraw it here.",
+            journal_number: imported_row.journal_number
+          )
+        end
+
         BooksSignedEntryEvent.create!(company: locked, signed_entry: copy, event_type: "withdrawn", reason: reason,
           recorded_by: actor, recorded_by_name: actor.name)
-        audit!(actor, locked, switch, "books_signed_entry#withdraw", copy)
+        audit!(actor, locked, switch, "books_signed_entry#withdraw", copy,
+          was_imported: imported_row.present?, journal_number: imported_row&.journal_number)
         copy.reload
       end
     end
@@ -65,9 +83,9 @@ module Books
       "#{entry.signed.signed_by_name} already signed this entry."
     end
 
-    def audit!(actor, company, switch, action, copy)
+    def audit!(actor, company, switch, action, copy, **extra)
       Write.audit!(actor, company, switch, action, copy, subject: "Payroll entry for #{copy.entry_date.iso8601}",
-        pay_period_id: copy.pay_period_id, kind: copy.kind, revision: copy.revision, fingerprint: copy.fingerprint)
+        pay_period_id: copy.pay_period_id, kind: copy.kind, revision: copy.revision, fingerprint: copy.fingerprint, **extra.compact)
     end
 
     def json(copy, lines: true)

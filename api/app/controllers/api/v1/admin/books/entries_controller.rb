@@ -20,17 +20,19 @@ module Api
             if params[:summary] == "true"
               voids = resolved.select { |entry| entry.kind == "paycheck_reversal" }
               names = review.names(current_company, voids.map { |entry| review.entry_lines(entry) })
-              return render json: { entries: resolved.map { |entry| review.summary(entry, names) }, refused_reason: payroll.result.reason }
+              exports = ::Books::Exports.summary_for(current_company, resolved.filter_map { |entry| entry.signed&.id })
+              return render json: { entries: resolved.map { |entry| review.summary(entry, names, exports: exports) }, refused_reason: payroll.result.reason }
             end
 
             withdrawn = entries.withdrawn(payroll.result.pay_period_id)
             names = review.names(current_company, resolved.flat_map { |entry| [ entry.lines, entry.signed&.lines ] } + withdrawn.map(&:lines))
+            exports = ::Books::Exports.summary_for(current_company, resolved.filter_map { |entry| entry.signed&.id } + withdrawn.map(&:id))
             result = ::Books::PaydayEntries.json(payroll, resolved, withdrawn)
             render json: result.merge(
               can_sign: !Current.impersonated_session?,
-              entries: result[:entries].map { |entry| review.display_entry(entry, names) },
-              summaries: resolved.map { |entry| review.summary(entry, names) }, account_setup: review.setup(current_company, resolved, names),
-              withdrawn: withdrawn.map { |copy| review.display_copy(::Books::SignOff.json(copy), names) })
+              entries: result[:entries].map { |entry| review.display_entry(entry, names, exports: exports) },
+              summaries: resolved.map { |entry| review.summary(entry, names, exports: exports) }, account_setup: review.setup(current_company, resolved, names),
+              withdrawn: withdrawn.map { |copy| review.display_copy(::Books::SignOff.json(copy), names, exports: exports) })
           end
 
           # What to offer next after signing.

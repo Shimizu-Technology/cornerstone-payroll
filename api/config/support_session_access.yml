@@ -69,6 +69,9 @@ refused:
   api/v1/admin/books/entries:
     message: signing
     actions: [sign]
+  api/v1/admin/books/exports:
+    message: signing
+    actions: [create, update_import_status]
   api/v1/admin/books/signed_entries:
     message: signing
     actions: [withdraw]
@@ -242,6 +245,7 @@ allowed:
     api/v1/admin/time_tracking_sources: [test_connection]
     api/v1/admin/timekeeping_kiosks: [handle_unsaved_action] # keeps or drops a punch a kiosk couldn't save
     api/v1/employee_portal/delivery_consents: [w2gu_access_proof]
+    api/v1/admin/books/exports: [update_settings]
     api/v1/admin/certified_payroll/reports: [create, update, rebuild, ready, reopen, revise]
     api/v1/admin/payroll_go_live: [apply_setup, preview_setup, record_parallel_run, review_company_setup, update_review]
     api/v1/admin/employee_w4_assisted_sessions: [in_person_copy]

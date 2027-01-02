@@ -1,0 +1,15 @@
+# frozen_string_literal: true
+
+# One signed entry included in a recorded QuickBooks download, with its
+# per-entry QuickBooks import outcome (downloaded, imported, or refused).
+class BooksExportBatchEntry < ApplicationRecord
+  IMPORT_STATUSES = %w[downloaded imported refused].freeze
+
+  belongs_to :company
+  belongs_to :export_batch, class_name: "BooksExportBatch", inverse_of: :batch_entries
+  belongs_to :signed_entry, class_name: "BooksSignedEntry"
+  belongs_to :import_status_updated_by, class_name: "User", foreign_key: :import_status_updated_by_user_id, optional: true
+
+  validates :import_status, inclusion: { in: IMPORT_STATUSES }
+  validates :import_note, length: { maximum: 500 }, allow_nil: true
+end

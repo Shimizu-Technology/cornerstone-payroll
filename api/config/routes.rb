@@ -1363,6 +1363,10 @@ Rails.application.routes.draw do
             post :sign, on: :member
           end
           post "signed_entries/:id/withdraw", to: "signed_entries#withdraw", as: :withdraw_signed_entry
+          resources :exports, only: [ :index, :create ] do
+            patch :settings, on: :collection, action: :update_settings
+            post :import_status, on: :member, action: :update_import_status
+          end
         end
         # Certified payroll setup (CP-0.3); every endpoint but hours recovery answers 403 module_off while the switch is off.
         namespace :certified_payroll do

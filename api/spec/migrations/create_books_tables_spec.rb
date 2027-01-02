@@ -4,11 +4,17 @@ require "rails_helper"
 require Rails.root.join("db/migrate/20270101090000_add_payroll_accounting_entries_module_switch_key")
 require Rails.root.join("db/migrate/20270101090100_create_books_accounts")
 require Rails.root.join("db/migrate/20270101090200_create_books_signed_entries")
+require Rails.root.join("db/migrate/20270103090000_create_books_exports")
 
 RSpec.describe "Books migrations" do
   let(:connection) { ApplicationRecord.connection }
-  let(:tables) { %w[books_accounts books_account_choices books_signed_entries books_signed_entry_events] }
-  let(:migrations) { [ AddPayrollAccountingEntriesModuleSwitchKey, CreateBooksAccounts, CreateBooksSignedEntries ].map(&:new) }
+  let(:tables) do
+    %w[
+      books_accounts books_account_choices books_signed_entries books_signed_entry_events
+      books_export_settings books_journal_numbers books_export_batches books_export_batch_entries
+    ]
+  end
+  let(:migrations) { [ AddPayrollAccountingEntriesModuleSwitchKey, CreateBooksAccounts, CreateBooksSignedEntries, CreateBooksExports ].map(&:new) }
 
   def run(migration, direction)
     ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.public_send(direction) } }
@@ -49,9 +55,10 @@ RSpec.describe "Books migrations" do
     period = create(:pay_period, :committed, company: company)
     BooksAccount.create!(company: company, name: "Payroll checking", account_type: "asset", created_by: actor)
     CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::ACCOUNTING_ENTRIES_KEY, turned_on_by: actor, turned_on_at: Time.current)
-    BooksSignedEntry.create!(company: company, pay_period_id: period.id, kind: "payday", source_id: period.id, revision: 1,
+    signed = BooksSignedEntry.create!(company: company, pay_period_id: period.id, kind: "payday", source_id: period.id, revision: 1,
       entry_date: period.pay_date, lines: [ {}, {} ], debit_cents: 100, credit_cents: 100, fingerprint: "a" * 64,
       payroll_fingerprint: "b" * 64, signed_by: actor, signed_by_name: actor.name)
+    BooksJournalNumber.create!(company: company, signed_entry: signed, sequence_number: 1, journal_number: "PR-0001")
 
     migrations.each { |migration| expect { run(migration, :down) }.to raise_error(ActiveRecord::IrreversibleMigration, /kept|retained/) }
     expect(connection.tables & tables).to match_array(tables)

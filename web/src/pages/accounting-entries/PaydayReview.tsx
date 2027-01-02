@@ -26,13 +26,14 @@ function useNextEntry(api: BooksApi, data: PaydayDetail | null, enabled: boolean
   return found && found.data === data ? found.next : null;
 }
 
-export function PaydayReview({ api, selection, signer, support, readOnly, open, onBack }: {
+export function PaydayReview({ api, selection, signer, support, readOnly, open, openExport, onBack }: {
   api: BooksApi;
   selection: { payday: PaydayRun; focus?: string };
   signer: string;
   support: boolean;
   readOnly: boolean;
   open: (payday: PaydayRun, focus?: string) => void;
+  openExport?: () => void;
   onBack: () => void;
 }) {
   const { payday, focus } = selection;
@@ -77,7 +78,8 @@ export function PaydayReview({ api, selection, signer, support, readOnly, open, 
       {!data.entries.length && !data.refused_reason && <p className={panel}>There’s no entry for this payday. Go back and choose another payday.</p>}
       {data.entries.map((entry, index) => <EntryReview key={entryKey(entry)} entry={entry} summary={data.summaries[index]}
         items={data.account_setup[index].items} data={data} api={api} signer={signer} canSign={canSign} readOnly={readOnly}
-        payday={payday} next={offerOn === entryKey(entry) ? next : null} openNext={openNext} onSigned={() => setJustSigned(entryKey(entry))}
+        payday={payday} next={offerOn === entryKey(entry) ? next : null} openNext={openNext} openExport={openExport}
+        onSigned={() => setJustSigned(entryKey(entry))}
         refreshing={loading || Boolean(error)} reload={reload} />)}
       {data.withdrawn.length > 0 && <section className={panel}>
         <h3 className="mb-2 text-lg font-semibold">Earlier versions</h3>
@@ -100,7 +102,7 @@ function VoidNotices({ summaries }: { summaries: EntrySummary[] }) {
 }
 
 function EntryReview({ entry, summary, items, data, api, signer, canSign, readOnly, payday,
-  next, openNext, onSigned, refreshing, reload }: {
+  next, openNext, openExport, onSigned, refreshing, reload }: {
   entry: BooksEntry;
   summary: EntrySummary;
   items: SetupItem[];
@@ -112,12 +114,14 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
   payday: PaydayRun;
   next: NextEntry | null;
   openNext: (() => void) | null;
+  openExport?: () => void;
   onSigned: () => void;
   refreshing: boolean;
   reload: () => Promise<void>;
 }) {
   const [dialog, setDialog] = useState<'sign' | 'withdraw' | null>(null);
   const [reason, setReason] = useState('');
+  const [acknowledgeImported, setAcknowledgeImported] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
   const nextStep = useRef<HTMLHeadingElement>(null);
   const chooseHeading = useRef<HTMLHeadingElement>(null);
@@ -125,6 +129,8 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
   const isVoid = entry.kind !== 'payday';
   const signed = entry.signed;
   const shown = summary.status === 'signed' && signed ? signed : entry;
+  const isImported = signed?.export_status === 'imported';
+  const reversingEntry = !isVoid ? data.entries.find((item) => item.kind !== 'payday') : undefined;
 
   const confirm = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -140,7 +146,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
             onSigned();
           }
         } else if (signed) {
-          await api.withdraw(signed.id, reason.trim());
+          await api.withdraw(signed.id, reason.trim(), isImported && acknowledgeImported);
           setNotice({ text: 'Signature withdrawn. The signed copy is in Earlier versions.' });
         }
       } catch (error) {
@@ -155,6 +161,7 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
   };
 
   const step = nextStepText(summary, items.length, canSign, readOnly, signed?.event?.type === 'exported');
+  const exportBadge = signedExportText(signed);
   return <article className="space-y-4" aria-labelledby={`title-${entryKey(entry)}`}>
     <h3 id={entryKey(entry)} tabIndex={-1} className="sr-only">{entryName(summary)} for {formatDate(entry.date)}</h3>
     <div className="rounded-xl border border-primary-200 bg-primary-50 p-4 sm:p-6">
@@ -167,17 +174,36 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
       {!isVoid && <span id={`title-${entryKey(entry)}`} className="sr-only">Payday entry</span>}
       <h3 ref={nextStep} tabIndex={-1} className="text-sm font-semibold text-primary-900">Next step</h3>
       <div className="mt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <p className="min-w-0 break-words text-lg font-semibold text-gray-950">{step.text}</p>
+        <div className="min-w-0">
+          <p className="break-words text-lg font-semibold text-gray-950">{step.text}</p>
+          {exportBadge && <p className="mt-0.5 text-sm text-gray-700">{exportBadge}</p>}
+        </div>
         {step.action === 'choose' && <Button className={target} onClick={() => chooseHeading.current?.focus()}>Choose accounts</Button>}
         {step.action === 'sign' && <Button className={target} disabled={refreshing} onClick={() => setDialog('sign')}>Sign entry</Button>}
         <div className="flex flex-wrap items-center gap-2 empty:hidden">
           {next && openNext && <Button className={target} wrap onClick={openNext}>Next: {nextName(next)}</Button>}
+          {summary.status === 'signed' && canSign && openExport && !isImported && (
+            <Button variant="secondary" className={target} onClick={openExport}>QuickBooks file</Button>
+          )}
           {step.action === 'withdraw' && <Button variant={summary.status === 'signed' ? 'ghost' : 'secondary'} className={target} disabled={refreshing} onClick={() => {
             setReason('');
+            setAcknowledgeImported(false);
             setDialog('withdraw');
           }}>Withdraw signature</Button>}
         </div>
       </div>
+      {summary.status === 'payroll_changed' && isImported && (
+        <div className="mt-3 space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+          <p>
+            QuickBooks still has journal {signed.journal_number ?? 'from this entry'}. Withdrawing or replacing it here does not change QuickBooks.
+          </p>
+          {reversingEntry && (
+            <Button variant="secondary" className={target} onClick={() => document.getElementById(entryKey(reversingEntry))?.focus()}>
+              Go to reversing entry
+            </Button>
+          )}
+        </div>
+      )}
       {notice && <p className={`mt-3 break-words text-sm ${notice.error ? 'text-red-800' : 'text-green-900'}`}
         role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
     </div>
@@ -201,13 +227,46 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
           <DialogDescription>{dialog === 'withdraw' ? 'The signed copy will stay under Earlier versions.'
             : `${withRunType(`${formatDate(payday.pay_date)} payday`, payday)} · ${isVoid ? `${entryName(summary)}, ${formatDate(entry.date)} · ` : ''}${money(entry.debit_cents ?? 0)} · Signing as ${signer}`}</DialogDescription>
         </DialogHeader>
-        <form className="mt-4" onSubmit={confirm}>
+        <form className="mt-4 space-y-3" onSubmit={confirm}>
+          {dialog === 'withdraw' && isImported && (
+            <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+              <p>
+                QuickBooks still has journal {signed.journal_number}. Withdrawing this signature here does not remove it from QuickBooks.
+              </p>
+              {reversingEntry && (
+                <div className="space-y-2">
+                  <p>You can sign and download the reversing entry below to reverse this in QuickBooks.</p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className={target}
+                    onClick={() => {
+                      setDialog(null);
+                      document.getElementById(entryKey(reversingEntry))?.focus();
+                    }}
+                  >
+                    Go to reversing entry
+                  </Button>
+                </div>
+              )}
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={acknowledgeImported}
+                  onChange={(event) => setAcknowledgeImported(event.target.checked)}
+                  className="size-5 shrink-0 rounded border-amber-700"
+                />
+                <span>I understand QuickBooks still has journal {signed.journal_number}</span>
+              </label>
+            </div>
+          )}
           {dialog === 'withdraw' && <label className="grid gap-1 text-sm font-medium">Reason for withdrawing
             <textarea className={field} required maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
           </label>}
           <DialogFooter className="gap-2">
             <Button variant="secondary" type="button" className={target} disabled={saving} onClick={() => setDialog(null)}>Cancel</Button>
-            <Button type="submit" className={target} loading={saving} disabled={dialog === 'withdraw' && !reason.trim()}>
+            <Button type="submit" className={target} loading={saving}
+              disabled={dialog === 'withdraw' && (!reason.trim() || (isImported && !acknowledgeImported))}>
               {dialog === 'withdraw' ? 'Withdraw signature' : 'Confirm and sign'}
             </Button>
           </DialogFooter>
@@ -215,6 +274,16 @@ function EntryReview({ entry, summary, items, data, api, signer, canSign, readOn
       </DialogContent>
     </Dialog>
   </article>;
+}
+
+function signedExportText(signed: BooksEntry['signed']) {
+  if (!signed || !signed.export_status || signed.export_status === 'not_exported') return null;
+  const num = signed.journal_number ? ` (${signed.journal_number})` : '';
+  switch (signed.export_status) {
+    case 'imported': return `Imported into QuickBooks${num}`;
+    case 'refused': return `QuickBooks refused${num} — retry in QuickBooks file`;
+    case 'downloaded': return `In a QuickBooks file${num}`;
+  }
 }
 
 function nextName({ payday, entry }: NextEntry) {

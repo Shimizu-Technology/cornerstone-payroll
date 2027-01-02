@@ -1,0 +1,196 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BooksApi, BooksExportsResponse, ExportBatch, ExportableEntry } from '@/services/books';
+import { QuickBooksExport } from './QuickBooksExport';
+
+afterEach(cleanup);
+
+function makeEntry(overrides: Partial<ExportableEntry> = {}): ExportableEntry {
+  return {
+    id: 10,
+    pay_period_id: 100,
+    pay_date: '2026-01-08',
+    start_date: '2026-01-01',
+    end_date: '2026-01-07',
+    run_type: null,
+    kind: 'payday',
+    source_id: 100,
+    date: '2026-01-08',
+    debit_cents: 10_000,
+    credit_cents: 10_000,
+    signed_by: 'Sample Signer',
+    signed_at: '2026-01-09T02:00:00Z',
+    person: null,
+    journal_number: null,
+    export_status: 'not_exported',
+    export_count: 0,
+    latest_export: null,
+    ...overrides,
+  };
+}
+
+function makeBatch(overrides: Partial<ExportBatch> = {}): ExportBatch {
+  return {
+    id: 50,
+    edition: 'quickbooks_online',
+    filename: 'quickbooks-online-journals-2026-01-08.csv',
+    file_count: 1,
+    row_count: 6,
+    entry_count: 2,
+    debit_cents: 30_000,
+    credit_cents: 30_000,
+    file_fingerprint: 'a'.repeat(64),
+    file_fingerprints: [{ filename: 'quickbooks-online-journals-2026-01-08.csv', sha256: 'a'.repeat(64), rows: 6, journal_numbers: ['PR-0001', 'PR-0002'] }],
+    downloaded_by: 'Sample Signer',
+    downloaded_at: '2026-01-09T03:00:00Z',
+    entries: [
+      {
+        id: 1, signed_entry_id: 10, pay_period_id: 100, pay_date: '2026-01-08', run_type: null, kind: 'payday', source_id: 100,
+        date: '2026-01-08', person: null, withdrawn: false, journal_number: 'PR-0001', part_index: 1, row_count: 3,
+        debit_cents: 10_000, credit_cents: 10_000, re_export: false, re_export_reason: null,
+        import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, can_retry: false,
+      },
+      {
+        id: 2, signed_entry_id: 11, pay_period_id: 101, pay_date: '2026-01-15', run_type: 'bonus', kind: 'payday', source_id: 101,
+        date: '2026-01-15', person: null, withdrawn: false, journal_number: 'PR-0002', part_index: 1, row_count: 3,
+        debit_cents: 20_000, credit_cents: 20_000, re_export: false, re_export_reason: null,
+        import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, can_retry: false,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeApi(response: BooksExportsResponse) {
+  const saveEdition = vi.fn(async (edition: BooksExportsResponse['edition']) => ({ edition }));
+  const downloadExport = vi.fn(async () => ({
+    blob: new Blob(['JournalNo,JournalDate\r\n'], { type: 'text/csv' }),
+    filename: 'quickbooks-online-journals-2026-01-08.csv',
+  }));
+  const updateImportStatus = vi.fn(async () => ({ batch: response.batches[0] }));
+  const exports = vi.fn(async () => response);
+  const api = { exports, saveEdition, downloadExport, updateImportStatus } as unknown as BooksApi;
+  return { api, exports, saveEdition, downloadExport, updateImportStatus };
+}
+
+describe('QuickBooksExport', () => {
+  it('remembers edition switching, shows Desktop account warning, and sums selected totals from integer cents', async () => {
+    const { api, saveEdition, downloadExport } = makeApi({
+      edition: 'quickbooks_online',
+      can_export: true,
+      signed_entries: [
+        makeEntry({ id: 10, debit_cents: 10_000, credit_cents: 10_000 }),
+        makeEntry({ id: 11, pay_period_id: 101, pay_date: '2026-01-15', date: '2026-01-15', run_type: 'bonus', debit_cents: 25_050, credit_cents: 25_050 }),
+      ],
+      batches: [],
+    });
+
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() });
+    render(<QuickBooksExport api={api} support={false} readOnly={false} />);
+
+    await screen.findByText(/Jan 8, 2026 payday/);
+    expect(screen.getByRole('radio', { name: 'QuickBooks Online (CSV)' }).getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(screen.getByRole('radio', { name: 'QuickBooks Desktop (IIF)' }));
+    await waitFor(() => expect(saveEdition).toHaveBeenCalledWith('quickbooks_desktop'));
+    expect(screen.getByText(/Accounts must exist in QuickBooks Desktop first/)).toBeTruthy();
+
+    const checkboxes = screen.getAllByRole('checkbox');
+    fireEvent.click(checkboxes[0]);
+    fireEvent.click(checkboxes[1]);
+    expect(screen.getByText('2 entries selected')).toBeTruthy();
+    expect(screen.getByText('Debits $350.50 · Credits $350.50')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Download QuickBooks Desktop file/ }));
+    await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
+      edition: 'quickbooks_desktop',
+      signed_entry_ids: [10, 11],
+      include_already_exported: false,
+    }));
+  });
+
+  it('requires deliberate confirmation to re-export an entry already in a file', async () => {
+    const { api, downloadExport } = makeApi({
+      edition: 'quickbooks_online',
+      can_export: true,
+      signed_entries: [
+        makeEntry({
+          id: 10, journal_number: 'PR-0001', export_status: 'downloaded', export_count: 1,
+          latest_export: {
+            batch_id: 50, edition: 'quickbooks_online', by: 'Sample Signer', at: '2026-01-09T03:00:00Z',
+            import_status: 'downloaded', import_note: null, import_status_updated_by: null, import_status_updated_at: null, re_export: false,
+          },
+        }),
+      ],
+      batches: [],
+    });
+
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() });
+    render(<QuickBooksExport api={api} support={false} readOnly={false} />);
+
+    await screen.findByText(/All signed \(1\)/);
+    fireEvent.click(screen.getByRole('button', { name: /All signed/ }));
+    fireEvent.click(screen.getByRole('checkbox'));
+
+    const downloadBtn = screen.getByRole('button', { name: /Download QuickBooks Online file/ }) as HTMLButtonElement;
+    expect(downloadBtn.disabled).toBe(true);
+    expect(screen.getByText(/same journal number so QuickBooks can spot a repeat/)).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('Yes, include entries already in a file'));
+    expect(downloadBtn.disabled).toBe(false);
+
+    fireEvent.click(downloadBtn);
+    await waitFor(() => expect(downloadExport).toHaveBeenCalledWith({
+      edition: 'quickbooks_online',
+      signed_entry_ids: [10],
+      include_already_exported: true,
+    }));
+  });
+
+  it('records partial import refusals by entry and retries only the refused ones', async () => {
+    const batch = makeBatch();
+    const { api, updateImportStatus, downloadExport } = makeApi({
+      edition: 'quickbooks_online',
+      can_export: true,
+      signed_entries: [],
+      batches: [batch],
+    });
+
+    render(<QuickBooksExport api={api} support={false} readOnly={false} />);
+    await screen.findByText(batch.filename);
+
+    fireEvent.click(screen.getByRole('button', { name: 'QuickBooks refused some' }));
+    const dialog = screen.getByRole('dialog', { name: 'QuickBooks import results' });
+    const refusedRadios = within(dialog).getAllByLabelText('QuickBooks refused');
+    fireEvent.click(refusedRadios[1]);
+    fireEvent.change(within(dialog).getByLabelText(/What QuickBooks said/), { target: { value: 'Missing account' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save results' }));
+
+    await waitFor(() => expect(updateImportStatus).toHaveBeenCalledWith(50, [
+      { signed_entry_id: 10, status: 'imported', note: undefined },
+      { signed_entry_id: 11, status: 'refused', note: 'Missing account' },
+    ]));
+
+    // Now render with batch entry 2 marked refused and retryable.
+    cleanup();
+    const retryBatch = makeBatch({
+      entries: [
+        { ...batch.entries[0], import_status: 'imported' },
+        { ...batch.entries[1], import_status: 'refused', import_note: 'Missing account', can_retry: true },
+      ],
+    });
+    const retryApi = makeApi({ edition: 'quickbooks_online', can_export: true, signed_entries: [], batches: [retryBatch] });
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() });
+    render(<QuickBooksExport api={retryApi.api} support={false} readOnly={false} />);
+    await screen.findByText(retryBatch.filename);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry 1 refused entry' }));
+    await waitFor(() => expect(retryApi.downloadExport).toHaveBeenCalledWith({
+      edition: 'quickbooks_online',
+      signed_entry_ids: [11],
+      retry_batch_id: 50,
+    }));
+    expect(downloadExport).not.toHaveBeenCalled();
+  });
+});

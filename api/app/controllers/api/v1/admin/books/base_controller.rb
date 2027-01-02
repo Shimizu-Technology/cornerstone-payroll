@@ -18,8 +18,17 @@ module Api
           rescue_from ::Books::Write::Invalid do |error|
             render json: { error: error.message }, status: :unprocessable_entity
           end
+          rescue_from ::Books::Exports::PayrollChanged do |error|
+            render json: { error: error.message, code: "payroll_changed", entries: error.entries }, status: :unprocessable_entity
+          end
           rescue_from ::Books::Write::Conflict do |error|
             render json: { error: error.message }, status: :conflict
+          end
+          rescue_from ::Books::Exports::AlreadyExported do |error|
+            render json: { error: error.message, code: "already_exported", entries: error.entries }, status: :conflict
+          end
+          rescue_from ::Books::SignOff::ImportedWarning do |error|
+            render json: { error: error.message, code: "imported_in_quickbooks", journal_number: error.journal_number }, status: :conflict
           end
           rescue_from ::Books::Write::Stale do |error|
             render json: { error: error.message, code: "stale" }, status: :conflict

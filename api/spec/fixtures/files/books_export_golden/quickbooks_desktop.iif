@@ -1,0 +1,10 @@
+!TRNS	TRNSTYPE	DATE	ACCNT	NAME	AMOUNT	DOCNUM	MEMO
+!SPL	TRNSTYPE	DATE	ACCNT	NAME	AMOUNT	DOCNUM	MEMO
+!ENDTRNS
+TRNS	GENERAL JOURNAL	01/08/2026	Payroll:Contract Labor		250.00	PR-0001	Contractor fees — 01/08/2026 payday
+SPL	GENERAL JOURNAL	01/08/2026	Payroll:Wages		100.00	PR-0001	Regular wages — 01/08/2026 payday
+SPL	GENERAL JOURNAL	01/08/2026	Accounts Payable	Kai Builder	-250.00	PR-0001	Contractor take-home pay — 01/08/2026 payday
+SPL	GENERAL JOURNAL	01/08/2026	Payroll Checking		-50.00	PR-0001	Take-home pay — 01/08/2026 payday
+SPL	GENERAL JOURNAL	01/08/2026	Payroll Liabilities:Garnishments	Guam Child Support Agency	-30.00	PR-0001	Court order — 01/08/2026 payday
+SPL	GENERAL JOURNAL	01/08/2026	Payroll Liabilities:Guam Withholding		-20.00	PR-0001	Guam income tax withheld — 01/08/2026 payday
+ENDTRNS

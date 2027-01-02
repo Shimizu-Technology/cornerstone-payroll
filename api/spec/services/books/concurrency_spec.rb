@@ -191,4 +191,29 @@ RSpec.describe "Books changes at the same time", :postgres_concurrency do
     release << true
     payroll&.join(10)
   end
+
+  it "lets only one of two people downloading at once take the same entry as new, and only one retry a refusal" do
+    period = simple_books_run
+    copy = sign_books_entry!(period)
+
+    results = together(*[ @actor, @second ].map do |user|
+      -> { Books::Exports.export!(user: user, company: @company, edition: "quickbooks_online", signed_entry_ids: [ copy.id ]) }
+    end)
+    winner = results.grep(Books::Exports::Download).sole
+    loser = results.grep(Books::Exports::AlreadyExported).sole
+    expect(loser.message).to include(winner.batch.downloaded_by_name, "PR-0001")
+    expect(BooksExportBatch.where(company: @company).count).to eq(1)
+    expect(BooksExportBatchEntry.where(company: @company, re_export: false).count).to eq(1)
+
+    Books::Exports.update_import_status!(
+      user: @actor, company: @company, batch_id: winner.batch.id,
+      entries: [ { signed_entry_id: copy.id, status: "refused", note: "Account mismatch" } ]
+    )
+    retry_results = together(*[ @actor, @second ].map do |user|
+      -> { Books::Exports.export!(user: user, company: @company, edition: "quickbooks_online", signed_entry_ids: [ copy.id ], retry_batch_id: winner.batch.id) }
+    end)
+    expect(retry_results.grep(Books::Exports::Download).size).to eq(1)
+    expect(retry_results.grep(Books::Exports::AlreadyExported).size).to eq(1)
+    expect(BooksExportBatch.where(company: @company).count).to eq(2)
+  end
 end
