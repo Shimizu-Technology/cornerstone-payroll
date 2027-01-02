@@ -614,6 +614,8 @@ describe('Keep paper on the consent cards', () => {
     render(<EmployeeApp />);
 
     const card = await screen.findByRole('region', { name: 'How you get pay stubs' });
+    // Reading the terms first doesn't leave them open after the answer.
+    await userEvent.click(within(card).getByRole('button', { name: 'Read the disclosure' }));
     await userEvent.click(within(card).getByRole('button', { name: 'Choose paper or paperless' }));
     await userEvent.click(within(card).getByRole('button', { name: 'Keep paper pay statements' }));
     const saved = await within(card).findByTestId('consent-saved');

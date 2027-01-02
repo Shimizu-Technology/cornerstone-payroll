@@ -5148,6 +5148,19 @@ describe('To do, overtime and bulk ticks', () => {
   const chipText = (name: RegExp) => within(screen.getByTestId('review-filter-chips')).getByRole('button', { name }).textContent;
   const rows = () => screen.queryAllByTestId(/^shift-row-\d+$/).map((row) => row.getAttribute('data-testid'));
 
+  it('says what the To do number is made of, sent-back shifts included', async () => {
+    const all = [
+      named('501', 'Ana Cruz', { ...withOvertime('pending'), current_review_status: 'approved' }),
+      named('502', 'Ben Santos', { current_review_status: 'needs_correction' }),
+      named('503', 'Cora Reyes', { current_review_status: 'pending' }),
+    ];
+    const { reviewsApi } = server(all);
+    render(<FeedbackProvider><TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} /></FeedbackProvider>);
+    await screen.findByTestId('shift-row-501');
+    expect(chipText(/^To do/)).toBe('To do3');
+    expect(screen.getByTestId('review-filter-help').textContent).toContain('1 ready to check, 1 with overtime to answer, 1 sent back for a fix.');
+  });
+
   it('keeps an approved shift in To do until its overtime is answered, and answers it from its row', async () => {
     const all = [named('501', 'Ana Cruz', { ...withOvertime('pending'), current_review_status: 'approved' }), named('502', 'Ben Santos', { current_review_status: 'approved' })];
     const { reviewsApi, set } = server(all);

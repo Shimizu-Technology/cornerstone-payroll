@@ -171,6 +171,7 @@ function ConsentCard({
   const [answeredVisit, setAnsweredVisit] = useState<string | null>(null);
   const fold = (): void => {
     setChoosing(false);
+    setDisclosureOpen(false);
     setAnsweredVisit(visit);
   };
 

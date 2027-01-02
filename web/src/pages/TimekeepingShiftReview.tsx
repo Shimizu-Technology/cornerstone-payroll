@@ -1686,6 +1686,7 @@ function TimekeepingShiftReviewContent({
     return ` ${[
       `${summary.pending_count} ready to check`,
       overtimeWaiting > 0 ? `${overtimeWaiting} with overtime to answer` : '',
+      statusFilter === 'needs_review' && summary.needs_correction_count > 0 ? `${summary.needs_correction_count} sent back for a fix` : '',
       stillIn > 0 ? `${stillIn} still clocked in` : '',
     ].filter(Boolean).join(', ')}.`;
   })();
